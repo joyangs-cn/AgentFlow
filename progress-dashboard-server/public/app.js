@@ -14,6 +14,15 @@ const ROLE_LABELS = {
   employee: "员工个人"
 };
 
+const SHARE_STAGE_META = {
+  product: { label: "产品规划", next: "design", cls: "share-stage-product" },
+  design: { label: "设计出图", next: "dev", cls: "share-stage-design" },
+  dev: { label: "开发实现", next: "qa", cls: "share-stage-dev" },
+  qa: { label: "测试验收", next: "ops", cls: "share-stage-qa" },
+  ops: { label: "发布运维", next: "general", cls: "share-stage-ops" },
+  general: { label: "通用协作", next: "general", cls: "share-stage-general" }
+};
+
 const MODEL_COLORS = ["#2563eb", "#4f46e5", "#059669", "#d97706", "#0891b2", "#7c3aed", "#db2777"];
 const STORAGE_AUTH_KEY = "mr_admin_api_key";
 
@@ -100,6 +109,18 @@ const state = {
   collapsedDeptIds: new Set(),
   ingestKeyRevealed: false,
   orgModalState: null,
+  sharesBox: "received",
+  sharesStage: "",
+  sharesQuery: "",
+  sharesUnackOnly: false,
+  sharesList: [],
+  sharesCounts: { received: 0, unacknowledged: 0, sent: 0 },
+  selectedShareId: "",
+  selectedShareDetail: null,
+  shareDetailSeq: 0,
+  shareColleagues: null,
+  shareableSessions: [],
+  shareModalState: null,
   pendingCliAuth: null,
   cliAuthSubmitting: false,
   toastTimer: null
@@ -120,8 +141,20 @@ const el = {
   enterpriseSwitcher: document.getElementById("enterprise-switcher"),
 
   viewOverview: document.getElementById("view-overview"),
+  viewShares: document.getElementById("view-shares"),
   viewOrg: document.getElementById("view-org"),
   viewGuide: document.getElementById("view-guide"),
+  sharesUnreadBadge: document.getElementById("shares-unread-badge"),
+  btnOpenCreateShare: document.getElementById("btn-open-create-share"),
+  btnSharesMcpGuide: document.getElementById("btn-shares-mcp-guide"),
+  sharesBoxTabs: document.getElementById("shares-box-tabs"),
+  sharesBoxRecvCount: document.getElementById("shares-box-recv-count"),
+  sharesBoxSentCount: document.getElementById("shares-box-sent-count"),
+  sharesStageFilters: document.getElementById("shares-stage-filters"),
+  sharesSearchInput: document.getElementById("shares-search-input"),
+  btnSharesUnackToggle: document.getElementById("btn-shares-unack-toggle"),
+  sharesList: document.getElementById("shares-list"),
+  shareDetailPane: document.getElementById("share-detail-pane"),
 
   overviewScopePill: document.getElementById("overview-scope-pill"),
   overviewDeptFilterGroup: document.getElementById("overview-dept-filter-group"),
@@ -301,6 +334,30 @@ const el = {
   orgModalError: document.getElementById("org-modal-error"),
   orgModalFields: document.getElementById("org-modal-fields"),
   btnOrgModalSubmit: document.getElementById("btn-org-modal-submit"),
+
+  shareModal: document.getElementById("share-modal"),
+  shareModalTitle: document.getElementById("share-modal-title"),
+  shareModalSubtitle: document.getElementById("share-modal-subtitle"),
+  btnShareModalClose: document.getElementById("btn-share-modal-close"),
+  btnShareModalCancel: document.getElementById("btn-share-modal-cancel"),
+  shareModalForm: document.getElementById("share-modal-form"),
+  shareModalError: document.getElementById("share-modal-error"),
+  shareParentBanner: document.getElementById("share-parent-banner"),
+  shareParentText: document.getElementById("share-parent-text"),
+  shareSessionLockedCard: document.getElementById("share-session-locked-card"),
+  shareLockedTitle: document.getElementById("share-locked-title"),
+  shareLockedSub: document.getElementById("share-locked-sub"),
+  btnShareChangeSession: document.getElementById("btn-share-change-session"),
+  shareSessionPickerGroup: document.getElementById("share-session-picker-group"),
+  shareSessionSelect: document.getElementById("share-session-select"),
+  shareStagePills: document.getElementById("share-stage-pills"),
+  shareTitleInput: document.getElementById("share-title-input"),
+  shareNoteInput: document.getElementById("share-note-input"),
+  shareRecipientSearch: document.getElementById("share-recipient-search"),
+  shareSelectedChips: document.getElementById("share-selected-chips"),
+  shareDeptOptions: document.getElementById("share-dept-options"),
+  shareUserOptions: document.getElementById("share-user-options"),
+  btnShareModalSubmit: document.getElementById("btn-share-modal-submit"),
 
   toast: document.getElementById("toast")
 };
@@ -840,6 +897,7 @@ function closeModals() {
   el.authModal.classList.add("is-hidden");
   el.passwordModal.classList.add("is-hidden");
   el.orgModal.classList.add("is-hidden");
+  if (el.shareModal) el.shareModal.classList.add("is-hidden");
   el.cliAuthModal.classList.add("is-hidden");
 }
 
@@ -980,6 +1038,7 @@ function switchView(viewName, { skipLoad = false } = {}) {
   });
 
   el.viewOverview.classList.toggle("is-hidden", viewName !== "overview");
+  if (el.viewShares) el.viewShares.classList.toggle("is-hidden", viewName !== "shares");
   el.viewOrg.classList.toggle("is-hidden", viewName !== "org");
   el.viewGuide.classList.toggle("is-hidden", viewName !== "guide");
 
@@ -987,6 +1046,8 @@ function switchView(viewName, { skipLoad = false } = {}) {
 
   if (viewName === "overview") {
     loadDashboard();
+  } else if (viewName === "shares") {
+    loadSharesView();
   } else if (viewName === "org") {
     loadOrgView();
   } else if (viewName === "guide") {
@@ -2643,7 +2704,7 @@ function closeDrawer() {
   el.drawerBackdrop.classList.add("is-hidden");
 }
 
-function renderSessionCardsHtml(sessions, { showContributor = false } = {}) {
+function renderSessionCardsHtml(sessions, { showContributor = false, projectKey = "", projectName = "" } = {}) {
   const list = Array.isArray(sessions) ? sessions : [];
   if (list.length === 0) {
     return `<div class="section-empty">该项目暂无拆分会话记录</div>`;
@@ -2656,8 +2717,9 @@ function renderSessionCardsHtml(sessions, { showContributor = false } = {}) {
         const title = s.title || `会话 ${String(s.session_id || "").slice(0, 8)}`;
         const summary = s.latest_summary || "点击查看该会话完整对话时间线";
         return `
-          <button
-            type="button"
+          <div
+            role="button"
+            tabindex="0"
             class="session-card"
             data-session-card="${escapeHtml(s.session_id)}"
             data-session-title="${escapeHtml(title)}"
@@ -2679,9 +2741,20 @@ function renderSessionCardsHtml(sessions, { showContributor = false } = {}) {
                 ${s.model ? `<span class="tag-pill">${escapeHtml(s.model)}</span>` : ""}
                 ${showContributor && s.employee_name ? `<span class="tag-pill">${escapeHtml(s.employee_name)}</span>` : ""}
               </div>
-              <span class="session-card-cta">查看对话 →</span>
+              <div class="session-card-actions">
+                <button
+                  type="button"
+                  class="btn-share-inline"
+                  data-share-session="${escapeHtml(s.session_id)}"
+                  data-share-title="${escapeHtml(title)}"
+                  data-share-project-key="${escapeHtml(projectKey || "")}"
+                  data-share-project-name="${escapeHtml(projectName || "")}"
+                  title="分享此会话给同事"
+                >分享</button>
+                <span class="session-card-cta">查看对话 →</span>
+              </div>
             </div>
-          </button>
+          </div>
         `;
       })
       .join("")}
@@ -2804,7 +2877,11 @@ function buildProjectDetailBodyHtml(data, cached, { hideSingleContributor = fals
     ? `项目会话 (${formatInt(sessions.length)})`
     : `推进时间线 (${formatInt(events.length)})`;
   const mainSectionBody = showSessionsView
-    ? renderSessionCardsHtml(sessions, { showContributor: contributors.length > 1 })
+    ? renderSessionCardsHtml(sessions, {
+        showContributor: contributors.length > 1,
+        projectKey: proj.project_key || cached?.project_key || "",
+        projectName: proj.project_name || cached?.project_name || ""
+      })
     : eventsHtml;
 
   return `
@@ -2959,7 +3036,17 @@ async function loadProjectDetailPane(node) {
       ? `<button type="button" id="btn-back-to-project-sessions" class="btn btn-secondary btn-sm btn-back-sessions">← 返回「${escapeHtml(projDisp.label)}」全部会话</button>`
       : "";
     const headerRightHtml = activeSession
-      ? `<div class="project-detail-tools">${renderAgentBadge(activeSession.agent_type)}</div>`
+      ? `<div class="project-detail-tools">
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            data-share-session="${escapeHtml(activeSession.session_id)}"
+            data-share-title="${escapeHtml(headerTitle)}"
+            data-share-project-key="${escapeHtml(proj.project_key || node.projectKey)}"
+            data-share-project-name="${escapeHtml(projDisp.label)}"
+          >分享给同事</button>
+          ${renderAgentBadge(activeSession.agent_type)}
+        </div>`
       : toolsHtml;
 
     const bodyHtml = buildProjectDetailBodyHtml(data, proj, {
@@ -3001,8 +3088,21 @@ async function loadProjectDetailPane(node) {
     }
 
     function bindProjectDetailBodyEvents() {
+      el.projectDetailPane.querySelectorAll("[data-share-session]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openShareModal({
+            mode: "create",
+            sessionId: btn.dataset.shareSession || "",
+            title: btn.dataset.shareTitle || "",
+            projectKey: btn.dataset.shareProjectKey || "",
+            projectName: btn.dataset.shareProjectName || ""
+          });
+        });
+      });
+
       el.projectDetailPane.querySelectorAll("[data-session-card]").forEach((card) => {
-        card.addEventListener("click", () => {
+        const openCardSession = () => {
           if (!state.selectedProjectNode) return;
           const sid = card.dataset.sessionCard || "";
           const stitle = card.dataset.sessionTitle || "";
@@ -3021,6 +3121,13 @@ async function loadProjectDetailPane(node) {
           };
           renderProjects(state.projects, state.projectTreeRows);
           loadProjectDetailPane(state.selectedProjectNode);
+        };
+        card.addEventListener("click", openCardSession);
+        card.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openCardSession();
+          }
         });
       });
 
@@ -3156,7 +3263,17 @@ async function openProjectDrawer(projectKey, sessionId = "") {
     el.drawerSubtitle.textContent = metaParts.join(" · ");
 
     const backBtn = activeSess
-      ? `<div style="margin-bottom:12px"><button type="button" class="btn btn-secondary btn-sm btn-back-sessions" id="drawer-back-project">← 返回「${escapeHtml(projDisp.label)}」全部会话</button></div>`
+      ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+          <button type="button" class="btn btn-secondary btn-sm btn-back-sessions" id="drawer-back-project">← 返回「${escapeHtml(projDisp.label)}」全部会话</button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            data-share-session="${escapeHtml(activeSess.session_id)}"
+            data-share-title="${escapeHtml(activeSess.title || sessionId)}"
+            data-share-project-key="${escapeHtml(proj.project_key || projectKey)}"
+            data-share-project-name="${escapeHtml(projDisp.label)}"
+          >分享给同事</button>
+        </div>`
       : "";
     el.drawerBody.innerHTML =
       backBtn +
@@ -3169,6 +3286,18 @@ async function openProjectDrawer(projectKey, sessionId = "") {
     if (drawerBack) {
       drawerBack.addEventListener("click", () => openProjectDrawer(projectKey, ""));
     }
+    el.drawerBody.querySelectorAll("[data-share-session]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openShareModal({
+          mode: "create",
+          sessionId: btn.dataset.shareSession || "",
+          title: btn.dataset.shareTitle || "",
+          projectKey: btn.dataset.shareProjectKey || "",
+          projectName: btn.dataset.shareProjectName || ""
+        });
+      });
+    });
     el.drawerBody.querySelectorAll("[data-session-card]").forEach((card) => {
       card.addEventListener("click", () => {
         const sid = card.dataset.sessionCard || "";
@@ -4032,6 +4161,796 @@ async function handleOrgModalSubmit(e) {
   }
 }
 
+/* ==================== 会话分享与协作接力 (Session Sharing) ==================== */
+function getShareStageMeta(stage) {
+  return SHARE_STAGE_META[stage] || SHARE_STAGE_META.general;
+}
+
+function renderShareStageBadge(stage) {
+  const meta = getShareStageMeta(stage);
+  return `<span class="share-stage-badge ${escapeHtml(meta.cls)}">${escapeHtml(meta.label)}</span>`;
+}
+
+function renderShareStatusBadge(status, fallbackLabel = "") {
+  if (status === "acknowledged") {
+    return `<span class="share-status-badge share-status-acknowledged">已形成记忆</span>`;
+  }
+  if (status === "viewed") {
+    return `<span class="share-status-badge share-status-viewed">已查看</span>`;
+  }
+  if (status === "revoked") {
+    return `<span class="share-status-badge share-status-revoked">已撤销</span>`;
+  }
+  return `<span class="share-status-badge share-status-pending">${escapeHtml(fallbackLabel || "待接收")}</span>`;
+}
+
+function updateSharesBadgesUI(counts) {
+  const recv = num(counts?.received);
+  const unack = num(counts?.unacknowledged);
+  const sent = num(counts?.sent);
+  if (el.sharesBoxRecvCount) el.sharesBoxRecvCount.textContent = formatInt(recv);
+  if (el.sharesBoxSentCount) el.sharesBoxSentCount.textContent = formatInt(sent);
+  if (el.sharesUnreadBadge) {
+    el.sharesUnreadBadge.textContent = unack > 99 ? "99+" : String(unack);
+    el.sharesUnreadBadge.classList.toggle("is-hidden", unack <= 0);
+  }
+}
+
+async function loadSharesBadge() {
+  try {
+    const params = withEnterpriseQuery(new URLSearchParams({ box: "received", limit: "1" }));
+    const res = await apiFetch(`/api/v1/shares?${params.toString()}`);
+    state.sharesCounts = {
+      received: num(res?.received_count),
+      unacknowledged: num(res?.unacknowledged_count),
+      sent: num(res?.sent_count)
+    };
+    updateSharesBadgesUI(state.sharesCounts);
+  } catch {
+    // Ignore badge fetch errors
+  }
+}
+
+function renderSharesList() {
+  if (!el.sharesList) return;
+  const list = Array.isArray(state.sharesList) ? state.sharesList : [];
+  if (list.length === 0) {
+    const emptyMsg =
+      state.sharesBox === "received"
+        ? "暂无同事分享给你的会话；你也可以从「概览看板」的任意会话点击「分享」，或点击右上角发起分享。"
+        : state.sharesBox === "sent"
+          ? "你尚未主动分享过会话，点击右上角「+ 发起会话分享」即可把 AI 上下文交接给同事。"
+          : "当前筛选条件下暂无可见的会话分享记录。";
+    el.sharesList.innerHTML = `<div class="section-empty">${escapeHtml(emptyMsg)}</div>`;
+    return;
+  }
+
+  el.sharesList.innerHTML = list
+    .map((item) => {
+      const activeCls = item.id === state.selectedShareId ? "is-active" : "";
+      const targetSummary = (item.targets || []).map((t) => t.target_name).slice(0, 3).join("、");
+      const targetMore = (item.targets || []).length > 3 ? ` 等${item.targets.length}个对象` : "";
+      const statusHtml =
+        item.status === "revoked"
+          ? renderShareStatusBadge("revoked")
+          : state.sharesBox === "sent"
+            ? `<span class="share-status-badge ${item.acknowledged_count > 0 ? "share-status-acknowledged" : "share-status-pending"}">${escapeHtml(
+                item.acknowledged_count > 0 ? `${item.acknowledged_count} 人已形成记忆` : `待接收 (${targetSummary || "已发出"})`
+              )}</span>`
+            : renderShareStatusBadge(item.my_status);
+
+      const relayTag = item.relay_depth > 1 ? `<span class="tag-pill">接力链 ${item.relay_depth} 环</span>` : "";
+
+      return `
+        <button type="button" class="share-card ${activeCls}" data-share-id="${escapeHtml(item.id)}">
+          <div class="share-card-top">
+            <div class="share-card-badges">
+              ${renderShareStageBadge(item.stage)}
+              ${statusHtml}
+              ${relayTag}
+            </div>
+            <span class="project-time tabular">${escapeHtml(formatRelativeTime(item.created_at))}</span>
+          </div>
+          <div class="share-card-title">${escapeHtml(item.title)}</div>
+          ${item.handoff_note ? `<p class="share-card-note">${escapeHtml(item.handoff_note)}</p>` : ""}
+          <div class="share-card-meta">
+            <span>${escapeHtml(item.shared_by_name || "同事")} → ${escapeHtml(targetSummary + targetMore || "团队")}</span>
+            <span>${escapeHtml(item.project_name || item.project_key || "")} · ${escapeHtml(formatInt(item.session_stats?.total_events || 0))} 轮</span>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+
+  el.sharesList.querySelectorAll("[data-share-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = btn.dataset.shareId || "";
+      if (!sid) return;
+      state.selectedShareId = sid;
+      renderSharesList();
+      loadShareDetail(sid);
+    });
+  });
+}
+
+function renderShareDetail(detail) {
+  if (!el.shareDetailPane) return;
+  if (!detail?.share) {
+    el.shareDetailPane.innerHTML = `<div class="section-empty">选择左侧一条分享，查看接力链、记忆简报与完整对话上下文</div>`;
+    return;
+  }
+
+  const share = detail.share;
+  const sess = detail.session || {};
+  const events = Array.isArray(detail.events) ? detail.events : [];
+  const filesTouched = Array.isArray(detail.files_touched) ? detail.files_touched : [];
+  const relayChain = Array.isArray(detail.relay_chain) ? detail.relay_chain : [];
+  const receipts = Array.isArray(detail.receipts) ? detail.receipts : [];
+  const stageMeta = getShareStageMeta(share.stage);
+
+  const targetsHtml = (share.targets || [])
+    .map((t) => {
+      const prefix = t.target_type === "department" ? "部门: " : "";
+      return `<span class="tag-pill">${escapeHtml(prefix + t.target_name)}</span>`;
+    })
+    .join("");
+
+  const handoffHtml = share.handoff_note
+    ? `<div class="share-handoff-callout">
+        <div class="share-handoff-callout-title">交接说明 · ${escapeHtml(share.shared_by_name || "分享人")}</div>
+        <p class="share-handoff-callout-body">${escapeHtml(share.handoff_note)}</p>
+      </div>`
+    : "";
+
+  const relayHtml =
+    relayChain.length > 0
+      ? `<section class="share-relay-section">
+          <h3 class="drawer-section-title">协作接力链 (${relayChain.length} 步)</h3>
+          <div class="share-relay-chain">
+            ${relayChain
+              .map((step, idx) => {
+                const arrow = idx > 0 ? `<div class="share-relay-arrow" aria-hidden="true">→</div>` : "";
+                const curCls = step.is_current ? "is-current" : "";
+                const disabledAttr = !step.can_view_detail ? "disabled" : "";
+                return `
+                  ${arrow}
+                  <button type="button" class="share-relay-step ${curCls}" data-relay-share-id="${escapeHtml(step.id)}" ${disabledAttr}>
+                    <div class="share-relay-step-head">
+                      ${renderShareStageBadge(step.stage)}
+                      <span class="project-time">${escapeHtml(formatShortDate(step.created_at?.slice(0, 10) || ""))}</span>
+                    </div>
+                    <div class="share-relay-step-title" title="${escapeHtml(step.title)}">${escapeHtml(step.title)}</div>
+                    <div class="share-relay-step-sub">${escapeHtml(step.shared_by_name || "同事")}${step.is_current ? " · 当前" : ""}</div>
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
+  const ackSectionHtml =
+    share.status === "active"
+      ? `<section class="share-ack-box">
+          <div class="share-card-top">
+            <div>
+              <strong>MCP 接力与记忆确认</strong>
+              <span class="share-status-badge ${share.my_status === "acknowledged" ? "share-status-acknowledged" : "share-status-pending"}" style="margin-left:6px">
+                ${share.my_status === "acknowledged" ? "你已形成记忆" : "尚未确认记忆"}
+              </span>
+            </div>
+            <div class="share-detail-actions">
+              <button type="button" id="btn-copy-share-mcp-prompt" class="btn btn-secondary btn-sm">复制 MCP 接力提示词</button>
+              <button type="button" id="btn-copy-share-brief" class="btn btn-secondary btn-sm">复制记忆简报</button>
+            </div>
+          </div>
+          ${share.my_receipt?.memory_note ? `<p class="share-receipt-note">我的记忆摘要：${escapeHtml(share.my_receipt.memory_note)}</p>` : ""}
+          <form id="share-ack-form" class="share-ack-form">
+            <input
+              type="text"
+              id="share-ack-note-input"
+              class="text-input share-ack-input"
+              placeholder="填写你的接力理解或核心记忆摘要（可选），点击确认后上游同事可见..."
+              value="${escapeHtml(share.my_receipt?.memory_note || "")}"
+              maxlength="2000"
+            />
+            <button type="submit" id="btn-share-ack-submit" class="btn btn-primary btn-sm">
+              ${share.my_status === "acknowledged" ? "更新记忆摘要" : "标记已形成记忆"}
+            </button>
+          </form>
+        </section>`
+      : "";
+
+  const receiptsHtml =
+    receipts.length > 0
+      ? `<section style="margin-top:18px">
+          <h3 class="drawer-section-title">同事接收与记忆回执 (${receipts.length})</h3>
+          <div class="share-receipts-list">
+            ${receipts
+              .map(
+                (r) => `
+              <div class="share-receipt-row">
+                <div>
+                  <strong>${escapeHtml(r.display_name || r.username)}</strong>
+                  ${renderShareStatusBadge(r.status)}
+                  ${r.memory_note ? `<p class="share-receipt-note">${escapeHtml(r.memory_note)}</p>` : ""}
+                </div>
+                <span class="project-time tabular">${escapeHtml(formatDateTime(r.acknowledged_at || r.last_viewed_at))} · 查看 ${escapeHtml(formatInt(r.view_count))} 次</span>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </section>`
+      : `<section style="margin-top:18px">
+          <h3 class="drawer-section-title">同事接收与记忆回执</h3>
+          <div class="section-empty" style="padding:12px">尚无同事读取记录；接收人通过看板打开或 MCP 调用 <code>get_shared_session</code> 后将自动记录回执。</div>
+        </section>`;
+
+  const filesHtml =
+    filesTouched.length > 0
+      ? `<section style="margin-top:18px">
+          <h3 class="drawer-section-title">涉及文件 (${filesTouched.length})</h3>
+          <div class="file-chip-list">
+            ${filesTouched
+              .slice(0, 30)
+              .map((f) => `<span class="tag-pill">${escapeHtml(f.path)} (${escapeHtml(formatInt(f.touch_count))})</span>`)
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
+  const displayEvents = collapsePairedHookEvents(events);
+  const eventsHtml =
+    displayEvents.length > 0
+      ? `<div class="timeline-list">${displayEvents
+          .map((ev) => renderEventCard(ev, { showProject: false, showSession: false, timelineStyle: true }))
+          .join("")}</div>`
+      : `<div class="section-empty">该会话暂无对话记录</div>`;
+
+  const manageBtns = share.can_manage
+    ? `<button type="button" id="btn-edit-share" class="btn btn-secondary btn-sm">编辑</button>
+       ${share.status === "active" ? `<button type="button" id="btn-revoke-share" class="btn btn-ghost btn-sm" style="color:var(--rose)">撤销分享</button>` : ""}`
+    : "";
+
+  const relayBtn =
+    share.status === "active"
+      ? `<button type="button" id="btn-relay-share" class="btn btn-primary btn-sm">继续接力分享 →</button>`
+      : "";
+
+  el.shareDetailPane.innerHTML = `
+    <div class="share-detail-head">
+      <div>
+        <div class="share-card-badges">
+          ${renderShareStageBadge(share.stage)}
+          ${share.status === "revoked" ? renderShareStatusBadge("revoked") : renderShareStatusBadge(share.my_status)}
+          <span class="tag-pill">${escapeHtml(share.id)}</span>
+        </div>
+        <h3 class="share-detail-title">${escapeHtml(share.title)}</h3>
+        <p class="share-detail-meta">
+          ${escapeHtml(share.shared_by_name || "同事")}${share.shared_by_department ? `（${escapeHtml(share.shared_by_department)}）` : ""} 分享于 ${escapeHtml(formatDateTime(share.created_at))} · 项目：${escapeHtml(share.project_name || share.project_key || "--")}
+        </p>
+        <div class="file-chip-list" style="margin-top:8px">
+          <span style="font-size:12px;color:var(--text-muted)">接收范围：</span>
+          ${targetsHtml}
+        </div>
+      </div>
+      <div class="share-detail-actions">
+        ${manageBtns}
+        ${relayBtn}
+      </div>
+    </div>
+
+    <div class="drawer-stat-grid drawer-stat-grid-4" style="margin-top:16px">
+      <div class="drawer-stat-box">
+        <div class="drawer-stat-label">对话轮次</div>
+        <div class="drawer-stat-value">${escapeHtml(formatInt(displayEvents.length))} 轮</div>
+      </div>
+      <div class="drawer-stat-box">
+        <div class="drawer-stat-label">Token 消耗</div>
+        <div class="drawer-stat-value">${escapeHtml(formatCompactTokens(sess.total_tokens || 0))}</div>
+      </div>
+      <div class="drawer-stat-box">
+        <div class="drawer-stat-label">主力模型</div>
+        <div class="drawer-stat-value" style="font-size:13px">${escapeHtml(sess.model || "unknown")}</div>
+      </div>
+      <div class="drawer-stat-box">
+        <div class="drawer-stat-label">已形成记忆</div>
+        <div class="drawer-stat-value">${escapeHtml(formatInt(share.acknowledged_count || 0))} 人</div>
+      </div>
+    </div>
+
+    ${handoffHtml}
+    ${relayHtml}
+    ${ackSectionHtml}
+    ${receiptsHtml}
+    ${filesHtml}
+
+    <section style="margin-top:18px">
+      <h3 class="drawer-section-title">会话完整对话脉络 (${escapeHtml(formatInt(displayEvents.length))} 轮)</h3>
+      ${eventsHtml}
+    </section>
+  `;
+
+  el.shareDetailPane.querySelectorAll("[data-relay-share-id]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const targetId = btn.dataset.relayShareId || "";
+      if (!targetId || targetId === share.id) return;
+      state.selectedShareId = targetId;
+      renderSharesList();
+      loadShareDetail(targetId);
+    });
+  });
+
+  const btnCopyPrompt = document.getElementById("btn-copy-share-mcp-prompt");
+  if (btnCopyPrompt) {
+    btnCopyPrompt.addEventListener("click", () => {
+      copyText(detail.mcp_prompt || share.mcp_prompt || "", "已复制 MCP 接力提示词，可粘贴到你的 AI 助手");
+    });
+  }
+
+  const btnCopyBrief = document.getElementById("btn-copy-share-brief");
+  if (btnCopyBrief) {
+    btnCopyBrief.addEventListener("click", () => {
+      copyText(detail.memory_brief || "", "已复制结构化记忆简报");
+    });
+  }
+
+  const ackForm = document.getElementById("share-ack-form");
+  if (ackForm) {
+    ackForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const noteInput = document.getElementById("share-ack-note-input");
+      const submitBtn = document.getElementById("btn-share-ack-submit");
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        await apiFetch(`/api/v1/shares/${encodeURIComponent(share.id)}/ack`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ memory_note: noteInput?.value?.trim() || "" })
+        });
+        showToast("已确认形成工作记忆并通知上游同事");
+        await loadSharesView({ preserveSelection: true });
+      } catch (err) {
+        showToast(`确认失败：${err.message}`);
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+
+  const btnRelay = document.getElementById("btn-relay-share");
+  if (btnRelay) {
+    btnRelay.addEventListener("click", () => {
+      openShareModal({
+        mode: "relay",
+        parentShare: share,
+        stage: stageMeta.next || "general"
+      });
+    });
+  }
+
+  const btnEdit = document.getElementById("btn-edit-share");
+  if (btnEdit) {
+    btnEdit.addEventListener("click", () => {
+      openShareModal({
+        mode: "edit",
+        share
+      });
+    });
+  }
+
+  const btnRevoke = document.getElementById("btn-revoke-share");
+  if (btnRevoke) {
+    btnRevoke.addEventListener("click", async () => {
+      if (!window.confirm(`确定撤销分享「${share.title}」吗？撤销后接收人将无法继续访问该分享。`)) return;
+      try {
+        await apiFetch(`/api/v1/shares/${encodeURIComponent(share.id)}`, { method: "DELETE" });
+        showToast("已撤销该会话分享");
+        state.selectedShareId = "";
+        state.selectedShareDetail = null;
+        await loadSharesView();
+      } catch (err) {
+        showToast(`撤销失败：${err.message}`);
+      }
+    });
+  }
+}
+
+async function loadShareDetail(shareId) {
+  if (!el.shareDetailPane || !shareId) return;
+  const seq = ++state.shareDetailSeq;
+  el.shareDetailPane.innerHTML = `<div class="section-empty">正在加载会话详情与上下文记忆...</div>`;
+  try {
+    const detail = await apiFetch(`/api/v1/shares/${encodeURIComponent(shareId)}`);
+    if (seq !== state.shareDetailSeq) return;
+    state.selectedShareDetail = detail;
+    renderShareDetail(detail);
+    loadSharesBadge();
+  } catch (err) {
+    if (seq !== state.shareDetailSeq) return;
+    el.shareDetailPane.innerHTML = `<div class="section-empty">加载分享详情失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function loadSharesView({ preserveSelection = false } = {}) {
+  if (!el.sharesList) return;
+  hideErrorBanner();
+  try {
+    const params = withEnterpriseQuery(
+      new URLSearchParams({
+        box: state.sharesBox || "received",
+        limit: "80"
+      })
+    );
+    if (state.sharesStage) params.set("stage", state.sharesStage);
+    if (state.sharesQuery) params.set("q", state.sharesQuery);
+    if (state.sharesUnackOnly) params.set("unacknowledged_only", "true");
+
+    const res = await apiFetch(`/api/v1/shares?${params.toString()}`);
+    state.sharesList = Array.isArray(res?.shares) ? res.shares : [];
+    state.sharesCounts = {
+      received: num(res?.received_count),
+      unacknowledged: num(res?.unacknowledged_count),
+      sent: num(res?.sent_count)
+    };
+    updateSharesBadgesUI(state.sharesCounts);
+
+    if (
+      !preserveSelection ||
+      !state.selectedShareId ||
+      !state.sharesList.some((s) => s.id === state.selectedShareId)
+    ) {
+      state.selectedShareId = state.sharesList[0]?.id || "";
+    }
+
+    renderSharesList();
+    if (state.selectedShareId) {
+      await loadShareDetail(state.selectedShareId);
+    } else {
+      state.selectedShareDetail = null;
+      renderShareDetail(null);
+    }
+    el.lastUpdated.textContent = `上次更新：${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+  } catch (err) {
+    if (handlePossibleAuthError(err)) return;
+    el.sharesList.innerHTML = `<div class="section-empty">加载会话分享失败：${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderShareRecipientPickers() {
+  const m = state.shareModalState;
+  if (!m) return;
+  const col = state.shareColleagues || { departments: [], users: [] };
+  const search = String(el.shareRecipientSearch?.value || "").trim().toLowerCase();
+
+  const chips = [];
+  for (const did of m.selectedDeptIds) {
+    const dept = (col.departments || []).find((d) => d.id === did);
+    chips.push({
+      type: "department",
+      id: did,
+      label: `部门: ${dept?.name || did}`
+    });
+  }
+  for (const uid of m.selectedUserIds) {
+    const u = (col.users || []).find((x) => Number(x.id) === Number(uid));
+    chips.push({
+      type: "user",
+      id: String(uid),
+      label: u?.display_name || u?.username || `用户#${uid}`
+    });
+  }
+
+  if (el.shareSelectedChips) {
+    el.shareSelectedChips.innerHTML =
+      chips.length > 0
+        ? chips
+            .map(
+              (c) => `<span class="share-selected-chip">${escapeHtml(c.label)}<button type="button" data-remove-chip-type="${escapeHtml(c.type)}" data-remove-chip-id="${escapeHtml(c.id)}" aria-label="移除">×</button></span>`
+            )
+            .join("")
+        : `<span class="share-empty-hint">尚未选择接收人或部门</span>`;
+
+    el.shareSelectedChips.querySelectorAll("[data-remove-chip-type]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const type = btn.dataset.removeChipType;
+        const id = btn.dataset.removeChipId;
+        if (type === "department") {
+          m.selectedDeptIds.delete(id);
+        } else {
+          m.selectedUserIds.delete(Number(id));
+        }
+        renderShareRecipientPickers();
+      });
+    });
+  }
+
+  const depts = (col.departments || []).filter((d) => {
+    if (!search) return true;
+    return `${d.name} ${d.code}`.toLowerCase().includes(search);
+  });
+
+  if (el.shareDeptOptions) {
+    el.shareDeptOptions.innerHTML =
+      depts.length > 0
+        ? depts
+            .map(
+              (d) => `
+            <label class="share-picker-item">
+              <input type="checkbox" data-pick-dept="${escapeHtml(d.id)}" ${m.selectedDeptIds.has(d.id) ? "checked" : ""} />
+              <div class="share-picker-item-meta">
+                <span>${escapeHtml(d.name)}</span>
+                ${d.code ? `<span class="share-picker-item-sub">${escapeHtml(d.code)}</span>` : ""}
+              </div>
+            </label>
+          `
+            )
+            .join("")
+        : `<div class="share-empty-hint" style="padding:8px">无匹配部门</div>`;
+
+    el.shareDeptOptions.querySelectorAll("[data-pick-dept]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const id = cb.dataset.pickDept;
+        if (cb.checked) m.selectedDeptIds.add(id);
+        else m.selectedDeptIds.delete(id);
+        renderShareRecipientPickers();
+      });
+    });
+  }
+
+  const selfId = Number(state.currentUser?.id || 0);
+  const users = (col.users || []).filter((u) => {
+    if (!search) return true;
+    return `${u.display_name} ${u.username} ${u.department_name} ${u.email} ${u.employee_id}`
+      .toLowerCase()
+      .includes(search);
+  });
+
+  if (el.shareUserOptions) {
+    el.shareUserOptions.innerHTML =
+      users.length > 0
+        ? users
+            .map((u) => {
+              const isSelf = selfId > 0 && Number(u.id) === selfId;
+              const sub = [u.department_name, u.employee_id || u.email || u.username, isSelf ? "本人" : ""]
+                .filter(Boolean)
+                .join(" · ");
+              return `
+                <label class="share-picker-item">
+                  <input type="checkbox" data-pick-user="${escapeHtml(String(u.id))}" ${m.selectedUserIds.has(Number(u.id)) ? "checked" : ""} />
+                  <div class="share-picker-item-meta">
+                    <span>${escapeHtml(u.display_name || u.username)}</span>
+                    <span class="share-picker-item-sub">${escapeHtml(sub)}</span>
+                  </div>
+                </label>
+              `;
+            })
+            .join("")
+        : `<div class="share-empty-hint" style="padding:8px">无匹配同事</div>`;
+
+    el.shareUserOptions.querySelectorAll("[data-pick-user]").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const uid = Number(cb.dataset.pickUser);
+        if (cb.checked) m.selectedUserIds.add(uid);
+        else m.selectedUserIds.delete(uid);
+        renderShareRecipientPickers();
+      });
+    });
+  }
+}
+
+function syncShareModalSessionMode() {
+  const m = state.shareModalState;
+  if (!m) return;
+  const isEdit = m.mode === "edit";
+  const hasLockedSession = Boolean(m.sessionId && m.lockSession);
+
+  el.shareSessionLockedCard.classList.toggle("is-hidden", !hasLockedSession);
+  el.shareSessionPickerGroup.classList.toggle("is-hidden", hasLockedSession || isEdit);
+  el.btnShareChangeSession.classList.toggle("is-hidden", isEdit);
+
+  if (hasLockedSession) {
+    el.shareLockedTitle.textContent = m.lockedTitle || m.sessionId;
+    el.shareLockedSub.textContent = [m.projectName || m.projectKey, `Session: ${m.sessionId}`]
+      .filter(Boolean)
+      .join(" · ");
+  }
+}
+
+async function openShareModal({
+  mode = "create",
+  sessionId = "",
+  title = "",
+  projectKey = "",
+  projectName = "",
+  stage = "general",
+  parentShare = null,
+  share = null
+} = {}) {
+  if (!el.shareModal) return;
+  closeModals();
+  el.shareModalError.classList.add("is-hidden");
+  el.shareRecipientSearch.value = "";
+
+  const isEdit = mode === "edit" && Boolean(share);
+  const isRelay = mode === "relay" && Boolean(parentShare);
+
+  const selectedDeptIds = new Set();
+  const selectedUserIds = new Set();
+  if (isEdit) {
+    for (const t of share.targets || []) {
+      if (t.target_type === "department") selectedDeptIds.add(t.target_id);
+      if (t.target_type === "user") selectedUserIds.add(Number(t.target_id));
+    }
+  }
+
+  const initialStage = isEdit ? share.stage : stage || (isRelay ? getShareStageMeta(parentShare.stage).next : "general");
+
+  state.shareModalState = {
+    mode,
+    shareId: isEdit ? share.id : "",
+    parentShareId: isRelay ? parentShare.id : null,
+    sessionId: isEdit ? share.session_id : sessionId,
+    projectKey: isEdit ? share.project_key : projectKey,
+    projectName: isEdit ? share.project_name : projectName,
+    lockedTitle: isEdit ? share.title : title,
+    lockSession: Boolean(isEdit || sessionId),
+    stage: initialStage,
+    selectedDeptIds,
+    selectedUserIds
+  };
+
+  el.shareModalTitle.textContent = isEdit
+    ? "编辑会话分享"
+    : isRelay
+      ? "继续接力分享给下一环节同事"
+      : "分享会话给同组织同事";
+  el.shareModalSubtitle.textContent = isEdit
+    ? "修改分享标题、接力阶段、交接说明或接收范围。"
+    : "接收人可在看板查看，或通过 MCP 读取并形成上下文记忆。";
+  el.btnShareModalSubmit.textContent = isEdit ? "保存修改" : isRelay ? "确认接力分享" : "确认分享";
+
+  if (isRelay) {
+    el.shareParentBanner.classList.remove("is-hidden");
+    el.shareParentText.textContent = `承接自「${parentShare.title}」（${getShareStageMeta(parentShare.stage).label} · ${parentShare.shared_by_name || "同事"}）`;
+  } else {
+    el.shareParentBanner.classList.add("is-hidden");
+  }
+
+  el.shareTitleInput.value = isEdit ? share.title : title || "";
+  el.shareNoteInput.value = isEdit ? share.handoff_note || "" : "";
+
+  el.shareStagePills.querySelectorAll("[data-stage]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.stage === initialStage);
+  });
+
+  syncShareModalSessionMode();
+  el.modalBackdrop.classList.remove("is-hidden");
+  el.shareModal.classList.remove("is-hidden");
+
+  try {
+    const colParams = withEnterpriseQuery(new URLSearchParams());
+    const colQs = colParams.toString();
+    const promises = [apiFetch(`/api/v1/shares/colleagues${colQs ? `?${colQs}` : ""}`)];
+    if (!isEdit) {
+      const sessParams = withEnterpriseQuery(new URLSearchParams({ days: "30", limit: "60" }));
+      promises.push(apiFetch(`/api/v1/shares/my-sessions?${sessParams.toString()}`));
+    }
+    const [colRes, sessRes] = await Promise.all(promises);
+    state.shareColleagues = colRes || { departments: [], users: [] };
+    renderShareRecipientPickers();
+
+    if (!isEdit && el.shareSessionSelect) {
+      const sessions = Array.isArray(sessRes?.sessions) ? sessRes.sessions : [];
+      state.shareableSessions = sessions;
+      if (sessions.length === 0) {
+        el.shareSessionSelect.innerHTML = `<option value="">最近 30 天暂无可用会话（请先通过 agent-reporter 同步）</option>`;
+      } else {
+        el.shareSessionSelect.innerHTML = [
+          `<option value="">-- 请选择要分享的会话 (${sessions.length} 条可用) --</option>`,
+          ...sessions.map(
+            (s) =>
+              `<option value="${escapeHtml(s.session_id)}">[${escapeHtml(s.project_name || s.project_key)}] ${escapeHtml(s.title)} (${escapeHtml(formatInt(s.total_events))}轮)</option>`
+          )
+        ].join("");
+        if (!state.shareModalState.sessionId && sessions.length > 0) {
+          const first = sessions[0];
+          el.shareSessionSelect.value = first.session_id;
+          state.shareModalState.sessionId = first.session_id;
+          state.shareModalState.projectKey = first.project_key;
+          state.shareModalState.projectName = first.project_name;
+          if (!el.shareTitleInput.value.trim()) {
+            el.shareTitleInput.value = first.title || "";
+          }
+        }
+      }
+    }
+  } catch (err) {
+    el.shareModalError.textContent = `加载组织同事或会话失败：${err.message}`;
+    el.shareModalError.classList.remove("is-hidden");
+  }
+}
+
+async function handleShareModalSubmit(e) {
+  e.preventDefault();
+  const m = state.shareModalState;
+  if (!m) return;
+  el.shareModalError.classList.add("is-hidden");
+
+  const userIds = Array.from(m.selectedUserIds);
+  const departmentIds = Array.from(m.selectedDeptIds);
+  if (userIds.length === 0 && departmentIds.length === 0) {
+    el.shareModalError.textContent = "请至少选择一位同组织同事或一个部门";
+    el.shareModalError.classList.remove("is-hidden");
+    return;
+  }
+
+  const title = el.shareTitleInput.value.trim();
+  const handoffNote = el.shareNoteInput.value.trim();
+
+  el.btnShareModalSubmit.disabled = true;
+  try {
+    if (m.mode === "edit") {
+      await apiFetch(`/api/v1/shares/${encodeURIComponent(m.shareId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          stage: m.stage,
+          handoff_note: handoffNote,
+          user_ids: userIds,
+          department_ids: departmentIds
+        })
+      });
+      closeModals();
+      showToast("已更新会话分享");
+      if (state.activeView === "shares") {
+        await loadSharesView({ preserveSelection: true });
+      }
+    } else {
+      const targetSessionId = m.lockSession ? m.sessionId : el.shareSessionSelect.value.trim();
+      if (!targetSessionId) {
+        el.shareModalError.textContent = "请先选择要分享的 AI 会话";
+        el.shareModalError.classList.remove("is-hidden");
+        el.btnShareModalSubmit.disabled = false;
+        return;
+      }
+      const res = await apiFetch("/api/v1/shares", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: targetSessionId,
+          project_key: m.projectKey || "",
+          title,
+          stage: m.stage,
+          handoff_note: handoffNote,
+          parent_share_id: m.parentShareId || null,
+          user_ids: userIds,
+          department_ids: departmentIds
+        })
+      });
+      closeModals();
+      showToast("已分享会话！同事可通过看板或 MCP 读取并形成记忆");
+      await loadSharesBadge();
+      if (state.activeView === "shares") {
+        state.sharesBox = "sent";
+        if (el.sharesBoxTabs) {
+          el.sharesBoxTabs.querySelectorAll("[data-share-box]").forEach((b) => {
+            b.classList.toggle("is-active", b.dataset.shareBox === "sent");
+          });
+        }
+        state.selectedShareId = res?.share?.id || "";
+        await loadSharesView({ preserveSelection: true });
+      }
+    }
+  } catch (err) {
+    el.shareModalError.textContent = err.message || "提交分享失败";
+    el.shareModalError.classList.remove("is-hidden");
+  } finally {
+    el.btnShareModalSubmit.disabled = false;
+  }
+}
+
 /* ==================== 数据加载与引导 ==================== */
 async function loadEnterprisesList() {
   try {
@@ -4063,6 +4982,7 @@ async function loadOrgView() {
     state.orgTreeData = data;
     renderOrgTreeView();
     el.lastUpdated.textContent = `上次更新：${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+    loadSharesBadge();
   } catch (err) {
     if (handlePossibleAuthError(err)) return;
     el.orgTreeContainer.innerHTML = `<div class="section-empty">加载组织架构失败：${escapeHtml(err.message)}</div>`;
@@ -4146,6 +5066,7 @@ async function loadDashboard() {
     renderEmployees(state.employees);
 
     el.lastUpdated.textContent = `上次更新：${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
+    loadSharesBadge();
   } catch (err) {
     if (handlePossibleAuthError(err)) return;
     const isPermErr = err.status === 401 || err.status === 403;
@@ -4313,6 +5234,8 @@ function bindEvents() {
     updateOverviewFilterResetButton();
     if (state.activeView === "org") {
       loadOrgView();
+    } else if (state.activeView === "shares") {
+      loadSharesView();
     } else if (state.activeView === "guide") {
       renderLoggedInGuide();
     } else {
@@ -4370,6 +5293,12 @@ function bindEvents() {
     state.projectSessionRows = [];
     state.projectSessionExpanded = new Set();
     state.projectTreeSearch = "";
+    state.sharesList = [];
+    state.selectedShareId = "";
+    state.selectedShareDetail = null;
+    state.shareColleagues = null;
+    state.shareableSessions = [];
+    updateSharesBadgesUI({ received: 0, unacknowledged: 0, sent: 0 });
     if (el.projectTreeSearch) el.projectTreeSearch.value = "";
     state.activeView = "overview";
     showLandingPage();
@@ -4429,6 +5358,7 @@ function bindEvents() {
 
   el.btnRefresh.addEventListener("click", () => {
     if (state.activeView === "org") loadOrgView();
+    else if (state.activeView === "shares") loadSharesView({ preserveSelection: true });
     else loadDashboard();
   });
   el.btnErrorRetry.addEventListener("click", loadDashboard);
@@ -4592,6 +5522,92 @@ function bindEvents() {
   el.modalBackdrop.addEventListener("click", closeModals);
 
   el.orgModalForm.addEventListener("submit", handleOrgModalSubmit);
+
+  // 会话分享视图与弹窗事件
+  if (el.btnOpenCreateShare) {
+    el.btnOpenCreateShare.addEventListener("click", () => openShareModal({ mode: "create" }));
+  }
+  if (el.btnSharesMcpGuide) {
+    el.btnSharesMcpGuide.addEventListener("click", openMcpModal);
+  }
+  if (el.sharesBoxTabs) {
+    el.sharesBoxTabs.querySelectorAll("[data-share-box]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const box = btn.dataset.shareBox || "received";
+        if (box === state.sharesBox) return;
+        state.sharesBox = box;
+        el.sharesBoxTabs.querySelectorAll("[data-share-box]").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.shareBox === box);
+        });
+        loadSharesView();
+      });
+    });
+  }
+  if (el.sharesStageFilters) {
+    el.sharesStageFilters.querySelectorAll("[data-share-stage]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const stage = btn.dataset.shareStage ?? "";
+        state.sharesStage = stage;
+        el.sharesStageFilters.querySelectorAll("[data-share-stage]").forEach((b) => {
+          b.classList.toggle("is-active", (b.dataset.shareStage ?? "") === stage);
+        });
+        loadSharesView();
+      });
+    });
+  }
+  if (el.sharesSearchInput) {
+    let shareSearchTimer = null;
+    el.sharesSearchInput.addEventListener("input", () => {
+      state.sharesQuery = el.sharesSearchInput.value.trim();
+      clearTimeout(shareSearchTimer);
+      shareSearchTimer = setTimeout(() => loadSharesView(), 220);
+    });
+  }
+  if (el.btnSharesUnackToggle) {
+    el.btnSharesUnackToggle.addEventListener("click", () => {
+      state.sharesUnackOnly = !state.sharesUnackOnly;
+      el.btnSharesUnackToggle.classList.toggle("is-active", state.sharesUnackOnly);
+      loadSharesView();
+    });
+  }
+  if (el.btnShareModalClose) el.btnShareModalClose.addEventListener("click", closeModals);
+  if (el.btnShareModalCancel) el.btnShareModalCancel.addEventListener("click", closeModals);
+  if (el.shareModalForm) el.shareModalForm.addEventListener("submit", handleShareModalSubmit);
+  if (el.shareStagePills) {
+    el.shareStagePills.querySelectorAll("[data-stage]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const stage = btn.dataset.stage || "general";
+        if (state.shareModalState) state.shareModalState.stage = stage;
+        el.shareStagePills.querySelectorAll("[data-stage]").forEach((b) => {
+          b.classList.toggle("is-active", b.dataset.stage === stage);
+        });
+      });
+    });
+  }
+  if (el.shareRecipientSearch) {
+    el.shareRecipientSearch.addEventListener("input", renderShareRecipientPickers);
+  }
+  if (el.btnShareChangeSession) {
+    el.btnShareChangeSession.addEventListener("click", () => {
+      if (!state.shareModalState) return;
+      state.shareModalState.lockSession = false;
+      syncShareModalSessionMode();
+    });
+  }
+  if (el.shareSessionSelect) {
+    el.shareSessionSelect.addEventListener("change", () => {
+      const sid = el.shareSessionSelect.value;
+      const found = (state.shareableSessions || []).find((s) => s.session_id === sid);
+      if (state.shareModalState) {
+        state.shareModalState.sessionId = sid;
+        state.shareModalState.projectKey = found?.project_key || "";
+        state.shareModalState.projectName = found?.project_name || "";
+      }
+      if (found && !el.shareTitleInput.value.trim()) {
+        el.shareTitleInput.value = found.title || "";
+      }
+    });
+  }
 
   el.btnBannerChangePwd.addEventListener("click", openPasswordModal);
   el.btnBannerDismiss.addEventListener("click", () => {

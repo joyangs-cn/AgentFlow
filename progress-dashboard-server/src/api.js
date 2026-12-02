@@ -97,6 +97,31 @@ async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
   }
 }
 
+async function readOptionalJsonBody(req, maxBytes = 64 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error('Payload too large');
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').trim();
+  if (!raw) {
+    return {};
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const err = new Error('Invalid JSON payload');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
 function extractApiKey(req) {
   const auth = String(req.headers.authorization || '').trim();
   if (/^Bearer\s+/i.test(auth)) {
@@ -272,7 +297,9 @@ function buildMcpConfigPayload(req, config) {
       '帮我查一下订单中心项目最近推进到哪一步了？主要改了哪些文件？',
       '张伟最近在干啥？主要在用哪些 AI 工具和模型？',
       '过去 7 天团队整体 Token 消耗、费用估算和各智能体占比怎么样？',
-      '帮我查看当前我权限范围内的组织架构树和各部门成员分布。'
+      '帮我查看当前我权限范围内的组织架构树和各部门成员分布。',
+      '查看同事分享给我的会话，读取最新那条并总结关键结论形成记忆',
+      '把我最近在订单中心完成的会话分享给设计部同事，并附上交接说明'
     ]
   };
 }
@@ -1025,6 +1052,103 @@ export function createApiHandler({ config, repo }) {
 
         if (method === 'GET' && pathname === '/api/v1/mcp/config') {
           return sendJson(res, 200, buildMcpConfigPayload(req, config));
+        }
+
+        // 3.15 Session Sharing & Relay Handoff endpoints
+        if (method === 'GET' && pathname === '/api/v1/shares/colleagues') {
+          return sendJson(
+            res,
+            200,
+            repo.listShareColleagues({
+              enterpriseId: sp.get('enterprise_id') || '',
+              user: auth.user
+            })
+          );
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/shares/my-sessions') {
+          return sendJson(
+            res,
+            200,
+            repo.listShareableSessions({
+              days: sp.get('days'),
+              q: sp.get('q') || '',
+              limit: sp.get('limit'),
+              scope: getScope()
+            })
+          );
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/shares') {
+          const unackRaw = sp.get('unacknowledged_only');
+          const revokedRaw = sp.get('include_revoked');
+          return sendJson(
+            res,
+            200,
+            repo.listSharedSessions(
+              {
+                box: sp.get('box') || 'received',
+                stage: sp.get('stage') || '',
+                project: sp.get('project') || '',
+                q: sp.get('q') || '',
+                unacknowledged_only: unackRaw === 'true' || unackRaw === '1',
+                include_revoked: revokedRaw === 'true' || revokedRaw === '1',
+                enterpriseId: sp.get('enterprise_id') || '',
+                limit: sp.get('limit')
+              },
+              { user: auth.user }
+            )
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/shares') {
+          const body = await readJsonBody(req, 128 * 1024);
+          const share = repo.createSessionShare(body, {
+            user: auth.user,
+            scope: getScope()
+          });
+          return sendJson(res, 201, { ok: true, share });
+        }
+
+        const shareAckMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)\/ack$/);
+        if (method === 'POST' && shareAckMatch) {
+          const shareId = decodeURIComponent(shareAckMatch[1]);
+          const body = await readOptionalJsonBody(req, 64 * 1024);
+          const result = repo.acknowledgeSharedSession(
+            shareId,
+            {
+              memory_note: body?.memory_note ?? '',
+              linked_session_id: body?.linked_session_id ?? ''
+            },
+            { user: auth.user }
+          );
+          return sendJson(res, 200, result);
+        }
+
+        const shareDetailMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)$/);
+        if (shareDetailMatch) {
+          const shareId = decodeURIComponent(shareDetailMatch[1]);
+          if (method === 'GET') {
+            const detail = repo.getSharedSession(
+              shareId,
+              {
+                limit: sp.get('limit'),
+                include_events: sp.get('include_events') !== 'false',
+                record_view: sp.get('record_view') !== 'false'
+              },
+              { user: auth.user }
+            );
+            return sendJson(res, 200, detail);
+          }
+          if (method === 'PATCH') {
+            const body = await readJsonBody(req, 128 * 1024);
+            const share = repo.updateSessionShare(shareId, body, { user: auth.user });
+            return sendJson(res, 200, { ok: true, share });
+          }
+          if (method === 'DELETE') {
+            const result = repo.revokeSessionShare(shareId, { user: auth.user });
+            return sendJson(res, 200, result);
+          }
         }
 
         // 3.2 Enterprise management endpoints

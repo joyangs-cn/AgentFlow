@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ModelReporter · 企业级 AI Coding 效能与研发进度平台</title>
-  <link rel="stylesheet" href="/styles.css?v=20261201-3" />
+  <link rel="stylesheet" href="/styles.css?v=20261202-1" />
 </head>
 <body>
   <!-- ==================== 未登录首页 (#landing-page · Apple 官网风格) ==================== -->
@@ -295,6 +295,10 @@
 
           <nav id="main-view-tabs" class="view-tabs" aria-label="主功能视图">
             <button type="button" class="view-tab-btn is-active" data-view="overview">概览看板 Overview</button>
+            <button type="button" class="view-tab-btn" data-view="shares">
+              <span>会话分享 Shares</span>
+              <span id="shares-unread-badge" class="tab-unread-badge is-hidden">0</span>
+            </button>
             <button type="button" class="view-tab-btn" data-view="org">组织架构 Org Tree</button>
             <button type="button" class="view-tab-btn" data-view="guide">插件接入指南</button>
           </nav>
@@ -648,7 +652,72 @@
         </section>
       </div>
 
-      <!-- ==================== 视图二：组织架构树 (#view-org) ==================== -->
+      <!-- ==================== 视图二：会话分享与协作接力 (#view-shares) ==================== -->
+      <div id="view-shares" class="view-section is-hidden">
+        <section class="panel shares-header-panel" aria-label="会话分享与协作接力">
+          <div class="panel-header panel-header-wrap">
+            <div>
+              <h2 class="panel-title">会话分享与跨角色接力</h2>
+              <p class="panel-desc">
+                支持「产品规划 → 设计出图 → 开发实现 → 测试验收」跨角色无缝交接。接收人可在看板查看，或通过 MCP 在本地 AI 助手读取并形成工作记忆。
+              </p>
+            </div>
+            <div class="org-toolbar-actions">
+              <button type="button" id="btn-shares-mcp-guide" class="btn btn-secondary btn-sm">MCP 接力配置</button>
+              <button type="button" id="btn-open-create-share" class="btn btn-primary btn-sm">+ 发起会话分享</button>
+            </div>
+          </div>
+
+          <div class="shares-toolbar">
+            <div id="shares-box-tabs" class="segmented-control" role="tablist" aria-label="分享视角">
+              <button type="button" class="seg-btn is-active" role="tab" data-share-box="received">
+                <span>分享给我的</span>
+                <span id="shares-box-recv-count" class="share-box-count">0</span>
+              </button>
+              <button type="button" class="seg-btn" role="tab" data-share-box="sent">
+                <span>我分享的</span>
+                <span id="shares-box-sent-count" class="share-box-count">0</span>
+              </button>
+              <button type="button" class="seg-btn" role="tab" data-share-box="all">全部可见</button>
+            </div>
+
+            <div id="shares-stage-filters" class="shares-stage-filters" role="group" aria-label="按接力阶段筛选">
+              <button type="button" class="chip-btn is-active" data-share-stage="">全部阶段</button>
+              <button type="button" class="chip-btn" data-share-stage="product">产品规划</button>
+              <button type="button" class="chip-btn" data-share-stage="design">设计出图</button>
+              <button type="button" class="chip-btn" data-share-stage="dev">开发实现</button>
+              <button type="button" class="chip-btn" data-share-stage="qa">测试验收</button>
+              <button type="button" class="chip-btn" data-share-stage="ops">发布运维</button>
+            </div>
+
+            <div class="shares-toolbar-right">
+              <input
+                type="search"
+                id="shares-search-input"
+                class="text-input shares-search-input"
+                placeholder="搜索标题、交接说明、项目或同事..."
+                autocomplete="off"
+              />
+              <button type="button" id="btn-shares-unack-toggle" class="chip-btn">仅看未形成记忆</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel shares-workspace-panel" aria-label="分享列表与详情">
+          <div class="shares-workspace">
+            <aside class="shares-list-pane" aria-label="会话分享列表">
+              <div id="shares-list" class="shares-list">
+                <div class="section-empty">正在加载会话分享...</div>
+              </div>
+            </aside>
+            <div id="share-detail-pane" class="share-detail-pane" aria-live="polite">
+              <div class="section-empty">选择左侧一条分享，查看接力链、记忆简报与完整对话上下文</div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== 视图三：组织架构树 (#view-org) ==================== -->
       <div id="view-org" class="view-section is-hidden">
         <!-- 超管企业管理栏 -->
         <section id="org-super-bar" class="panel is-hidden" aria-label="平台企业管理">
@@ -943,7 +1012,7 @@
             <span>个人 MCP 访问令牌（<code>mr_pat_*</code>）</span>
             <span id="mcp-scope-tag" class="tag-pill">当前权限范围</span>
           </div>
-          <p class="mcp-token-desc">点击生成或轮换个人 Token 后，将自动填入下方客户端配置模板中，支持 8 个 MCP 查询工具（含 <code>get_org_tree</code>）。</p>
+          <p class="mcp-token-desc">点击生成或轮换个人 Token 后，将自动填入下方客户端配置模板中，支持 12 个 MCP 工具（含会话分享接力与组织架构）。</p>
         </div>
         <div class="mcp-token-actions">
           <button type="button" id="btn-rotate-mcp-token" class="btn btn-primary btn-sm">生成/轮换个人 MCP Token</button>
@@ -987,10 +1056,10 @@
       <div class="mcp-prompts-box">
         <h3>常用 MCP 提问示例（点击即可复制）</h3>
         <div class="prompt-chips">
+          <button type="button" class="prompt-chip" data-copy="查看同事分享给我的会话，读取最新那条并总结关键结论形成记忆">“查看同事分享给我的会话，读取最新那条并总结关键结论形成记忆”</button>
+          <button type="button" class="prompt-chip" data-copy="把我最近在订单中心完成的会话分享给设计部同事，并附上交接说明">“把我最近在订单中心完成的会话分享给设计部同事，并附上交接说明”</button>
           <button type="button" class="prompt-chip" data-copy="帮我查一下订单中心项目推进到哪一步了？">“帮我查一下订单中心项目推进到哪一步了？”</button>
           <button type="button" class="prompt-chip" data-copy="张伟最近在干啥？">“张伟最近在干啥？”</button>
-          <button type="button" class="prompt-chip" data-copy="列出我权限范围内的组织架构树和成员分布">“列出我权限范围内的组织架构树和成员分布”</button>
-          <button type="button" class="prompt-chip" data-copy="过去 7 天各智能体和模型的 Token 消耗与费用分布如何？">“过去 7 天各智能体和模型的 Token 消耗与费用分布如何？”</button>
         </div>
       </div>
     </div>
@@ -1117,9 +1186,96 @@
     </div>
   </div>
 
+  <!-- ==================== 发起 / 编辑 / 接力会话分享弹窗 (#share-modal) ==================== -->
+  <div id="share-modal" class="modal modal-share is-hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal-header">
+      <div>
+        <h2 id="share-modal-title" class="modal-title">分享会话给同组织同事</h2>
+        <p id="share-modal-subtitle" class="modal-subtitle">同事可在看板查看，或通过 MCP 读取并形成上下文记忆，实现跨角色无缝接力。</p>
+      </div>
+      <button type="button" id="btn-share-modal-close" class="icon-btn" aria-label="关闭分享弹窗">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <form id="share-modal-form" class="modal-body">
+      <div id="share-modal-error" class="login-error is-hidden" role="alert"></div>
+
+      <div id="share-parent-banner" class="share-parent-banner is-hidden">
+        <span class="share-parent-tag">接力上游</span>
+        <span id="share-parent-text">--</span>
+      </div>
+
+      <div id="share-session-locked-card" class="share-session-locked is-hidden">
+        <div class="share-session-locked-meta">
+          <strong id="share-locked-title">--</strong>
+          <span id="share-locked-sub">--</span>
+        </div>
+        <button type="button" id="btn-share-change-session" class="btn btn-ghost btn-sm">更换会话</button>
+      </div>
+
+      <div id="share-session-picker-group" class="form-group">
+        <label class="field-label" for="share-session-select">选择要分享的 AI 会话（最近 30 天）</label>
+        <select id="share-session-select" class="select-input">
+          <option value="">正在加载可分享会话...</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <span class="field-label">当前接力阶段</span>
+        <div id="share-stage-pills" class="share-stage-pills" role="group" aria-label="接力阶段">
+          <button type="button" class="chip-btn" data-stage="product">产品规划</button>
+          <button type="button" class="chip-btn" data-stage="design">设计出图</button>
+          <button type="button" class="chip-btn" data-stage="dev">开发实现</button>
+          <button type="button" class="chip-btn" data-stage="qa">测试验收</button>
+          <button type="button" class="chip-btn" data-stage="ops">发布运维</button>
+          <button type="button" class="chip-btn is-active" data-stage="general">通用协作</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="field-label" for="share-title-input">分享标题</label>
+        <input type="text" id="share-title-input" class="text-input" placeholder="例如：订单中心改版 PRD 与核心交互流程确认" maxlength="160" required />
+      </div>
+
+      <div class="form-group">
+        <label class="field-label" for="share-note-input">交接说明（可选，下游同事的 AI 会优先吸收此说明）</label>
+        <textarea id="share-note-input" class="text-input share-textarea" rows="3" placeholder="写明核心结论、约束条件、设计稿/分支位置及需要下游同事重点承接的任务..." maxlength="4000"></textarea>
+      </div>
+
+      <div class="form-group">
+        <div class="share-recipient-head">
+          <span class="field-label" style="margin:0">接收范围（同组织同事或部门，至少选一项）</span>
+          <input type="search" id="share-recipient-search" class="text-input share-recipient-search" placeholder="筛选部门或同事..." autocomplete="off" />
+        </div>
+        <div id="share-selected-chips" class="share-selected-chips">
+          <span class="share-empty-hint">尚未选择接收人或部门</span>
+        </div>
+        <div class="share-recipient-picker">
+          <div class="share-picker-col">
+            <div class="share-picker-col-title">按部门（自动覆盖下级子部门）</div>
+            <div id="share-dept-options" class="share-picker-list"></div>
+          </div>
+          <div class="share-picker-col">
+            <div class="share-picker-col-title">按同事</div>
+            <div id="share-user-options" class="share-picker-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="auth-actions">
+        <button type="button" id="btn-share-modal-cancel" class="btn btn-ghost">取消</button>
+        <button type="submit" id="btn-share-modal-submit" class="btn btn-primary">确认分享</button>
+      </div>
+    </form>
+  </div>
+
   <!-- 轻量 Toast 提示 -->
   <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js?v=20261201-3"></script>
+  <script type="module" src="/app.js?v=20261202-1"></script>
 </body>
 </html>

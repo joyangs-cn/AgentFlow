@@ -10,18 +10,36 @@ function logStderr(message) {
 function createRemoteService(serverUrl, adminApiKey) {
   const baseUrl = serverUrl.replace(/\/+$/, '');
 
-  async function requestJson(pathWithQuery, { allowNotFound = false } = {}) {
+  async function requestJson(pathWithQuery, { allowNotFound = false, method = 'GET', body = undefined } = {}) {
     const headers = { Accept: 'application/json' };
     if (adminApiKey) {
       headers.Authorization = `Bearer ${adminApiKey}`;
     }
-    const res = await fetch(`${baseUrl}${pathWithQuery}`, { headers });
+    const fetchOpts = { method, headers };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      fetchOpts.body = JSON.stringify(body);
+    }
+    const res = await fetch(`${baseUrl}${pathWithQuery}`, fetchOpts);
     if (allowNotFound && res.status === 404) {
       return null;
     }
     if (!res.ok) {
       const text = await res.text().catch(() => '');
-      throw new Error(`Remote API ${res.status}: ${text || res.statusText}`);
+      let errMsg = text || res.statusText;
+      if (text) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed.error === 'string' && parsed.error) {
+            errMsg = parsed.error;
+          }
+        } catch {
+          // Keep raw error text
+        }
+      }
+      const err = new Error(errMsg);
+      err.statusCode = res.status;
+      throw err;
     }
     return res.json();
   }
@@ -67,6 +85,39 @@ function createRemoteService(serverUrl, adminApiKey) {
     },
     getOrgTree({ enterpriseId } = {}) {
       return requestJson(`/api/v1/org/tree${qs({ enterprise_id: enterpriseId })}`);
+    },
+    listSharedSessions({ box, stage, q, unacknowledged_only, limit } = {}) {
+      return requestJson(
+        `/api/v1/shares${qs({
+          box,
+          stage,
+          q,
+          unacknowledged_only: unacknowledged_only ? 'true' : '',
+          limit
+        })}`
+      );
+    },
+    getSharedSession(shareId, { limit, include_events, record_view } = {}) {
+      return requestJson(
+        `/api/v1/shares/${encodeURIComponent(shareId)}${qs({
+          limit,
+          include_events: include_events === false ? 'false' : '',
+          record_view: record_view === false ? 'false' : ''
+        })}`
+      );
+    },
+    acknowledgeSharedSession(shareId, { memory_note, linked_session_id } = {}) {
+      return requestJson(`/api/v1/shares/${encodeURIComponent(shareId)}/ack`, {
+        method: 'POST',
+        body: { memory_note: memory_note ?? '', linked_session_id: linked_session_id ?? '' }
+      });
+    },
+    async createSessionShare(payload) {
+      const res = await requestJson('/api/v1/shares', {
+        method: 'POST',
+        body: payload
+      });
+      return res?.share || res;
     }
   };
 }

@@ -14,6 +14,20 @@ import {
   resolveUserScope as resolveScopeFromDb
 } from './rbac.js';
 
+export const SHARE_STAGES = {
+  product: { key: 'product', label: '产品规划', next: 'design' },
+  design: { key: 'design', label: '设计出图', next: 'dev' },
+  dev: { key: 'dev', label: '开发实现', next: 'qa' },
+  qa: { key: 'qa', label: '测试验收', next: 'ops' },
+  ops: { key: 'ops', label: '发布运维', next: 'general' },
+  general: { key: 'general', label: '通用协作', next: 'general' }
+};
+
+function normalizeShareStage(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(SHARE_STAGES, key) ? key : 'general';
+}
+
 const BASE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS events (
   event_uid TEXT PRIMARY KEY NOT NULL,
@@ -152,6 +166,64 @@ CREATE TABLE IF NOT EXISTS project_aliases (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (enterprise_id, project_key)
 );
+
+CREATE TABLE IF NOT EXISTS session_shares (
+  id TEXT PRIMARY KEY NOT NULL,
+  enterprise_id TEXT NOT NULL DEFAULT 'ent-default',
+  session_id TEXT NOT NULL,
+  project_key TEXT NOT NULL DEFAULT '',
+  project_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT 'general',
+  handoff_note TEXT NOT NULL DEFAULT '',
+  parent_share_id TEXT DEFAULT NULL,
+  root_share_id TEXT DEFAULT NULL,
+  shared_by_user_id INTEGER DEFAULT NULL,
+  shared_by_username TEXT NOT NULL DEFAULT '',
+  shared_by_name TEXT NOT NULL DEFAULT '',
+  shared_by_department TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_session_shares_ent_ts ON session_shares(enterprise_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_shares_ent_sess ON session_shares(enterprise_id, session_id);
+CREATE INDEX IF NOT EXISTS idx_session_shares_sharer ON session_shares(shared_by_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_shares_root ON session_shares(root_share_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS session_share_targets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  share_id TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  target_name TEXT NOT NULL DEFAULT '',
+  target_sublabel TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  UNIQUE(share_id, target_type, target_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_share_targets_share ON session_share_targets(share_id);
+CREATE INDEX IF NOT EXISTS idx_share_targets_lookup ON session_share_targets(target_type, target_id);
+
+CREATE TABLE IF NOT EXISTS session_share_receipts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  share_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  username TEXT NOT NULL DEFAULT '',
+  display_name TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'viewed',
+  memory_note TEXT NOT NULL DEFAULT '',
+  linked_session_id TEXT NOT NULL DEFAULT '',
+  view_count INTEGER NOT NULL DEFAULT 1,
+  first_viewed_at TEXT NOT NULL,
+  last_viewed_at TEXT NOT NULL,
+  acknowledged_at TEXT DEFAULT NULL,
+  UNIQUE(share_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_share_receipts_share ON session_share_receipts(share_id);
+CREATE INDEX IF NOT EXISTS idx_share_receipts_user ON session_share_receipts(user_id, last_viewed_at DESC);
 `;
 
 const USER_SELECT_SQL = `
@@ -3547,6 +3619,1307 @@ export function openDatabase(dbPath) {
     return Number(res.changes) > 0;
   }
 
+  // ---- Session Sharing & Relay Handoff ----
+
+  function createHttpError(message, statusCode = 400) {
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    return err;
+  }
+
+  function getUserAncestorDepartmentIds(enterpriseId, departmentId) {
+    const startId = String(departmentId || '').trim();
+    const entId = String(enterpriseId || '').trim();
+    if (!startId || !entId) {
+      return [];
+    }
+    const rows = db
+      .prepare('SELECT id, parent_id FROM departments WHERE enterprise_id = ?')
+      .all(entId);
+    const parentById = new Map(rows.map((r) => [r.id, r.parent_id || null]));
+    if (!parentById.has(startId)) {
+      return [startId];
+    }
+    const ancestors = [];
+    const seen = new Set();
+    let cur = startId;
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      ancestors.push(cur);
+      cur = parentById.get(cur) || null;
+    }
+    return ancestors;
+  }
+
+  function collectSessionEventRows({ enterpriseId = '', sessionId, scope = null } = {}) {
+    const cleanSessionId = String(sessionId || '').trim();
+    if (!cleanSessionId) {
+      return [];
+    }
+
+    const whereParts = [];
+    const params = [];
+
+    if (scope) {
+      const sc = buildScopeClause(scope);
+      whereParts.push(sc.sql);
+      params.push(...sc.params);
+    } else if (enterpriseId) {
+      whereParts.push('enterprise_id = ?');
+      params.push(enterpriseId);
+    } else {
+      whereParts.push('1 = 1');
+    }
+
+    const baseWhere = whereParts.join(' AND ');
+
+    const directRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM events
+      WHERE ${baseWhere} AND session_id = ?
+      ORDER BY timestamp ASC, event_uid ASC
+    `
+      )
+      .all(...params, cleanSessionId);
+
+    const candidateChildRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM events
+      WHERE ${baseWhere}
+        AND session_id != ?
+        AND raw_meta_json LIKE ? ESCAPE '\\'
+      ORDER BY timestamp ASC, event_uid ASC
+    `
+      )
+      .all(...params, cleanSessionId, `%${escapeLike(cleanSessionId)}%`);
+
+    const byUid = new Map();
+    for (const r of directRows) {
+      byUid.set(r.event_uid, r);
+    }
+    for (const r of candidateChildRows) {
+      if (byUid.has(r.event_uid)) continue;
+      const meta = safeJsonParse(r.raw_meta_json, {});
+      const parentId = String(meta?.parent_conversation_id || meta?.parent_thread_id || '').trim();
+      if (parentId === cleanSessionId) {
+        byUid.set(r.event_uid, r);
+      }
+    }
+
+    return Array.from(byUid.values()).sort(
+      (a, b) =>
+        String(a.timestamp || '').localeCompare(String(b.timestamp || '')) ||
+        String(a.event_uid || '').localeCompare(String(b.event_uid || ''))
+    );
+  }
+
+  function isUserAuthorizedForShare(shareRow, user, targets = []) {
+    if (!shareRow) {
+      return { allowed: false, isSharer: false, isAdmin: false, isRecipient: false };
+    }
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    const isAdmin =
+      role === 'super_admin' ||
+      (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === shareRow.enterprise_id);
+    const isSharer = Boolean(
+      user?.id && shareRow.shared_by_user_id && Number(user.id) === Number(shareRow.shared_by_user_id)
+    );
+
+    if (!isAdmin && user?.enterprise_id && user.enterprise_id !== shareRow.enterprise_id) {
+      return { allowed: false, isSharer: false, isAdmin: false, isRecipient: false };
+    }
+
+    let isRecipient = false;
+    if (user) {
+      const ancestorDeptIds = getUserAncestorDepartmentIds(shareRow.enterprise_id, user.department_id);
+      for (const t of targets) {
+        if (t.target_type === 'user' && user.id && Number(t.target_id) === Number(user.id)) {
+          isRecipient = true;
+          break;
+        }
+        if (t.target_type === 'department' && ancestorDeptIds.includes(t.target_id)) {
+          isRecipient = true;
+          break;
+        }
+      }
+    }
+
+    if (shareRow.status !== 'active') {
+      return {
+        allowed: isSharer || isAdmin,
+        isSharer,
+        isAdmin,
+        isRecipient
+      };
+    }
+
+    return {
+      allowed: isAdmin || isSharer || isRecipient,
+      isSharer,
+      isAdmin,
+      isRecipient
+    };
+  }
+
+  function resolveShareTargets(
+    enterpriseId,
+    { user_ids = [], department_ids = [], recipients = [], departments = [] } = {}
+  ) {
+    const entId = String(enterpriseId || '').trim() || 'ent-default';
+    const entUsers = db
+      .prepare(
+        `
+      SELECT u.id, u.username, u.display_name, u.role, u.enterprise_id, u.department_id, u.employee_id, u.email,
+             d.name AS department_name
+      FROM admin_users u
+      LEFT JOIN departments d ON d.id = u.department_id
+      WHERE u.enterprise_id = ?
+    `
+      )
+      .all(entId);
+    const entDepts = db
+      .prepare('SELECT id, enterprise_id, parent_id, name, code FROM departments WHERE enterprise_id = ?')
+      .all(entId);
+
+    const userById = new Map(entUsers.map((u) => [Number(u.id), u]));
+    const deptById = new Map(entDepts.map((d) => [d.id, d]));
+
+    const resolved = [];
+    const seenKeys = new Set();
+
+    function addUserTarget(u) {
+      const key = `user:${u.id}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      const subParts = [u.department_name || '', u.employee_id || u.email || u.username || ''].filter(Boolean);
+      resolved.push({
+        target_type: 'user',
+        target_id: String(u.id),
+        target_name: u.display_name || u.username || `用户#${u.id}`,
+        target_sublabel: subParts.join(' · ')
+      });
+    }
+
+    function addDeptTarget(d) {
+      const key = `department:${d.id}`;
+      if (seenKeys.has(key)) return;
+      seenKeys.add(key);
+      resolved.push({
+        target_type: 'department',
+        target_id: d.id,
+        target_name: d.name,
+        target_sublabel: d.code ? `部门 (${d.code})` : '部门及下级成员'
+      });
+    }
+
+    if (Array.isArray(user_ids)) {
+      for (const rawId of user_ids) {
+        const uid = Number(rawId);
+        if (!Number.isFinite(uid) || uid <= 0) {
+          throw createHttpError(`无效的接收人 ID: ${rawId}`, 400);
+        }
+        const matched = userById.get(uid);
+        if (!matched) {
+          const anyUser = db.prepare('SELECT id, enterprise_id FROM admin_users WHERE id = ? LIMIT 1').get(uid);
+          if (anyUser) {
+            throw createHttpError('不可向其他企业的成员分享会话', 403);
+          }
+          throw createHttpError(`接收人不存在: ${uid}`, 400);
+        }
+        addUserTarget(matched);
+      }
+    }
+
+    if (Array.isArray(department_ids)) {
+      for (const rawDeptId of department_ids) {
+        const did = String(rawDeptId || '').trim();
+        if (!did) continue;
+        const matched = deptById.get(did);
+        if (!matched) {
+          const anyDept = db.prepare('SELECT id, enterprise_id FROM departments WHERE id = ? LIMIT 1').get(did);
+          if (anyDept) {
+            throw createHttpError('不可向其他企业的部门分享会话', 403);
+          }
+          throw createHttpError(`目标部门不存在: ${did}`, 400);
+        }
+        addDeptTarget(matched);
+      }
+    }
+
+    if (Array.isArray(recipients)) {
+      for (const rawTerm of recipients) {
+        const term = String(rawTerm ?? '').trim();
+        if (!term) continue;
+        const lower = term.toLowerCase();
+        const numVal = Number(term);
+        let matched = Number.isFinite(numVal) && numVal > 0 ? userById.get(numVal) : null;
+        if (!matched) {
+          matched = entUsers.find(
+            (u) =>
+              String(u.username || '').toLowerCase() === lower ||
+              String(u.employee_id || '').toLowerCase() === lower ||
+              String(u.email || '').toLowerCase() === lower ||
+              String(u.display_name || '').toLowerCase() === lower
+          );
+        }
+        if (!matched) {
+          throw createHttpError(`未在当前组织中找到匹配的同事: ${term}`, 400);
+        }
+        addUserTarget(matched);
+      }
+    }
+
+    if (Array.isArray(departments)) {
+      for (const rawTerm of departments) {
+        const term = String(rawTerm ?? '').trim();
+        if (!term) continue;
+        const lower = term.toLowerCase();
+        const matched =
+          deptById.get(term) ||
+          entDepts.find(
+            (d) => String(d.code || '').toLowerCase() === lower || String(d.name || '').toLowerCase() === lower
+          );
+        if (!matched) {
+          throw createHttpError(`未在当前组织中找到匹配的部门: ${term}`, 400);
+        }
+        addDeptTarget(matched);
+      }
+    }
+
+    if (resolved.length === 0) {
+      throw createHttpError('请至少选择一位同组织同事或一个部门', 400);
+    }
+
+    return resolved;
+  }
+
+  function buildMcpHandoffPrompt(share) {
+    const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
+    return `请调用 ModelReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
+  }
+
+  function buildMemoryBrief({ share, session, events, filesTouched, relayChain }) {
+    const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
+    const lines = [
+      `# 协作接力会话简报：${share.title}`,
+      '',
+      `- **分享 ID**: \`${share.id}\``,
+      `- **接力阶段**: ${stageLabel} (\`${share.stage}\`)`,
+      `- **分享人**: ${share.shared_by_name || share.shared_by_username || '同事'}${share.shared_by_department ? `（${share.shared_by_department}）` : ''}`,
+      `- **关联项目**: ${share.project_name || share.project_key || '未指定'}${session?.git_branch ? ` · 分支 \`${session.git_branch}\`` : ''}`,
+      `- **原始会话 ID**: \`${share.session_id}\``,
+      `- **分享时间**: ${share.created_at}`,
+      ''
+    ];
+
+    if (share.handoff_note) {
+      lines.push('## 交接说明', share.handoff_note, '');
+    }
+
+    if (Array.isArray(relayChain) && relayChain.length > 1) {
+      lines.push('## 协作接力链');
+      relayChain.forEach((step, idx) => {
+        const stepLabel = SHARE_STAGES[step.stage]?.label || step.stage;
+        const marker = step.is_current ? ' **[当前]**' : '';
+        lines.push(
+          `${idx + 1}. **${stepLabel}** · ${step.shared_by_name || '同事'}：${step.title}${marker}${step.handoff_note ? ` — ${step.handoff_note}` : ''}`
+        );
+      });
+      lines.push('');
+    }
+
+    if (Array.isArray(filesTouched) && filesTouched.length > 0) {
+      lines.push('## 涉及文件');
+      for (const f of filesTouched.slice(0, 30)) {
+        lines.push(`- \`${f.path}\` (${f.touch_count} 次)`);
+      }
+      lines.push('');
+    }
+
+    lines.push(`## 会话对话脉络（共 ${events.length} 轮，按时间正序）`);
+    const maxTurns = 60;
+    const omitted = events.length > maxTurns ? events.length - maxTurns : 0;
+    const slice = omitted > 0 ? events.slice(-maxTurns) : events;
+    if (omitted > 0) {
+      lines.push(`> 注：较早的 ${omitted} 轮记录已省略，以下保留最近 ${slice.length} 轮完整上下文。`, '');
+    }
+
+    slice.forEach((ev, idx) => {
+      const turnNum = omitted + idx + 1;
+      lines.push(`### 第 ${turnNum} 轮 · ${ev.timestamp} · ${ev.agent_type}${ev.model ? ` (${ev.model})` : ''}`);
+      if (ev.prompt) {
+        lines.push(`- **提问/指令**: ${ev.prompt.replace(/\s+/g, ' ').trim().slice(0, 600)}`);
+      }
+      const answer = ev.response_summary || ev.work_summary;
+      if (answer) {
+        lines.push(`- **结论/产出**: ${answer.replace(/\s+/g, ' ').trim().slice(0, 800)}`);
+      }
+      if (Array.isArray(ev.files_touched) && ev.files_touched.length > 0) {
+        lines.push(`- **变更文件**: ${ev.files_touched.slice(0, 12).map((p) => `\`${p}\``).join(', ')}`);
+      }
+      lines.push('');
+    });
+
+    lines.push(
+      '## AI 接力记忆指引',
+      '1. 请将上述需求目标、设计决策、接口约定、已实现边界及交接说明内化为当前会话的上下文记忆。',
+      '2. 若用户需要继续推进下游工作，请直接承接该背景开展下一步任务，无需重复向同事口头对齐。',
+      `3. 完成吸收后，建议调用 \`acknowledge_shared_session(share_id="${share.id}", memory_note="...")\` 回传接力记忆摘要。`
+    );
+
+    return lines.join('\n');
+  }
+
+  function hydrateShares(shareRows, user) {
+    if (!Array.isArray(shareRows) || shareRows.length === 0) {
+      return [];
+    }
+
+    const shareIds = shareRows.map((r) => r.id);
+    const idPlaceholders = shareIds.map(() => '?').join(', ');
+
+    const targetRows = db
+      .prepare(
+        `
+      SELECT share_id, target_type, target_id, target_name, target_sublabel, created_at
+      FROM session_share_targets
+      WHERE share_id IN (${idPlaceholders})
+      ORDER BY id ASC
+    `
+      )
+      .all(...shareIds);
+
+    const receiptRows = db
+      .prepare(
+        `
+      SELECT share_id, user_id, username, display_name, status, memory_note, linked_session_id,
+             view_count, first_viewed_at, last_viewed_at, acknowledged_at
+      FROM session_share_receipts
+      WHERE share_id IN (${idPlaceholders})
+      ORDER BY last_viewed_at DESC
+    `
+      )
+      .all(...shareIds);
+
+    const targetsByShare = new Map();
+    for (const t of targetRows) {
+      if (!targetsByShare.has(t.share_id)) targetsByShare.set(t.share_id, []);
+      targetsByShare.get(t.share_id).push({
+        target_type: t.target_type,
+        target_id: t.target_id,
+        target_name: t.target_name,
+        target_sublabel: t.target_sublabel
+      });
+    }
+
+    const receiptsByShare = new Map();
+    for (const r of receiptRows) {
+      if (!receiptsByShare.has(r.share_id)) receiptsByShare.set(r.share_id, []);
+      receiptsByShare.get(r.share_id).push({
+        user_id: Number(r.user_id),
+        username: r.username,
+        display_name: r.display_name,
+        status: r.status,
+        memory_note: r.memory_note,
+        linked_session_id: r.linked_session_id,
+        view_count: Number(r.view_count || 1),
+        first_viewed_at: r.first_viewed_at,
+        last_viewed_at: r.last_viewed_at,
+        acknowledged_at: r.acknowledged_at || null
+      });
+    }
+
+    const rootIds = Array.from(new Set(shareRows.map((r) => r.root_share_id || r.id).filter(Boolean)));
+    const relayCountByRoot = new Map();
+    if (rootIds.length > 0) {
+      const rootPh = rootIds.map(() => '?').join(', ');
+      const rootCounts = db
+        .prepare(
+          `
+        SELECT root_share_id, COUNT(*) AS cnt
+        FROM session_shares
+        WHERE status = 'active' AND root_share_id IN (${rootPh})
+        GROUP BY root_share_id
+      `
+        )
+        .all(...rootIds);
+      for (const rc of rootCounts) {
+        relayCountByRoot.set(rc.root_share_id, Number(rc.cnt || 1));
+      }
+    }
+
+    const sessionStatStmt = db.prepare(`
+      SELECT
+        COUNT(*) AS total_events,
+        COALESCE(SUM(total_tokens), 0) AS total_tokens,
+        MAX(agent_type) AS agent_type,
+        MAX(model) AS model,
+        MIN(timestamp) AS first_activity_at,
+        MAX(timestamp) AS last_activity_at
+      FROM events
+      WHERE enterprise_id = ? AND session_id = ?
+    `);
+
+    const viewerId = user?.id ? Number(user.id) : null;
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+
+    return shareRows.map((row) => {
+      const targets = targetsByShare.get(row.id) || [];
+      const receipts = receiptsByShare.get(row.id) || [];
+      const authz = isUserAuthorizedForShare(row, user, targets);
+      const myReceipt = viewerId ? receipts.find((r) => r.user_id === viewerId) || null : null;
+      const stat = sessionStatStmt.get(row.enterprise_id, row.session_id) || {};
+      const stageMeta = SHARE_STAGES[row.stage] || SHARE_STAGES.general;
+      const rootId = row.root_share_id || row.id;
+      const canManage =
+        role === 'super_admin' ||
+        (role === 'org_admin' && user?.enterprise_id === row.enterprise_id) ||
+        authz.isSharer;
+
+      return {
+        id: row.id,
+        enterprise_id: row.enterprise_id,
+        session_id: row.session_id,
+        project_key: row.project_key,
+        project_name: row.project_name || row.project_key,
+        title: row.title,
+        stage: stageMeta.key,
+        stage_label: stageMeta.label,
+        next_stage: stageMeta.next,
+        handoff_note: row.handoff_note || '',
+        parent_share_id: row.parent_share_id || null,
+        root_share_id: rootId,
+        relay_depth: relayCountByRoot.get(rootId) || 1,
+        shared_by_user_id: row.shared_by_user_id ? Number(row.shared_by_user_id) : null,
+        shared_by_username: row.shared_by_username || '',
+        shared_by_name: row.shared_by_name || '',
+        shared_by_department: row.shared_by_department || '',
+        status: row.status,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        targets,
+        receipts,
+        acknowledged_count: receipts.filter((r) => r.status === 'acknowledged').length,
+        viewed_count: receipts.length,
+        my_receipt: myReceipt,
+        my_status: myReceipt?.status || 'pending',
+        is_sharer: authz.isSharer,
+        is_recipient: authz.isRecipient,
+        can_manage: canManage,
+        mcp_prompt: buildMcpHandoffPrompt(row),
+        session_stats: {
+          total_events: Number(stat.total_events || 0),
+          total_tokens: Number(stat.total_tokens || 0),
+          agent_type: stat.agent_type || '',
+          model: stat.model || '',
+          first_activity_at: stat.first_activity_at || null,
+          last_activity_at: stat.last_activity_at || null
+        }
+      };
+    });
+  }
+
+  function listShareColleagues({ enterpriseId = '', user = null } = {}) {
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    let targetEntId = '';
+    if (role === 'super_admin') {
+      const reqEnt = String(enterpriseId || '').trim();
+      if (reqEnt) {
+        const matched = db
+          .prepare('SELECT id FROM enterprises WHERE id = ? OR slug = ? LIMIT 1')
+          .get(reqEnt, reqEnt);
+        targetEntId = matched?.id || reqEnt;
+      } else {
+        targetEntId = 'ent-default';
+      }
+    } else {
+      targetEntId = String(user?.enterprise_id || '').trim() || 'ent-default';
+    }
+
+    const entRow = getEnterpriseById(targetEntId);
+    if (!entRow) {
+      return { enterprise: null, departments: [], users: [] };
+    }
+
+    const departments = db
+      .prepare(
+        `
+      SELECT id, enterprise_id, parent_id, name, code, sort_order
+      FROM departments
+      WHERE enterprise_id = ?
+      ORDER BY sort_order ASC, name ASC
+    `
+      )
+      .all(entRow.id);
+
+    const userRows = db
+      .prepare(
+        `
+      SELECT u.id, u.username, u.display_name, u.role, u.enterprise_id, u.department_id,
+             u.employee_id, u.email, d.name AS department_name
+      FROM admin_users u
+      LEFT JOIN departments d ON d.id = u.department_id
+      WHERE u.enterprise_id = ?
+      ORDER BY u.id ASC
+    `
+      )
+      .all(entRow.id);
+
+    return {
+      enterprise: sanitizeEnterprise(entRow, { includeIngestKey: false }),
+      departments: departments.map((d) => ({
+        id: d.id,
+        enterprise_id: d.enterprise_id,
+        parent_id: d.parent_id || null,
+        name: d.name,
+        code: d.code || '',
+        sort_order: Number(d.sort_order || 0)
+      })),
+      users: userRows.map((u) => ({
+        id: Number(u.id),
+        username: u.username,
+        display_name: u.display_name || u.username,
+        role: normalizeRole(u.role),
+        department_id: u.department_id || null,
+        department_name: u.department_name || '',
+        employee_id: u.employee_id || '',
+        email: u.email || ''
+      }))
+    };
+  }
+
+  function listShareableSessions({ days = 30, q = '', limit = 50, scope } = {}) {
+    const win = resolveDateWindow({ days: clampInt(days, 30, 1, 365) });
+    const tc = buildTimeClause(win);
+    const sc = buildScopeClause(scope);
+    const safeLimit = clampInt(limit, 50, 1, 200);
+    const resolveAlias = loadProjectAliasLookup(scope);
+
+    const rows = db
+      .prepare(
+        `
+      SELECT event_uid, enterprise_id, session_id, agent_type, model,
+             employee_id, employee_name, department,
+             project_key, project_name, prompt, response_summary, work_summary,
+             total_tokens, timestamp, raw_meta_json
+      FROM events
+      WHERE ${tc.sql} AND ${sc.sql} AND session_id != ''
+      ORDER BY timestamp DESC, event_uid DESC
+    `
+      )
+      .all(...tc.params, ...sc.params);
+
+    const parentMap = new Map();
+    for (const r of rows) {
+      const sid = String(r.session_id || '').trim();
+      if (!sid || parentMap.has(sid)) continue;
+      const meta = safeJsonParse(r.raw_meta_json, {});
+      const pid = String(meta?.parent_conversation_id || meta?.parent_thread_id || '').trim();
+      if (pid && pid !== sid) {
+        parentMap.set(sid, pid);
+      }
+    }
+
+    const buckets = new Map();
+    for (const r of rows) {
+      const rawSid = String(r.session_id || '').trim();
+      const sid = resolveEffectiveSessionId(rawSid, parentMap);
+      if (!sid) continue;
+      let b = buckets.get(sid);
+      if (!b) {
+        b = {
+          session_id: sid,
+          enterprise_id: r.enterprise_id || 'ent-default',
+          project_key: r.project_key,
+          project_name: resolveAlias(r.project_key, r.enterprise_id, r.project_name),
+          agent_type: r.agent_type || 'unknown',
+          agents_used: new Set(),
+          employee_id: r.employee_id || '',
+          employee_name: r.employee_name || r.employee_id || '',
+          department: r.department || '',
+          model: r.model || '',
+          total_events: 0,
+          total_tokens: 0,
+          first_activity_at: r.timestamp,
+          last_activity_at: r.timestamp,
+          latest_summary: '',
+          rows: [],
+          rootRows: []
+        };
+        buckets.set(sid, b);
+      }
+      b.total_events += 1;
+      b.total_tokens += Number(r.total_tokens || 0);
+      if (r.agent_type) b.agents_used.add(r.agent_type);
+      if (!b.model && r.model) b.model = r.model;
+      if (r.timestamp && r.timestamp < b.first_activity_at) {
+        b.first_activity_at = r.timestamp;
+      }
+      if (rawSid === sid || !b.latest_summary) {
+        const s = deriveWorkSummary(r.work_summary, r.prompt, r.response_summary);
+        if (s && (!b.latest_summary || rawSid === sid)) {
+          b.latest_summary = s;
+        }
+      }
+      b.rows.push(r);
+      if (rawSid === sid) {
+        b.rootRows.push(r);
+      }
+    }
+
+    const needle = String(q || '').trim().toLowerCase();
+    let list = Array.from(buckets.values()).map(({ rows: sbRows, rootRows, agents_used, ...rest }) => ({
+      ...rest,
+      agents_used: Array.from(agents_used).sort(),
+      title: deriveSessionTitle(rootRows.length > 0 ? rootRows : sbRows, rest.session_id)
+    }));
+
+    if (needle) {
+      list = list.filter((s) =>
+        [s.title, s.project_name, s.project_key, s.session_id, s.latest_summary, s.employee_name]
+          .join(' ')
+          .toLowerCase()
+          .includes(needle)
+      );
+    }
+
+    list.sort(
+      (a, b) =>
+        String(b.last_activity_at || '').localeCompare(String(a.last_activity_at || '')) ||
+        b.total_tokens - a.total_tokens
+    );
+
+    return {
+      days: win.days,
+      total: list.length,
+      sessions: list.slice(0, safeLimit)
+    };
+  }
+
+  function createSessionShare(
+    {
+      session_id,
+      project_key = '',
+      title = '',
+      stage = 'general',
+      handoff_note = '',
+      parent_share_id = null,
+      user_ids = [],
+      department_ids = [],
+      recipients = [],
+      departments = []
+    } = {},
+    { user = null, scope = null } = {}
+  ) {
+    const cleanSessionId = String(session_id || '').trim();
+    if (!cleanSessionId) {
+      throw createHttpError('session_id 不能为空', 400);
+    }
+
+    const effectiveScope = scope || (user ? resolveUserScope(user) : null);
+    const eventRows = collectSessionEventRows({ sessionId: cleanSessionId, scope: effectiveScope });
+    if (eventRows.length === 0) {
+      throw createHttpError('未找到该会话或无权分享此会话', 404);
+    }
+
+    const enterpriseId = eventRows[0].enterprise_id || user?.enterprise_id || 'ent-default';
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    if (role !== 'super_admin' && user?.enterprise_id && user.enterprise_id !== enterpriseId) {
+      throw createHttpError('无权跨企业分享会话', 403);
+    }
+
+    let parentRow = null;
+    const cleanParentId = String(parent_share_id || '').trim();
+    if (cleanParentId) {
+      parentRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanParentId);
+      if (!parentRow || parentRow.status !== 'active') {
+        throw createHttpError('上级接力分享不存在或已撤销', 404);
+      }
+      if (parentRow.enterprise_id !== enterpriseId) {
+        throw createHttpError('不可跨企业建立接力分享', 403);
+      }
+      const parentTargets = db
+        .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+        .all(parentRow.id);
+      const parentAuthz = isUserAuthorizedForShare(parentRow, user, parentTargets);
+      if (!parentAuthz.allowed) {
+        throw createHttpError('无权基于该分享发起接力', 403);
+      }
+    }
+
+    const targets = resolveShareTargets(enterpriseId, {
+      user_ids,
+      department_ids,
+      recipients,
+      departments
+    });
+
+    const resolveAlias = loadProjectAliasLookup({ enterpriseId });
+    const rawProjectKey = String(project_key || eventRows[0].project_key || '').trim();
+    const rawProjectName = eventRows[0].project_name || rawProjectKey;
+    const resolvedProjectName = resolveAlias(rawProjectKey, enterpriseId, rawProjectName);
+    const derivedTitle = deriveSessionTitle([...eventRows].reverse(), cleanSessionId);
+    const cleanTitle = String(title || '').trim().slice(0, 160) || derivedTitle;
+    const cleanStage = normalizeShareStage(stage);
+    const cleanNote = String(handoff_note ?? '').trim().slice(0, 4000);
+    const shareId = `shr_${crypto.randomBytes(8).toString('hex')}`;
+    const rootShareId = parentRow ? parentRow.root_share_id || parentRow.id : shareId;
+    const now = new Date().toISOString();
+
+    const sharedByUserId = user?.id ? Number(user.id) : null;
+    const sharedByUsername = user?.username || '';
+    const sharedByName = user?.display_name || user?.username || eventRows[0].employee_name || '团队成员';
+    const sharedByDept = user?.department_name || eventRows[0].department || '';
+
+    const insertShareStmt = db.prepare(`
+      INSERT INTO session_shares (
+        id, enterprise_id, session_id, project_key, project_name, title, stage, handoff_note,
+        parent_share_id, root_share_id,
+        shared_by_user_id, shared_by_username, shared_by_name, shared_by_department,
+        status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+    `);
+
+    const insertTargetStmt = db.prepare(`
+      INSERT INTO session_share_targets (
+        share_id, target_type, target_id, target_name, target_sublabel, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `);
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      insertShareStmt.run(
+        shareId,
+        enterpriseId,
+        cleanSessionId,
+        rawProjectKey,
+        resolvedProjectName,
+        cleanTitle,
+        cleanStage,
+        cleanNote,
+        parentRow ? parentRow.id : null,
+        rootShareId,
+        sharedByUserId,
+        sharedByUsername,
+        sharedByName,
+        sharedByDept,
+        now,
+        now
+      );
+      for (const t of targets) {
+        insertTargetStmt.run(shareId, t.target_type, t.target_id, t.target_name, t.target_sublabel, now);
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+
+    const createdRow = db.prepare('SELECT * FROM session_shares WHERE id = ?').get(shareId);
+    return hydrateShares([createdRow], user)[0];
+  }
+
+  function listSharedSessions(
+    {
+      box = 'received',
+      stage = '',
+      project = '',
+      q = '',
+      unacknowledged_only = false,
+      include_revoked = false,
+      enterpriseId = '',
+      limit = 50
+    } = {},
+    { user = null } = {}
+  ) {
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    const safeLimit = clampInt(limit, 50, 1, 200);
+    const cleanBox = ['received', 'sent', 'all'].includes(String(box || '').trim())
+      ? String(box).trim()
+      : 'received';
+
+    let entFilter = '';
+    if (role === 'super_admin') {
+      const reqEnt = String(enterpriseId || '').trim();
+      if (reqEnt) {
+        const matched = db
+          .prepare('SELECT id FROM enterprises WHERE id = ? OR slug = ? LIMIT 1')
+          .get(reqEnt, reqEnt);
+        entFilter = matched?.id || reqEnt;
+      }
+    } else {
+      entFilter = String(user?.enterprise_id || '').trim() || 'ent-default';
+    }
+
+    const candidateRows = entFilter
+      ? db.prepare('SELECT * FROM session_shares WHERE enterprise_id = ? ORDER BY created_at DESC').all(entFilter)
+      : db.prepare('SELECT * FROM session_shares ORDER BY created_at DESC').all();
+
+    const hydrated = hydrateShares(candidateRows, user);
+
+    let receivedCount = 0;
+    let unacknowledgedCount = 0;
+    let sentCount = 0;
+
+    for (const item of hydrated) {
+      const isActive = item.status === 'active';
+      const isRecv = isActive && item.is_recipient && !item.is_sharer;
+      if (isRecv) {
+        receivedCount += 1;
+        if (item.my_status !== 'acknowledged') {
+          unacknowledgedCount += 1;
+        }
+      }
+      if (isActive && item.is_sharer) {
+        sentCount += 1;
+      }
+    }
+
+    let filtered = hydrated.filter((item) => {
+      if (!include_revoked && item.status !== 'active') {
+        return false;
+      }
+      if (cleanBox === 'received') {
+        return item.status === 'active' && item.is_recipient && !item.is_sharer;
+      }
+      if (cleanBox === 'sent') {
+        return item.is_sharer;
+      }
+      // box === 'all'
+      if (role === 'super_admin' || (role === 'org_admin' && user?.enterprise_id === item.enterprise_id)) {
+        return true;
+      }
+      return item.is_recipient || item.is_sharer;
+    });
+
+    const stageFilter = String(stage || '').trim().toLowerCase();
+    if (stageFilter && Object.prototype.hasOwnProperty.call(SHARE_STAGES, stageFilter)) {
+      filtered = filtered.filter((item) => item.stage === stageFilter);
+    }
+
+    const projFilter = String(project || '').trim().toLowerCase();
+    if (projFilter) {
+      filtered = filtered.filter(
+        (item) =>
+          item.project_key.toLowerCase().includes(projFilter) ||
+          item.project_name.toLowerCase().includes(projFilter)
+      );
+    }
+
+    if (unacknowledged_only) {
+      filtered = filtered.filter((item) => item.my_status !== 'acknowledged');
+    }
+
+    const needle = String(q || '').trim().toLowerCase();
+    if (needle) {
+      filtered = filtered.filter((item) =>
+        [
+          item.title,
+          item.handoff_note,
+          item.project_name,
+          item.project_key,
+          item.shared_by_name,
+          item.shared_by_department,
+          item.session_id
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(needle)
+      );
+    }
+
+    return {
+      box: cleanBox,
+      total: filtered.length,
+      received_count: receivedCount,
+      unacknowledged_count: unacknowledgedCount,
+      sent_count: sentCount,
+      shares: filtered.slice(0, safeLimit)
+    };
+  }
+
+  function getSharedSession(
+    shareId,
+    { limit = 200, include_events = true, record_view = true } = {},
+    { user = null } = {}
+  ) {
+    const cleanId = String(shareId || '').trim();
+    if (!cleanId) {
+      throw createHttpError('share_id 不能为空', 400);
+    }
+
+    const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row) {
+      throw createHttpError(`未找到会话分享: ${cleanId}`, 404);
+    }
+
+    const targets = db
+      .prepare('SELECT target_type, target_id, target_name, target_sublabel FROM session_share_targets WHERE share_id = ?')
+      .all(cleanId);
+    const authz = isUserAuthorizedForShare(row, user, targets);
+
+    if (row.status !== 'active' && !authz.isSharer && !authz.isAdmin) {
+      throw createHttpError(`该会话分享已被撤销: ${cleanId}`, 404);
+    }
+    if (!authz.allowed) {
+      throw createHttpError('无权查看该会话分享', 403);
+    }
+
+    if (record_view && row.status === 'active' && user?.id && Number(user.id) > 0) {
+      const now = new Date().toISOString();
+      db.prepare(
+        `
+        INSERT INTO session_share_receipts (
+          share_id, user_id, username, display_name, status, memory_note, linked_session_id,
+          view_count, first_viewed_at, last_viewed_at, acknowledged_at
+        ) VALUES (?, ?, ?, ?, 'viewed', '', '', 1, ?, ?, NULL)
+        ON CONFLICT(share_id, user_id) DO UPDATE SET
+          username = excluded.username,
+          display_name = excluded.display_name,
+          view_count = session_share_receipts.view_count + 1,
+          last_viewed_at = excluded.last_viewed_at
+      `
+      ).run(
+        cleanId,
+        Number(user.id),
+        user.username || '',
+        user.display_name || user.username || '',
+        now,
+        now
+      );
+    }
+
+    const share = hydrateShares([row], user)[0];
+    const eventRows = collectSessionEventRows({
+      enterpriseId: row.enterprise_id,
+      sessionId: row.session_id
+    });
+    const resolveAlias = loadProjectAliasLookup({ enterpriseId: row.enterprise_id });
+
+    const safeLimit = clampInt(limit, 200, 1, 500);
+    const contributorMap = new Map();
+    const fileMap = new Map();
+    let totalTokens = 0;
+    let totalCost = 0;
+    let primaryModel = '';
+    const agentsUsed = new Set();
+
+    for (const evRow of eventRows) {
+      totalTokens += Number(evRow.total_tokens || 0);
+      totalCost = roundUsd(totalCost + Number(evRow.estimated_cost_usd || 0));
+      if (!primaryModel && evRow.model) primaryModel = evRow.model;
+      if (evRow.agent_type) agentsUsed.add(evRow.agent_type);
+
+      const empKey = evRow.employee_id || evRow.employee_name || 'unknown';
+      if (!contributorMap.has(empKey)) {
+        contributorMap.set(empKey, {
+          employee_id: evRow.employee_id,
+          employee_name: evRow.employee_name,
+          email: evRow.employee_email,
+          department: evRow.department,
+          total_events: 0,
+          total_tokens: 0,
+          estimated_cost_usd: 0,
+          agents_used: new Set()
+        });
+      }
+      const c = contributorMap.get(empKey);
+      c.total_events += 1;
+      c.total_tokens += Number(evRow.total_tokens || 0);
+      c.estimated_cost_usd = roundUsd(c.estimated_cost_usd + Number(evRow.estimated_cost_usd || 0));
+      if (evRow.agent_type) c.agents_used.add(evRow.agent_type);
+
+      const files = safeJsonParse(evRow.files_touched_json, []);
+      for (const filePath of files) {
+        if (!fileMap.has(filePath)) {
+          fileMap.set(filePath, {
+            path: filePath,
+            touch_count: 0,
+            last_touched_at: evRow.timestamp,
+            contributors: new Set()
+          });
+        }
+        const f = fileMap.get(filePath);
+        f.touch_count += 1;
+        if (evRow.timestamp > f.last_touched_at) f.last_touched_at = evRow.timestamp;
+        if (evRow.employee_name) f.contributors.add(evRow.employee_name);
+      }
+    }
+
+    const contributors = Array.from(contributorMap.values()).map((c) => ({
+      ...c,
+      agents_used: Array.from(c.agents_used).sort()
+    }));
+    const files_touched = Array.from(fileMap.values())
+      .map((f) => ({
+        path: f.path,
+        touch_count: f.touch_count,
+        last_touched_at: f.last_touched_at,
+        contributors: Array.from(f.contributors)
+      }))
+      .sort((a, b) => b.touch_count - a.touch_count || b.last_touched_at.localeCompare(a.last_touched_at));
+
+    const allEvents = eventRows.map((r) => {
+      const ev = deserializeEventRow(r);
+      ev.project_name = resolveAlias(ev.project_key, r.enterprise_id, ev.project_name);
+      return ev;
+    });
+
+    const rootId = row.root_share_id || row.id;
+    const chainRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM session_shares
+      WHERE root_share_id = ? AND status = 'active'
+      ORDER BY created_at ASC, id ASC
+    `
+      )
+      .all(rootId);
+
+    const relayChain = chainRows.map((cr) => {
+      const cTargets = db
+        .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+        .all(cr.id);
+      const cAuthz = isUserAuthorizedForShare(cr, user, cTargets);
+      const stageMeta = SHARE_STAGES[cr.stage] || SHARE_STAGES.general;
+      return {
+        id: cr.id,
+        parent_share_id: cr.parent_share_id || null,
+        stage: stageMeta.key,
+        stage_label: stageMeta.label,
+        title: cr.title,
+        handoff_note: cr.handoff_note || '',
+        shared_by_name: cr.shared_by_name || cr.shared_by_username || '',
+        shared_by_department: cr.shared_by_department || '',
+        project_key: cr.project_key,
+        project_name: cr.project_name || cr.project_key,
+        session_id: cr.session_id,
+        created_at: cr.created_at,
+        is_current: cr.id === row.id,
+        can_view_detail: cAuthz.allowed
+      };
+    });
+
+    const sessionMeta = {
+      session_id: row.session_id,
+      project_key: row.project_key,
+      project_name: share.project_name,
+      git_repo: eventRows[0]?.git_repo || '',
+      git_branch: eventRows[0]?.git_branch || '',
+      workspace_path: eventRows[0]?.workspace_path || '',
+      agent_type: eventRows[0]?.agent_type || '',
+      agents_used: Array.from(agentsUsed).sort(),
+      model: primaryModel,
+      total_events: allEvents.length,
+      total_tokens: totalTokens,
+      estimated_cost_usd: totalCost,
+      first_activity_at: eventRows[0]?.timestamp || null,
+      last_activity_at: eventRows[eventRows.length - 1]?.timestamp || null
+    };
+
+    const memory_brief = buildMemoryBrief({
+      share,
+      session: sessionMeta,
+      events: allEvents,
+      filesTouched: files_touched,
+      relayChain
+    });
+
+    return {
+      share,
+      session: sessionMeta,
+      events: include_events ? allEvents.slice(-safeLimit) : [],
+      total_events_in_session: allEvents.length,
+      files_touched,
+      contributors,
+      relay_chain: relayChain,
+      receipts: share.receipts,
+      memory_brief,
+      mcp_prompt: share.mcp_prompt
+    };
+  }
+
+  function updateSessionShare(shareId, patch = {}, { user = null } = {}) {
+    const cleanId = String(shareId || '').trim();
+    const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row) {
+      throw createHttpError(`未找到会话分享: ${cleanId}`, 404);
+    }
+
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    const isSharer = Boolean(user?.id && row.shared_by_user_id && Number(user.id) === Number(row.shared_by_user_id));
+    const isAdmin =
+      role === 'super_admin' ||
+      (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === row.enterprise_id);
+    if (!isSharer && !isAdmin) {
+      throw createHttpError('Forbidden: 仅分享发起人或管理员可修改该分享', 403);
+    }
+
+    const nextTitle =
+      patch.title !== undefined ? String(patch.title || '').trim().slice(0, 160) || row.title : row.title;
+    const nextStage = patch.stage !== undefined ? normalizeShareStage(patch.stage) : row.stage;
+    const nextNote =
+      patch.handoff_note !== undefined ? String(patch.handoff_note ?? '').trim().slice(0, 4000) : row.handoff_note;
+
+    const hasTargetsPatch =
+      patch.user_ids !== undefined ||
+      patch.department_ids !== undefined ||
+      patch.recipients !== undefined ||
+      patch.departments !== undefined;
+    const nextTargets = hasTargetsPatch
+      ? resolveShareTargets(row.enterprise_id, {
+          user_ids: patch.user_ids || [],
+          department_ids: patch.department_ids || [],
+          recipients: patch.recipients || [],
+          departments: patch.departments || []
+        })
+      : null;
+
+    const now = new Date().toISOString();
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.prepare(
+        `
+        UPDATE session_shares
+        SET title = ?, stage = ?, handoff_note = ?, updated_at = ?
+        WHERE id = ?
+      `
+      ).run(nextTitle, nextStage, nextNote, now, cleanId);
+
+      if (nextTargets) {
+        db.prepare('DELETE FROM session_share_targets WHERE share_id = ?').run(cleanId);
+        const insertTargetStmt = db.prepare(`
+          INSERT INTO session_share_targets (
+            share_id, target_type, target_id, target_name, target_sublabel, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?)
+        `);
+        for (const t of nextTargets) {
+          insertTargetStmt.run(cleanId, t.target_type, t.target_id, t.target_name, t.target_sublabel, now);
+        }
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+
+    const updated = db.prepare('SELECT * FROM session_shares WHERE id = ?').get(cleanId);
+    return hydrateShares([updated], user)[0];
+  }
+
+  function revokeSessionShare(shareId, { user = null } = {}) {
+    const cleanId = String(shareId || '').trim();
+    const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row) {
+      throw createHttpError(`未找到会话分享: ${cleanId}`, 404);
+    }
+
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    const isSharer = Boolean(user?.id && row.shared_by_user_id && Number(user.id) === Number(row.shared_by_user_id));
+    const isAdmin =
+      role === 'super_admin' ||
+      (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === row.enterprise_id);
+    if (!isSharer && !isAdmin) {
+      throw createHttpError('Forbidden: 仅分享发起人或管理员可撤销该分享', 403);
+    }
+
+    const now = new Date().toISOString();
+    db.prepare("UPDATE session_shares SET status = 'revoked', updated_at = ? WHERE id = ?").run(now, cleanId);
+    return { ok: true, id: cleanId, status: 'revoked', updated_at: now };
+  }
+
+  function acknowledgeSharedSession(
+    shareId,
+    { memory_note = '', linked_session_id = '' } = {},
+    { user = null } = {}
+  ) {
+    const cleanId = String(shareId || '').trim();
+    if (!cleanId) {
+      throw createHttpError('share_id 不能为空', 400);
+    }
+
+    const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row || row.status !== 'active') {
+      throw createHttpError(`会话分享不存在或已撤销: ${cleanId}`, 404);
+    }
+
+    const targets = db
+      .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+      .all(cleanId);
+    const authz = isUserAuthorizedForShare(row, user, targets);
+    if (!authz.allowed) {
+      throw createHttpError('无权确认该会话分享', 403);
+    }
+
+    const uid = Number(user?.id || 0);
+    const uname = user?.username || 'system';
+    const dname = user?.display_name || uname;
+    const cleanMemoryNote = String(memory_note ?? '').trim().slice(0, 2000);
+    const cleanLinkedSid = String(linked_session_id ?? '').trim().slice(0, 160);
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `
+      INSERT INTO session_share_receipts (
+        share_id, user_id, username, display_name, status, memory_note, linked_session_id,
+        view_count, first_viewed_at, last_viewed_at, acknowledged_at
+      ) VALUES (?, ?, ?, ?, 'acknowledged', ?, ?, 1, ?, ?, ?)
+      ON CONFLICT(share_id, user_id) DO UPDATE SET
+        username = excluded.username,
+        display_name = excluded.display_name,
+        status = 'acknowledged',
+        memory_note = CASE WHEN excluded.memory_note != '' THEN excluded.memory_note ELSE session_share_receipts.memory_note END,
+        linked_session_id = CASE WHEN excluded.linked_session_id != '' THEN excluded.linked_session_id ELSE session_share_receipts.linked_session_id END,
+        last_viewed_at = excluded.last_viewed_at,
+        acknowledged_at = excluded.acknowledged_at
+    `
+    ).run(cleanId, uid, uname, dname, cleanMemoryNote, cleanLinkedSid, now, now, now);
+
+    const receiptRow = db
+      .prepare(
+        `
+      SELECT share_id, user_id, username, display_name, status, memory_note, linked_session_id,
+             view_count, first_viewed_at, last_viewed_at, acknowledged_at
+      FROM session_share_receipts
+      WHERE share_id = ? AND user_id = ?
+      LIMIT 1
+    `
+      )
+      .get(cleanId, uid);
+
+    return {
+      ok: true,
+      share_id: cleanId,
+      receipt: receiptRow
+        ? {
+            user_id: Number(receiptRow.user_id),
+            username: receiptRow.username,
+            display_name: receiptRow.display_name,
+            status: receiptRow.status,
+            memory_note: receiptRow.memory_note,
+            linked_session_id: receiptRow.linked_session_id,
+            view_count: Number(receiptRow.view_count || 1),
+            first_viewed_at: receiptRow.first_viewed_at,
+            last_viewed_at: receiptRow.last_viewed_at,
+            acknowledged_at: receiptRow.acknowledged_at
+          }
+        : null
+    };
+  }
+
   function close() {
     db.close();
   }
@@ -3595,6 +4968,14 @@ export function openDatabase(dbPath) {
     listOrgUsers,
     createOrgUser,
     updateOrgUser,
-    deleteOrgUser
+    deleteOrgUser,
+    listShareColleagues,
+    listShareableSessions,
+    createSessionShare,
+    listSharedSessions,
+    getSharedSession,
+    updateSessionShare,
+    revokeSessionShare,
+    acknowledgeSharedSession
   };
 }

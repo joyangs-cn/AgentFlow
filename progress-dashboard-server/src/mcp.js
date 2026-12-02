@@ -185,6 +185,134 @@ export const MCP_TOOLS = [
       },
       additionalProperties: false
     }
+  },
+  {
+    name: 'list_shared_sessions',
+    description:
+      '查看组织内同事分享给我的 AI 会话（以及我分享出的会话），用于跨角色接力（产品规划 → 设计出图 → 开发实现 → 产品/测试验收）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        box: {
+          type: 'string',
+          enum: ['received', 'sent', 'all'],
+          description: '筛选箱子：received（分享给我的，默认）| sent（我分享的）| all（全部可见）'
+        },
+        stage: {
+          type: 'string',
+          enum: ['product', 'design', 'dev', 'qa', 'ops', 'general'],
+          description: '可选接力阶段过滤：product | design | dev | qa | ops | general'
+        },
+        query: {
+          type: 'string',
+          description: '按标题、交接说明、项目名、分享人或 session_id 模糊过滤'
+        },
+        unacknowledged_only: {
+          type: 'boolean',
+          description: '是否仅返回我尚未形成记忆/确认的分享（默认 false）'
+        },
+        limit: {
+          type: 'integer',
+          description: '返回条数上限（默认 20，范围 1-100）',
+          minimum: 1,
+          maximum: 100
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_shared_session',
+    description:
+      '读取指定会话分享的完整上下文：包括交接说明、协作接力链、结构化记忆简报（memory_brief）、涉及文件与完整对话脉络，便于在本机 AI 助手中直接吸收形成记忆并接力下游工作。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        share_id: {
+          type: 'string',
+          description: '分享 ID（例如 shr_xxxxxxxx），可通过 list_shared_sessions 获取'
+        },
+        limit: {
+          type: 'integer',
+          description: '返回的对话轮次上限（默认 200，范围 1-500）',
+          minimum: 1,
+          maximum: 500
+        },
+        include_events: {
+          type: 'boolean',
+          description: '是否附带完整原始对话事件数组（默认 true）'
+        }
+      },
+      required: ['share_id'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'acknowledge_shared_session',
+    description:
+      '确认已读取并吸收某个分享会话的上下文记忆，回传接力记忆摘要（memory_note）并可关联当前接力会话 ID，让上游同事和团队看到接力状态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        share_id: {
+          type: 'string',
+          description: '分享 ID（例如 shr_xxxxxxxx）'
+        },
+        memory_note: {
+          type: 'string',
+          description: '本轮吸收后提炼的关键记忆摘要、确认的约束或下一步计划'
+        },
+        linked_session_id: {
+          type: 'string',
+          description: '可选：当前用于承接该任务的本地会话 ID'
+        }
+      },
+      required: ['share_id'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'share_session',
+    description:
+      '将当前权限范围内的某个 AI 会话分享给同组织内的同事或部门，支持填写接力阶段、交接说明，以及基于已有分享（parent_share_id）继续向下游接力。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: '要分享的会话 ID'
+        },
+        recipients: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '接收同事列表（支持姓名、用户名、邮箱、工号或用户 ID）'
+        },
+        departments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '接收部门列表（支持部门名称、编码或部门 ID，会自动覆盖下级子部门）'
+        },
+        title: {
+          type: 'string',
+          description: '分享标题（可选，未填时自动从会话首轮提问或标题提取）'
+        },
+        stage: {
+          type: 'string',
+          enum: ['product', 'design', 'dev', 'qa', 'ops', 'general'],
+          description: '接力阶段：product（产品规划）| design（设计出图）| dev（开发实现）| qa（测试验收）| ops（发布运维）| general（通用协作）'
+        },
+        handoff_note: {
+          type: 'string',
+          description: '交接说明（写明重点结论、设计稿/接口约束、下游需关注的事项）'
+        },
+        parent_share_id: {
+          type: 'string',
+          description: '可选：上游分享 ID，用于串联接力链（例如设计承接产品后继续分享给开发）'
+        }
+      },
+      required: ['session_id'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -299,6 +427,90 @@ export function createMcpHandler(service) {
           user: context?.user
         });
         return toolTextResponse(data);
+      }
+      case 'list_shared_sessions': {
+        const data = await service.listSharedSessions(
+          {
+            box: args.box || 'received',
+            stage: args.stage || '',
+            q: args.query ?? '',
+            unacknowledged_only: Boolean(args.unacknowledged_only),
+            limit: args.limit ?? 20
+          },
+          { user: context?.user }
+        );
+        return toolTextResponse(data);
+      }
+      case 'get_shared_session': {
+        const shareId = String(args.share_id ?? '').trim();
+        if (!shareId) {
+          return toolTextResponse('参数 share_id 不能为空', true);
+        }
+        try {
+          const data = await service.getSharedSession(
+            shareId,
+            {
+              limit: args.limit ?? 200,
+              include_events: args.include_events !== false,
+              record_view: true
+            },
+            { user: context?.user }
+          );
+          return toolTextResponse(data);
+        } catch (err) {
+          if (err?.statusCode && err.statusCode < 500) {
+            return toolTextResponse(err.message, true);
+          }
+          throw err;
+        }
+      }
+      case 'acknowledge_shared_session': {
+        const shareId = String(args.share_id ?? '').trim();
+        if (!shareId) {
+          return toolTextResponse('参数 share_id 不能为空', true);
+        }
+        try {
+          const data = await service.acknowledgeSharedSession(
+            shareId,
+            {
+              memory_note: args.memory_note ?? '',
+              linked_session_id: args.linked_session_id ?? ''
+            },
+            { user: context?.user }
+          );
+          return toolTextResponse(data);
+        } catch (err) {
+          if (err?.statusCode && err.statusCode < 500) {
+            return toolTextResponse(err.message, true);
+          }
+          throw err;
+        }
+      }
+      case 'share_session': {
+        const sessionId = String(args.session_id ?? '').trim();
+        if (!sessionId) {
+          return toolTextResponse('参数 session_id 不能为空', true);
+        }
+        try {
+          const data = await service.createSessionShare(
+            {
+              session_id: sessionId,
+              title: args.title ?? '',
+              stage: args.stage ?? 'general',
+              handoff_note: args.handoff_note ?? '',
+              parent_share_id: args.parent_share_id ?? null,
+              recipients: Array.isArray(args.recipients) ? args.recipients : [],
+              departments: Array.isArray(args.departments) ? args.departments : []
+            },
+            { user: context?.user, scope: context?.scope }
+          );
+          return toolTextResponse(data);
+        } catch (err) {
+          if (err?.statusCode && err.statusCode < 500) {
+            return toolTextResponse(err.message, true);
+          }
+          throw err;
+        }
       }
       default:
         return null;

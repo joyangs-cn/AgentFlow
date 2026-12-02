@@ -71,7 +71,7 @@ function runStdioMcpSession(env, messages) {
   });
 }
 
-test('Streamable HTTP /mcp supports 2025-03-26, 2024-11-05, and all 8 admin tools', async () => {
+test('Streamable HTTP /mcp supports 2025-03-26, 2024-11-05, and all 12 admin & share tools', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-mcp-http-'));
   const dbPath = path.join(dir, 'mcp.db');
   const instance = await startServer({
@@ -129,7 +129,11 @@ test('Streamable HTTP /mcp supports 2025-03-26, 2024-11-05, and all 8 admin tool
       'get_employee_activity',
       'get_token_usage',
       'search_work_logs',
-      'get_org_tree'
+      'get_org_tree',
+      'list_shared_sessions',
+      'get_shared_session',
+      'acknowledge_shared_session',
+      'share_session'
     ]);
 
     // Call all 8 tools
@@ -215,7 +219,7 @@ test('mcp-stdio.js works in direct SQLite mode without polluting stdout', async 
     // Notification produces no stdout message, so 4 responses for 4 requests
     assert.equal(responses.length, 4);
     assert.equal(responses[0].result.protocolVersion, '2025-03-26');
-    assert.equal(responses[1].result.tools.length, 8);
+    assert.equal(responses[1].result.tools.length, 12);
 
     const empData = JSON.parse(responses[2].result.content[0].text);
     assert.equal(empData.employee.employee_name, '张伟');
