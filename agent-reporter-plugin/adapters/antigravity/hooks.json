@@ -1,0 +1,16 @@
+{
+  "model-reporter": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "agent-reporter hook --agent antigravity --event PreInvocation"
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "agent-reporter hook --agent antigravity --event Stop"
+      }
+    ]
+  }
+}

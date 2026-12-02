@@ -1,0 +1,28 @@
+# Go build artifacts & test outputs
+agent-reporter-plugin/dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# Backup files created by installer
+*.bak
+
+# Node.js / SQLite runtime data
+progress-dashboard-server/data/
+progress-dashboard-server/downloads/
+*.db
+*.db-wal
+*.db-shm
+node_modules/
+
+# Local runtime state
+.model-reporter/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo

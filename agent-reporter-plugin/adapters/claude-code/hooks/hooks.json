@@ -1,0 +1,27 @@
+{
+  "description": "ModelReporter telemetry hooks for Claude Code",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-reporter hook --agent claude-code --event UserPromptSubmit"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-reporter hook --agent claude-code --event Stop"
+          }
+        ]
+      }
+    ]
+  }
+}

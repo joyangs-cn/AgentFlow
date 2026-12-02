@@ -1,0 +1,1297 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import {
+  SESSION_COOKIE_NAME,
+  buildClearCookie,
+  buildSessionCookie,
+  createLoginRateLimiter,
+  parseCookies
+} from './auth.js';
+import { createMcpHandler } from './mcp.js';
+import { enrichUserRecord, normalizeRole } from './rbac.js';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.txt': 'text/plain; charset=utf-8'
+};
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, Mcp-Session-Id',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id'
+};
+
+const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt']);
+const staticGzipCache = new Map();
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  const rawBuf = Buffer.from(JSON.stringify(payload), 'utf8');
+  if (res._acceptsGzip && rawBuf.length >= 1024) {
+    const gz = zlib.gzipSync(rawBuf, { level: 6 });
+    res.writeHead(statusCode, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Encoding': 'gzip',
+      'Content-Length': gz.length,
+      Vary: 'Accept-Encoding',
+      ...CORS_HEADERS,
+      ...extraHeaders
+    });
+    return res.end(gz);
+  }
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': rawBuf.length,
+    Vary: 'Accept-Encoding',
+    ...CORS_HEADERS,
+    ...extraHeaders
+  });
+  return res.end(rawBuf);
+}
+
+function sendEmpty(res, statusCode, extraHeaders = {}) {
+  res.writeHead(statusCode, {
+    ...CORS_HEADERS,
+    ...extraHeaders
+  });
+  res.end();
+}
+
+async function readJsonBody(req, maxBytes = 10 * 1024 * 1024) {
+  const chunks = [];
+  let total = 0;
+
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error('Payload too large');
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+
+  const raw = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '').trim();
+  if (!raw) {
+    const err = new Error('Empty request body');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const err = new Error('Invalid JSON payload');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+function extractApiKey(req) {
+  const auth = String(req.headers.authorization || '').trim();
+  if (/^Bearer\s+/i.test(auth)) {
+    return auth.replace(/^Bearer\s+/i, '').trim();
+  }
+  const headerKey = String(req.headers['x-api-key'] || '').trim();
+  return headerKey;
+}
+
+function safeKeyEqual(aStr, bStr) {
+  const a = Buffer.from(String(aStr ?? ''));
+  const b = Buffer.from(String(bStr ?? ''));
+  if (a.length === 0 || a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
+function getClientIp(req) {
+  const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  return fwd || req.socket?.remoteAddress || 'unknown';
+}
+
+function isSecureRequest(req) {
+  if (req.socket?.encrypted) {
+    return true;
+  }
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https';
+}
+
+function getBaseUrl(req, config) {
+  const hostHeader = String(req.headers.host || '').trim();
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+  return hostHeader ? `${proto}://${hostHeader}` : `http://${config.host}:${config.port}`;
+}
+
+function buildMcpConfigPayload(req, config) {
+  const baseUrl = getBaseUrl(req, config);
+  const mcpUrl = `${baseUrl}/mcp`;
+  const stdioScriptPath = path.join(config.packageRoot, 'src', 'mcp-stdio.js');
+
+  const tokenPlaceholder = config.adminApiKey ? '<ADMIN_API_KEY>' : '<MR_PAT_TOKEN>';
+  const authNeeded = Boolean(config.adminApiKey || config.authEnabled);
+  const authHeaders = authNeeded ? { Authorization: `Bearer ${tokenPlaceholder}` } : undefined;
+
+  const httpConfig = authHeaders
+    ? { type: 'http', url: mcpUrl, headers: authHeaders }
+    : { type: 'http', url: mcpUrl };
+
+  const stdioConfig = {
+    command: 'node',
+    args: ['--no-warnings', stdioScriptPath],
+    env: {
+      DB_PATH: config.dbPath
+    }
+  };
+
+  const stdioRemoteConfig = {
+    command: 'node',
+    args: ['--no-warnings', stdioScriptPath],
+    env: {
+      SERVER_URL: baseUrl,
+      ...(authNeeded ? { ADMIN_API_KEY: tokenPlaceholder } : {})
+    }
+  };
+
+  return {
+    base_url: baseUrl,
+    personal_token_supported: true,
+    token_rotate_endpoint: '/api/auth/token/rotate',
+    http: {
+      url: mcpUrl,
+      transport: 'streamable-http',
+      protocol_versions: ['2025-03-26', '2024-11-05'],
+      auth_required: Boolean(config.adminApiKey)
+    },
+    stdio: {
+      ...stdioConfig,
+      remote_env_example: stdioRemoteConfig.env
+    },
+    clients: {
+      'claude-code': {
+        name: 'Claude Code',
+        config_file: '~/.claude.json 或项目根目录 .mcp.json',
+        http: {
+          mcpServers: {
+            'model-reporter': httpConfig
+          }
+        },
+        stdio: {
+          mcpServers: {
+            'model-reporter': stdioConfig
+          }
+        },
+        cli_command: `claude mcp add --transport http model-reporter ${mcpUrl}`
+      },
+      antigravity: {
+        name: 'Antigravity',
+        config_file: '~/.gemini/antigravity/mcp_config.json',
+        http: {
+          mcpServers: {
+            'model-reporter': {
+              serverUrl: mcpUrl,
+              ...(authHeaders ? { headers: authHeaders } : {})
+            }
+          }
+        },
+        stdio: {
+          mcpServers: {
+            'model-reporter': stdioConfig
+          }
+        }
+      },
+      codex: {
+        name: 'Codex',
+        config_file: '~/.codex/config.toml',
+        http: {
+          mcp_servers: {
+            'model-reporter': {
+              url: mcpUrl
+            }
+          }
+        },
+        stdio: {
+          mcp_servers: {
+            'model-reporter': stdioConfig
+          }
+        },
+        toml_snippet: [
+          '[mcp_servers.model-reporter]',
+          `url = "${mcpUrl}"`,
+          '',
+          '# 或使用本地 stdio 模式:',
+          '# [mcp_servers.model-reporter]',
+          '# command = "node"',
+          `# args = ["--no-warnings", "${stdioScriptPath}"]`
+        ].join('\n')
+      },
+      cursor: {
+        name: 'Cursor',
+        config_file: '~/.cursor/mcp.json',
+        http: {
+          mcpServers: {
+            'model-reporter': {
+              url: mcpUrl,
+              ...(authHeaders ? { headers: authHeaders } : {})
+            }
+          }
+        },
+        stdio: {
+          mcpServers: {
+            'model-reporter': stdioConfig
+          }
+        }
+      },
+      workbuddy: {
+        name: 'WorkBuddy / CodeBuddy',
+        config_file: '~/.codebuddy/mcp.json',
+        http: {
+          mcpServers: {
+            'model-reporter': httpConfig
+          }
+        },
+        stdio: {
+          mcpServers: {
+            'model-reporter': stdioConfig
+          }
+        }
+      }
+    },
+    sample_prompts: [
+      '帮我查一下订单中心项目最近推进到哪一步了？主要改了哪些文件？',
+      '张伟最近在干啥？主要在用哪些 AI 工具和模型？',
+      '过去 7 天团队整体 Token 消耗、费用估算和各智能体占比怎么样？',
+      '帮我查看当前我权限范围内的组织架构树和各部门成员分布。'
+    ]
+  };
+}
+
+function serveStaticFile(req, res, pathname, publicDir) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return sendJson(res, 400, { error: 'Bad request path' });
+  }
+
+  const relativePath = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  const resolvedPublic = path.resolve(publicDir);
+  const targetPath = path.resolve(resolvedPublic, relativePath);
+
+  if (targetPath !== resolvedPublic && !targetPath.startsWith(resolvedPublic + path.sep)) {
+    return sendJson(res, 403, { error: 'Forbidden' });
+  }
+
+  let filePath = targetPath;
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+    if (stat.isDirectory()) {
+      filePath = path.join(filePath, 'index.html');
+      stat = fs.statSync(filePath);
+    }
+  } catch {
+    return sendJson(res, 404, { error: 'Not found' });
+  }
+
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
+  const cacheControl = ext === '.html' ? 'no-cache' : 'public, max-age=300';
+
+  if (req.headers['if-none-match'] === etag) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      Vary: 'Accept-Encoding',
+      ...CORS_HEADERS
+    });
+    return res.end();
+  }
+
+  const canGzip = Boolean(res._acceptsGzip && COMPRESSIBLE_EXTS.has(ext) && stat.size >= 1024);
+  let body;
+  if (canGzip) {
+    const cached = staticGzipCache.get(filePath);
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      body = cached.gz;
+    } else {
+      const raw = fs.readFileSync(filePath);
+      const gz = zlib.gzipSync(raw, { level: 6 });
+      staticGzipCache.set(filePath, { size: stat.size, mtimeMs: stat.mtimeMs, gz });
+      body = gz;
+    }
+  } else {
+    body = fs.readFileSync(filePath);
+  }
+
+  const headers = {
+    'Content-Type': contentType,
+    'Content-Length': body.length,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    Vary: 'Accept-Encoding',
+    ...CORS_HEADERS
+  };
+  if (canGzip) {
+    headers['Content-Encoding'] = 'gzip';
+  }
+  res.writeHead(200, headers);
+
+  if (req.method === 'HEAD') {
+    res.end();
+  } else {
+    res.end(body);
+  }
+}
+
+const DOWNLOAD_PLATFORMS = [
+  { key: 'darwin-arm64', filename: 'agent-reporter-darwin-arm64' },
+  { key: 'darwin-amd64', filename: 'agent-reporter-darwin-amd64' },
+  { key: 'linux-amd64', filename: 'agent-reporter-linux-amd64' },
+  { key: 'windows-amd64', filename: 'agent-reporter-windows-amd64.exe' }
+];
+
+const manifestHashCache = new Map();
+
+function resolveDownloadBinary(filename, config) {
+  const searchDirs = [
+    config.downloadsDir,
+    path.resolve(config.packageRoot, '..', 'agent-reporter-plugin', 'dist')
+  ];
+
+  for (const dir of searchDirs) {
+    if (!dir) continue;
+    const resolvedDir = path.resolve(dir);
+    const candidate = path.resolve(resolvedDir, filename);
+    if (candidate !== resolvedDir && !candidate.startsWith(resolvedDir + path.sep)) {
+      continue;
+    }
+    try {
+      const st = fs.statSync(candidate);
+      if (st.isFile()) {
+        return { filePath: candidate, stat: st };
+      }
+    } catch {
+      // Try next directory
+    }
+  }
+  return null;
+}
+
+function getFileSha256Cached(filePath, stat) {
+  const cached = manifestHashCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.sha256;
+  }
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(64 * 1024);
+    while (true) {
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead <= 0) break;
+      hash.update(buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  const sha256 = hash.digest('hex');
+  manifestHashCache.set(filePath, {
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    sha256
+  });
+  return sha256;
+}
+
+function buildDownloadsManifest(config) {
+  const binaries = {};
+  for (const entry of DOWNLOAD_PLATFORMS) {
+    const found = resolveDownloadBinary(entry.filename, config);
+    if (!found) continue;
+    binaries[entry.key] = {
+      filename: entry.filename,
+      size: found.stat.size,
+      sha256: getFileSha256Cached(found.filePath, found.stat),
+      url: `/downloads/${entry.filename}`,
+      updated_at: found.stat.mtime.toISOString()
+    };
+  }
+  return {
+    version: config.version,
+    binaries
+  };
+}
+
+function serveDownloadFile(req, res, pathname, config) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return sendJson(res, 400, { error: 'Bad request path' });
+  }
+
+  const filename = decoded.slice('/downloads/'.length);
+  if (!filename || filename === '.' || filename === '..' || !/^[a-zA-Z0-9._-]+$/.test(filename)) {
+    return sendJson(res, 403, { error: 'Forbidden' });
+  }
+
+  const found = resolveDownloadBinary(filename, config);
+  if (!found) {
+    return sendJson(res, 404, { error: 'Binary not found' });
+  }
+  const { filePath: foundPath, stat: foundStat } = found;
+
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Length': foundStat.size,
+    'Content-Disposition': `attachment; filename="${filename}"`,
+    'Cache-Control': 'public, max-age=300',
+    ...CORS_HEADERS
+  });
+
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+
+  const stream = fs.createReadStream(foundPath);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'Failed to read binary' });
+    } else {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
+}
+
+/**
+ * Create HTTP request handler for REST API, Streamable HTTP MCP (/mcp), and static dashboard UI.
+ */
+export function createApiHandler({ config, repo }) {
+  const mcp = createMcpHandler(repo);
+  const loginRateLimiter = createLoginRateLimiter();
+
+  if (config.authEnabled && typeof repo.ensureDefaultAdmin === 'function') {
+    repo.ensureDefaultAdmin({
+      username: config.adminUsername,
+      password: config.adminPassword,
+      isDefaultPassword: config.adminPasswordIsDefault
+    });
+  }
+
+  function resolveAdminAuth(req) {
+    const headerKey = extractApiKey(req);
+    if (config.adminApiKey && headerKey && safeKeyEqual(headerKey, config.adminApiKey)) {
+      return {
+        authenticated: true,
+        method: 'api_key',
+        token: '',
+        invalidCredential: false,
+        user: enrichUserRecord({
+          id: 0,
+          username: 'api-key',
+          display_name: 'API Key 超级管理员',
+          role: 'super_admin',
+          enterprise_id: null,
+          department_id: null,
+          must_change_password: false
+        })
+      };
+    }
+
+    if (headerKey && headerKey.startsWith('mr_pat_')) {
+      const patUser = typeof repo.getUserByApiToken === 'function' ? repo.getUserByApiToken(headerKey) : null;
+      if (patUser) {
+        return {
+          authenticated: true,
+          method: 'pat',
+          token: headerKey,
+          invalidCredential: false,
+          user: patUser
+        };
+      }
+      return {
+        authenticated: false,
+        method: 'none',
+        token: '',
+        invalidCredential: true,
+        user: null
+      };
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieToken = String(cookies[SESSION_COOKIE_NAME] || '').trim();
+
+    if (config.authEnabled) {
+      const candidateToken = cookieToken || headerKey;
+      if (candidateToken) {
+        const session = repo.getSessionByToken(candidateToken);
+        if (session) {
+          return {
+            authenticated: true,
+            method: 'session',
+            token: candidateToken,
+            invalidCredential: false,
+            user: enrichUserRecord(session)
+          };
+        }
+      }
+      return {
+        authenticated: false,
+        method: 'none',
+        token: '',
+        invalidCredential: Boolean(headerKey),
+        user: null
+      };
+    }
+
+    if (config.adminApiKey) {
+      return {
+        authenticated: false,
+        method: 'none',
+        token: '',
+        invalidCredential: Boolean(headerKey),
+        user: null
+      };
+    }
+
+    if (headerKey) {
+      return {
+        authenticated: false,
+        method: 'none',
+        token: '',
+        invalidCredential: true,
+        user: null
+      };
+    }
+
+    return {
+      authenticated: true,
+      method: 'none',
+      token: '',
+      invalidCredential: false,
+      user: null
+    };
+  }
+
+  function effectiveRole(auth) {
+    if (!auth?.user) {
+      return 'super_admin';
+    }
+    return normalizeRole(auth.user.role);
+  }
+
+  return async function handleRequest(req, res) {
+    try {
+      res._acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
+      const method = (req.method || 'GET').toUpperCase();
+      if (method === 'OPTIONS') {
+        return sendEmpty(res, 204);
+      }
+
+      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      const pathname = url.pathname;
+      const sp = url.searchParams;
+
+      // 1. Health check (always public)
+      if (method === 'GET' && pathname === '/api/health') {
+        return sendJson(res, 200, {
+          status: 'ok',
+          version: config.version,
+          db_events: repo.getEventCount(),
+          auth_required: Boolean(config.authEnabled || config.ingestApiKey || config.adminApiKey),
+          ingest_auth_required: Boolean(config.ingestApiKey),
+          admin_auth_required: Boolean(config.authEnabled || config.adminApiKey),
+          login_required: Boolean(config.authEnabled)
+        });
+      }
+
+      // 1.5 Admin authentication endpoints
+      if (method === 'GET' && pathname === '/api/auth/me') {
+        const auth = resolveAdminAuth(req);
+        return sendJson(res, 200, {
+          authenticated: auth.authenticated,
+          login_required: Boolean(config.authEnabled),
+          auth_method: auth.method,
+          admin_api_key_configured: Boolean(config.adminApiKey),
+          user: auth.user
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/login') {
+        if (!config.authEnabled) {
+          return sendJson(res, 400, { error: '当前服务未启用账号密码登录（AUTH_ENABLED=false）' });
+        }
+
+        const body = await readJsonBody(req, 64 * 1024);
+        const identifier = String(body?.username ?? body?.identifier ?? body?.email ?? '').trim();
+        const password = String(body?.password ?? '');
+        const limitKey = `${getClientIp(req)}:${identifier.toLowerCase()}`;
+        const rate = loginRateLimiter.check(limitKey);
+        if (!rate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: `登录失败次数过多，请在 ${rate.retryAfterSec} 秒后重试` },
+            { 'Retry-After': String(rate.retryAfterSec) }
+          );
+        }
+
+        const user = repo.authenticateAdmin(identifier, password);
+        if (!user) {
+          loginRateLimiter.recordFailure(limitKey);
+          return sendJson(res, 401, { error: '用户名/邮箱或密码错误' });
+        }
+
+        loginRateLimiter.reset(limitKey);
+        const session = repo.createSession(user, config.sessionTtlHours);
+        const cookie = buildSessionCookie(session.token, {
+          maxAgeSec: config.sessionTtlHours * 3600,
+          secure: isSecureRequest(req)
+        });
+        return sendJson(
+          res,
+          200,
+          { ok: true, user: session.user, expires_at: session.expires_at },
+          { 'Set-Cookie': cookie }
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const cookies = parseCookies(req.headers.cookie);
+        const token = String(cookies[SESSION_COOKIE_NAME] || extractApiKey(req) || '').trim();
+        if (token) {
+          repo.deleteSessionByToken(token);
+        }
+        return sendJson(
+          res,
+          200,
+          { ok: true },
+          { 'Set-Cookie': buildClearCookie({ secure: isSecureRequest(req) }) }
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/password') {
+        const auth = resolveAdminAuth(req);
+        if (!auth.authenticated || auth.method !== 'session' || !auth.user?.id) {
+          return sendJson(res, 401, { error: '请先使用账号登录后再修改密码' });
+        }
+
+        const body = await readJsonBody(req, 64 * 1024);
+        const currentPassword = String(body?.current_password ?? '');
+        const newPassword = String(body?.new_password ?? '');
+        if (newPassword.length < 6) {
+          return sendJson(res, 400, { error: '新密码长度不能少于 6 位' });
+        }
+
+        const verified = repo.authenticateAdmin(auth.user.username, currentPassword);
+        if (!verified) {
+          return sendJson(res, 400, { error: '当前密码不正确' });
+        }
+
+        repo.updateAdminPassword(auth.user.id, newPassword);
+        repo.deleteAllUserSessions(auth.user.id);
+        const refreshedUser = { ...auth.user, must_change_password: false };
+        const session = repo.createSession(refreshedUser, config.sessionTtlHours);
+        const cookie = buildSessionCookie(session.token, {
+          maxAgeSec: config.sessionTtlHours * 3600,
+          secure: isSecureRequest(req)
+        });
+        return sendJson(
+          res,
+          200,
+          { ok: true, user: session.user, expires_at: session.expires_at },
+          { 'Set-Cookie': cookie }
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/token/rotate') {
+        const auth = resolveAdminAuth(req);
+        if (!auth.authenticated || auth.method !== 'session' || !auth.user?.id) {
+          return sendJson(res, 401, { error: '请先使用账号密码登录后再生成个人 MCP Token' });
+        }
+        const token = repo.rotateUserApiToken(auth.user.id);
+        if (!token) {
+          return sendJson(res, 404, { error: 'User not found' });
+        }
+        const mcpHttpUrl = `${getBaseUrl(req, config)}/mcp`;
+        return sendJson(res, 200, {
+          ok: true,
+          token,
+          mcp_http_url: mcpHttpUrl
+        });
+      }
+
+      // 1.6 CLI browser-based login & personal API key issuance
+      if (method === 'POST' && pathname === '/api/auth/cli/start') {
+        if (!config.authEnabled) {
+          return sendJson(res, 400, { error: '当前服务未启用账号密码登录（AUTH_ENABLED=false）' });
+        }
+        const created = repo.createCliAuthRequest({ ttlSec: 600 });
+        const baseUrl = getBaseUrl(req, config);
+        const authorizeUrl = `${baseUrl}/?cli_auth=${encodeURIComponent(created.request_id)}&code=${encodeURIComponent(created.user_code)}`;
+        return sendJson(res, 200, {
+          request_id: created.request_id,
+          poll_secret: created.poll_secret,
+          user_code: created.user_code,
+          authorize_url: authorizeUrl,
+          expires_in: created.expires_in,
+          poll_interval_ms: 1500
+        });
+      }
+
+      if (method === 'GET' && pathname === '/api/auth/cli/status') {
+        const requestId = String(sp.get('request_id') || '').trim();
+        const meta = repo.getCliAuthRequestMeta(requestId);
+        if (!meta) {
+          return sendJson(res, 404, { error: '授权请求不存在或已过期' });
+        }
+        return sendJson(res, 200, meta);
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/cli/approve') {
+        const auth = resolveAdminAuth(req);
+        if (!auth.authenticated || auth.method !== 'session' || !auth.user?.id) {
+          return sendJson(res, 401, { error: '请先登录您的账号后再确认授权' });
+        }
+        const body = await readJsonBody(req, 64 * 1024);
+        const requestId = String(body?.request_id ?? '').trim();
+        const userCode = String(body?.user_code ?? '').trim();
+
+        const ent = auth.user.enterprise_id ? repo.getEnterpriseById(auth.user.enterprise_id) : null;
+        const orgSlug = auth.user.enterprise_slug || ent?.slug || 'default';
+        const enterpriseName = auth.user.enterprise_name || ent?.name || '默认企业';
+
+        const apiKey = repo.issueUserApiKey(auth.user.id, 'cli-login');
+        if (!apiKey) {
+          return sendJson(res, 404, { error: '用户不存在' });
+        }
+
+        const payload = {
+          server_url: getBaseUrl(req, config),
+          api_key: apiKey,
+          org: orgSlug,
+          enterprise_name: enterpriseName,
+          employee: {
+            id: auth.user.employee_id || auth.user.username,
+            name: auth.user.display_name || auth.user.username,
+            email: auth.user.email || '',
+            department: auth.user.department_name || ''
+          }
+        };
+
+        const outcome = repo.approveCliAuthRequest(requestId, userCode, payload);
+        if (!outcome.ok) {
+          const status = outcome.status === 'not_found' ? 404 : 400;
+          return sendJson(res, status, { error: outcome.error, status: outcome.status });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          user_code: outcome.user_code,
+          org: orgSlug,
+          enterprise_name: enterpriseName,
+          employee: payload.employee
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/cli/poll') {
+        const body = await readJsonBody(req, 64 * 1024);
+        const requestId = String(body?.request_id ?? '').trim();
+        const pollSecret = String(body?.poll_secret ?? '').trim();
+        const resPoll = repo.consumeCliAuthRequest(requestId, pollSecret);
+        if (resPoll.status === 'unauthorized') {
+          return sendJson(res, 401, { error: 'Invalid poll secret' });
+        }
+        if (resPoll.status === 'invalid') {
+          return sendJson(res, 400, { error: 'Missing request_id or poll_secret' });
+        }
+        return sendJson(res, 200, resPoll);
+      }
+
+      // 2. Ingestion endpoints
+      if (method === 'POST' && (pathname === '/api/v1/events' || pathname === '/api/v1/events/batch')) {
+        const providedKey = extractApiKey(req);
+        let forcedEnterpriseId = '';
+        let authenticatedUser = null;
+
+        if (providedKey) {
+          if (providedKey.startsWith('mr_pat_')) {
+            const patUser =
+              typeof repo.getUserByApiToken === 'function' ? repo.getUserByApiToken(providedKey) : null;
+            if (!patUser) {
+              return sendJson(res, 401, { error: 'Unauthorized: invalid personal API key' });
+            }
+            authenticatedUser = patUser;
+          } else {
+            const matchedEnt = repo.getEnterpriseByIngestKey(providedKey);
+            if (matchedEnt) {
+              forcedEnterpriseId = matchedEnt.id;
+            } else if (config.ingestApiKey && safeKeyEqual(providedKey, config.ingestApiKey)) {
+              forcedEnterpriseId = '';
+            } else if (providedKey.startsWith('mr_ing_') || config.ingestApiKey) {
+              return sendJson(res, 401, { error: 'Unauthorized: invalid or missing ingest API key' });
+            }
+          }
+        } else if (config.ingestApiKey) {
+          return sendJson(res, 401, { error: 'Unauthorized: invalid or missing ingest API key' });
+        }
+
+        const body = await readJsonBody(req, 10 * 1024 * 1024);
+        let events;
+        if (pathname === '/api/v1/events/batch') {
+          if (Array.isArray(body)) {
+            events = body;
+          } else if (body && Array.isArray(body.events)) {
+            events = body.events;
+          } else {
+            return sendJson(res, 400, { error: 'Expected { events: [...] } or an array of events' });
+          }
+        } else {
+          if (Array.isArray(body)) {
+            events = body;
+          } else if (body && Array.isArray(body.events)) {
+            events = body.events;
+          } else if (body && body.event && typeof body.event === 'object') {
+            events = [body.event];
+          } else if (body && typeof body === 'object') {
+            events = [body];
+          } else {
+            return sendJson(res, 400, { error: 'Expected an event JSON object' });
+          }
+        }
+
+        try {
+          const result = repo.ingestEvents(events, {
+            enterpriseId: forcedEnterpriseId,
+            authenticatedUser
+          });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          return sendJson(res, 400, { error: err?.message || 'Invalid event payload' });
+        }
+      }
+
+      // 3. Protected Admin / RBAC REST APIs
+      if (pathname.startsWith('/api/v1/')) {
+        const auth = resolveAdminAuth(req);
+        if (!auth.authenticated) {
+          return sendJson(res, 401, { error: 'Unauthorized: please log in or provide a valid admin API key' });
+        }
+
+        const role = effectiveRole(auth);
+        const getScope = () =>
+          repo.resolveUserScope(auth.user, {
+            enterpriseId: sp.get('enterprise_id') || ''
+          });
+
+        const readAnalyticsQuery = () => ({
+          days: sp.get('days'),
+          startDate: sp.get('start_date') || '',
+          endDate: sp.get('end_date') || '',
+          tzOffsetMin: sp.get('tz_offset') || '',
+          department: sp.get('department') || '',
+          departmentId: sp.get('department_id') || '',
+          employeeId: sp.get('employee_id') || '',
+          model: sp.get('model') || '',
+          agent: sp.get('agent') || ''
+        });
+
+        // 3.1 Analytics endpoints (all scoped by RBAC)
+        if (method === 'GET' && pathname === '/api/v1/dashboard/overview') {
+          return sendJson(
+            res,
+            200,
+            repo.getDashboardOverview({
+              ...readAnalyticsQuery(),
+              scope: getScope()
+            })
+          );
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/projects') {
+          return sendJson(
+            res,
+            200,
+            repo.listProjects({
+              ...readAnalyticsQuery(),
+              scope: getScope()
+            })
+          );
+        }
+
+        const projAliasMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+?)(?:\/alias)?$/);
+        if (projAliasMatch && (method === 'PATCH' || method === 'PUT')) {
+          if (role !== 'super_admin' && role !== 'org_admin' && role !== 'dept_admin') {
+            return sendJson(res, 403, { error: 'Forbidden: 仅管理员可修改项目显示名' });
+          }
+          const projectKey = decodeURIComponent(projAliasMatch[1]);
+          const body = await readJsonBody(req, 32 * 1024);
+          const enterpriseId =
+            role === 'super_admin'
+              ? String(body?.enterprise_id || sp.get('enterprise_id') || '').trim()
+              : String(auth.user?.enterprise_id || 'ent-default').trim();
+          const result = repo.setProjectAlias({
+            enterpriseId,
+            projectKey,
+            displayName: body?.display_name ?? body?.project_name ?? '',
+            updatedBy: auth.user?.username || 'admin'
+          });
+          return sendJson(res, 200, { ok: true, ...result });
+        }
+
+        const projMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+)\/timeline$/);
+        if (method === 'GET' && projMatch) {
+          const projectKey = decodeURIComponent(projMatch[1]);
+          const data = repo.getProjectTimeline(projectKey, {
+            ...readAnalyticsQuery(),
+            limit: sp.get('limit'),
+            sessionId: sp.get('session_id') || '',
+            scope: getScope()
+          });
+          if (!data) {
+            return sendJson(res, 404, { error: `Project not found: ${projectKey}` });
+          }
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/employees') {
+          return sendJson(
+            res,
+            200,
+            repo.listEmployees({
+              ...readAnalyticsQuery(),
+              scope: getScope()
+            })
+          );
+        }
+
+        const empMatch = pathname.match(/^\/api\/v1\/employees\/([^/]+)\/activity$/);
+        if (method === 'GET' && empMatch) {
+          const employeeId = decodeURIComponent(empMatch[1]);
+          const data = repo.getEmployeeActivity(employeeId, {
+            ...readAnalyticsQuery(),
+            limit: sp.get('limit'),
+            scope: getScope()
+          });
+          if (!data) {
+            return sendJson(res, 404, { error: `Employee not found: ${employeeId}` });
+          }
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/tokens/usage') {
+          return sendJson(
+            res,
+            200,
+            repo.getTokenUsage({
+              days: sp.get('days'),
+              group_by: sp.get('group_by') || 'day',
+              scope: getScope()
+            })
+          );
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/events/search') {
+          return sendJson(
+            res,
+            200,
+            repo.searchEvents({
+              q: sp.get('q') || '',
+              project: sp.get('project') || '',
+              employee: sp.get('employee') || '',
+              agent: sp.get('agent') || '',
+              department: sp.get('department') || '',
+              model: sp.get('model') || '',
+              days: sp.get('days'),
+              limit: sp.get('limit'),
+              scope: getScope()
+            })
+          );
+        }
+
+        if (method === 'GET' && pathname === '/api/v1/mcp/config') {
+          return sendJson(res, 200, buildMcpConfigPayload(req, config));
+        }
+
+        // 3.2 Enterprise management endpoints
+        if (method === 'GET' && pathname === '/api/v1/enterprises') {
+          return sendJson(res, 200, { enterprises: repo.listEnterprisesForUser(auth.user) });
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/enterprises') {
+          if (role !== 'super_admin') {
+            return sendJson(res, 403, { error: 'Forbidden: 仅平台超级管理员可创建企业' });
+          }
+          const body = await readJsonBody(req, 64 * 1024);
+          const enterprise = repo.createEnterprise({
+            name: body?.name,
+            slug: body?.slug
+          });
+          return sendJson(res, 201, { ok: true, enterprise });
+        }
+
+        const rotateEntMatch = pathname.match(/^\/api\/v1\/enterprises\/([^/]+)\/rotate-ingest-key$/);
+        if (method === 'POST' && rotateEntMatch) {
+          const entId = decodeURIComponent(rotateEntMatch[1]);
+          const allowed =
+            role === 'super_admin' || (role === 'org_admin' && auth.user?.enterprise_id === entId);
+          if (!allowed) {
+            return sendJson(res, 403, { error: 'Forbidden: 无权轮换该企业的上报密钥' });
+          }
+          const enterprise = repo.rotateEnterpriseIngestKey(entId);
+          if (!enterprise) {
+            return sendJson(res, 404, { error: `Enterprise not found: ${entId}` });
+          }
+          return sendJson(res, 200, { ok: true, enterprise });
+        }
+
+        // 3.3 Organization tree & department endpoints
+        if (method === 'GET' && pathname === '/api/v1/org/tree') {
+          const data = repo.getOrgTree({
+            enterpriseId: sp.get('enterprise_id') || '',
+            user: auth.user
+          });
+          if (!data.enterprise) {
+            return sendJson(res, 404, { error: 'Enterprise not found' });
+          }
+          return sendJson(res, 200, data);
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/org/departments') {
+          if (role !== 'super_admin' && role !== 'org_admin') {
+            return sendJson(res, 403, { error: 'Forbidden: 无权创建部门' });
+          }
+          const body = await readJsonBody(req, 64 * 1024);
+          let targetEntId = body?.enterprise_id ? String(body.enterprise_id).trim() : '';
+          if (role === 'org_admin') {
+            if (targetEntId && targetEntId !== auth.user?.enterprise_id) {
+              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业创建部门' });
+            }
+            targetEntId = auth.user?.enterprise_id || '';
+          } else if (!targetEntId) {
+            targetEntId = 'ent-default';
+          }
+
+          const department = repo.createDepartment({
+            enterprise_id: targetEntId,
+            parent_id: body?.parent_id ?? null,
+            name: body?.name,
+            code: body?.code ?? '',
+            sort_order: body?.sort_order ?? 0
+          });
+          return sendJson(res, 201, { ok: true, department });
+        }
+
+        const deptMatch = pathname.match(/^\/api\/v1\/org\/departments\/([^/]+)$/);
+        if (deptMatch && (method === 'PATCH' || method === 'DELETE')) {
+          if (role !== 'super_admin' && role !== 'org_admin') {
+            return sendJson(res, 403, { error: 'Forbidden: 无权操作部门' });
+          }
+          const deptId = decodeURIComponent(deptMatch[1]);
+          const existing = repo.getDepartmentById(deptId);
+          if (!existing) {
+            return sendJson(res, 404, { error: `Department not found: ${deptId}` });
+          }
+          if (role === 'org_admin' && existing.enterprise_id !== auth.user?.enterprise_id) {
+            return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可操作其他企业的部门' });
+          }
+
+          if (method === 'PATCH') {
+            const body = await readJsonBody(req, 64 * 1024);
+            const department = repo.updateDepartment(deptId, {
+              name: body?.name,
+              code: body?.code,
+              sort_order: body?.sort_order,
+              parent_id: body?.parent_id
+            });
+            return sendJson(res, 200, { ok: true, department });
+          }
+
+          repo.deleteDepartment(deptId);
+          return sendJson(res, 200, { ok: true });
+        }
+
+        // 3.4 Organization user management endpoints
+        if (pathname === '/api/v1/org/users' && method === 'GET') {
+          if (role !== 'super_admin' && role !== 'org_admin') {
+            return sendJson(res, 403, { error: 'Forbidden: 仅超级管理员或企业管理员可查看成员列表' });
+          }
+          const reqEntId = String(sp.get('enterprise_id') || '').trim();
+          if (role === 'org_admin') {
+            if (reqEntId && reqEntId !== auth.user?.enterprise_id) {
+              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业查看成员' });
+            }
+            return sendJson(res, 200, {
+              users: repo.listOrgUsers({ enterpriseId: auth.user?.enterprise_id || '' })
+            });
+          }
+          return sendJson(res, 200, { users: repo.listOrgUsers({ enterpriseId: reqEntId }) });
+        }
+
+        if (pathname === '/api/v1/org/users' && method === 'POST') {
+          if (role !== 'super_admin' && role !== 'org_admin') {
+            return sendJson(res, 403, { error: 'Forbidden: 无权创建成员账号' });
+          }
+          const body = await readJsonBody(req, 64 * 1024);
+          let targetEntId = body?.enterprise_id;
+          if (role === 'org_admin') {
+            if (String(body?.role || '') === 'super_admin') {
+              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可创建超级管理员' });
+            }
+            if (targetEntId && String(targetEntId).trim() !== auth.user?.enterprise_id) {
+              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业创建成员' });
+            }
+            targetEntId = auth.user?.enterprise_id;
+          }
+          const user = repo.createOrgUser({
+            username: body?.username,
+            password: body?.password,
+            display_name: body?.display_name,
+            role: body?.role || 'employee',
+            enterprise_id: targetEntId,
+            department_id: body?.department_id ?? null,
+            employee_id: body?.employee_id ?? '',
+            email: body?.email ?? '',
+            must_change_password: body?.must_change_password ?? false
+          });
+          return sendJson(res, 201, { ok: true, user });
+        }
+
+        const userMatch = pathname.match(/^\/api\/v1\/org\/users\/([^/]+)$/);
+        if (userMatch && (method === 'PATCH' || method === 'DELETE')) {
+          if (role !== 'super_admin' && role !== 'org_admin') {
+            return sendJson(res, 403, { error: 'Forbidden: 无权修改或删除成员账号' });
+          }
+          const targetId = Number(decodeURIComponent(userMatch[1]));
+          if (!Number.isFinite(targetId) || targetId <= 0) {
+            return sendJson(res, 400, { error: 'Invalid user id' });
+          }
+          const target = repo.getUserById(targetId);
+          if (!target) {
+            return sendJson(res, 404, { error: `User not found: ${targetId}` });
+          }
+
+          if (role === 'org_admin') {
+            if (target.enterprise_id !== auth.user?.enterprise_id || target.role === 'super_admin') {
+              return sendJson(res, 403, { error: 'Forbidden: 无权操作其他企业或超级管理员账号' });
+            }
+          }
+
+          if (method === 'PATCH') {
+            const body = await readJsonBody(req, 64 * 1024);
+            if (role === 'org_admin') {
+              if (body?.role !== undefined && String(body.role) === 'super_admin') {
+                return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可提升账号为超级管理员' });
+              }
+              if (body?.enterprise_id !== undefined && body.enterprise_id !== auth.user?.enterprise_id) {
+                return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业迁移成员' });
+              }
+            }
+            const updated = repo.updateOrgUser(targetId, body);
+            return sendJson(res, 200, { ok: true, user: updated });
+          }
+
+          // DELETE
+          if (auth.user?.id && Number(auth.user.id) === targetId) {
+            return sendJson(res, 400, { error: '不能删除当前登录账号自己' });
+          }
+          repo.deleteOrgUser(targetId);
+          return sendJson(res, 200, { ok: true });
+        }
+
+        return sendJson(res, 404, { error: `Unknown API route: ${method} ${pathname}` });
+      }
+
+      // 4. Streamable HTTP MCP Endpoint (/mcp)
+      if (pathname === '/mcp') {
+        const auth = resolveAdminAuth(req);
+        if (auth.invalidCredential) {
+          return sendJson(res, 401, { error: 'Unauthorized: invalid MCP token or API key' });
+        }
+        if (!auth.authenticated && config.adminApiKey) {
+          return sendJson(res, 401, { error: 'Unauthorized: invalid or missing admin API key' });
+        }
+
+        // When ADMIN_API_KEY is unset and no credentials are supplied, preserve local compatibility
+        const mcpUser = auth.authenticated ? auth.user : null;
+        const mcpScope = repo.resolveUserScope(mcpUser);
+
+        if (method === 'POST') {
+          const payload = await readJsonBody(req, 2 * 1024 * 1024);
+          const incomingSessionId = String(req.headers['mcp-session-id'] || '').trim();
+          const isInitialize =
+            payload && !Array.isArray(payload) && payload.method === 'initialize';
+          const sessionId = incomingSessionId || (isInitialize ? crypto.randomUUID() : '');
+
+          const result = await mcp.handlePayload(payload, { scope: mcpScope, user: mcpUser });
+          const extraHeaders = sessionId ? { 'Mcp-Session-Id': sessionId } : {};
+
+          if (result === null) {
+            return sendEmpty(res, 202, extraHeaders);
+          }
+          return sendJson(res, 200, result, extraHeaders);
+        }
+
+        if (method === 'DELETE') {
+          return sendJson(res, 200, { ok: true });
+        }
+
+        if (method === 'GET') {
+          return sendJson(
+            res,
+            405,
+            { error: 'Method Not Allowed: use POST /mcp for Streamable HTTP JSON-RPC' },
+            { Allow: 'POST, DELETE, OPTIONS' }
+          );
+        }
+
+        return sendJson(res, 405, { error: 'Method Not Allowed' });
+      }
+
+      // 4.5 Public binary downloads & manifest (/downloads/manifest.json, /downloads/:filename)
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/downloads/manifest.json') {
+        const body = JSON.stringify(buildDownloadsManifest(config));
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-cache',
+          ...CORS_HEADERS
+        });
+        if (method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(body);
+        }
+        return;
+      }
+
+      if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/downloads/')) {
+        return serveDownloadFile(req, res, pathname, config);
+      }
+
+      // 5. Static Dashboard UI files
+      if (method === 'GET' || method === 'HEAD') {
+        return serveStaticFile(req, res, pathname, config.publicDir);
+      }
+
+      return sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      const status = err?.statusCode || 500;
+      return sendJson(res, status, { error: err?.message || 'Internal server error' });
+    }
+  };
+}

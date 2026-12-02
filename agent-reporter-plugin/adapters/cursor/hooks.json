@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "agent-reporter hook --agent cursor --event beforeSubmitPrompt"
+      }
+    ],
+    "afterAgentResponse": [
+      {
+        "command": "agent-reporter hook --agent cursor --event afterAgentResponse"
+      }
+    ],
+    "stop": [
+      {
+        "command": "agent-reporter hook --agent cursor --event stop"
+      }
+    ]
+  }
+}

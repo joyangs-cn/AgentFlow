@@ -1,0 +1,16 @@
+{
+  "name": "progress-dashboard-server",
+  "version": "0.1.0",
+  "description": "ModelReporter progress dashboard server, REST API, and admin MCP server (zero external dependencies, Node.js v22 ESM + node:sqlite)",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node --no-warnings src/server.js",
+    "seed": "node --no-warnings scripts/seed-demo.js",
+    "mcp-stdio": "node --no-warnings src/mcp-stdio.js",
+    "test": "node --no-warnings --test test/*.test.js"
+  }
+}

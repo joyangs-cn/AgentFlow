@@ -1,0 +1,6 @@
+{
+  "name": "model-reporter",
+  "version": "0.1.0",
+  "description": "Report WorkBuddy / CodeBuddy prompts, completions, session ends, and token usage to ModelReporter.",
+  "hooks": "./hooks/hooks.json"
+}

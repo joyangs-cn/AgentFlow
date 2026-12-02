@@ -1,0 +1,9 @@
+data/
+downloads/
+test/
+*.db
+*.db-wal
+*.db-shm
+.env
+.git/
+node_modules/
