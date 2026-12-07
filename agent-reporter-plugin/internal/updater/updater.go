@@ -70,20 +70,18 @@ func BinaryNameFor(goos, goarch string) (platformKey string, filename string, er
 	}
 
 	switch osName + "/" + archName {
-	case "darwin/arm64":
-		return "darwin-arm64", "agent-reporter-darwin-arm64", nil
-	case "darwin/amd64":
-		return "darwin-amd64", "agent-reporter-darwin-amd64", nil
+	case "darwin/arm64", "darwin/amd64":
+		return "", "", errors.New("macOS 请直接下载安装 AgentReporter-macos.dmg 桌面客户端")
 	case "linux/amd64":
 		return "linux-amd64", "agent-reporter-linux-amd64", nil
 	case "windows/amd64":
-		return "windows-amd64", "agent-reporter-windows-amd64.exe", nil
+		return "windows-amd64", "AgentReporter-windows-amd64.exe", nil
 	default:
-		return "", "", fmt.Errorf("unsupported platform %s/%s (supported: darwin/arm64, darwin/amd64, linux/amd64, windows/amd64)", osName, archName)
+		return "", "", fmt.Errorf("unsupported platform %s/%s (supported: linux/amd64, windows/amd64)", osName, archName)
 	}
 }
 
-// Run checks for a newer binary on the ModelReporter server and replaces TargetPath atomically.
+// Run checks for a newer binary on the AgentReporter server and replaces TargetPath atomically.
 func Run(ctx context.Context, opts Options) (Result, error) {
 	goos := strings.TrimSpace(opts.GOOS)
 	if goos == "" {

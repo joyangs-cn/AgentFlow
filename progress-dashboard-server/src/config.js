@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -5,7 +6,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const PACKAGE_ROOT = path.resolve(__dirname, '..');
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.8';
 
 /**
  * Per-1M-token USD pricing table for cost estimation.
@@ -110,6 +111,17 @@ function parseBooleanFlag(value, defaultValue = true) {
   return defaultValue;
 }
 
+function resolveArtifactsDir(rawArtifactsDir, dbPath) {
+  const explicit = String(rawArtifactsDir ?? '').trim();
+  if (explicit) {
+    return path.resolve(explicit);
+  }
+  if (dbPath === ':memory:' || String(dbPath || '').startsWith('file:')) {
+    return path.join(os.tmpdir(), `model-reporter-artifacts-${process.pid}`);
+  }
+  return path.join(path.dirname(dbPath), 'share-artifacts');
+}
+
 /**
  * Load runtime configuration from environment variables with optional overrides.
  */
@@ -132,11 +144,15 @@ export function loadConfig(overrides = {}) {
     ? String(overrides.adminPassword ?? env.ADMIN_PASSWORD)
     : 'admin123';
 
+  const dbPath = resolveDbPath(overrides.dbPath ?? env.DB_PATH ?? '');
+  const artifactsDir = resolveArtifactsDir(overrides.artifactsDir ?? env.ARTIFACTS_DIR ?? '', dbPath);
+
   return {
     version: VERSION,
     port,
     host: String(overrides.host ?? env.HOST ?? '127.0.0.1'),
-    dbPath: resolveDbPath(overrides.dbPath ?? env.DB_PATH ?? ''),
+    dbPath,
+    artifactsDir,
     ingestApiKey: String(overrides.ingestApiKey ?? env.INGEST_API_KEY ?? '').trim(),
     adminApiKey: String(overrides.adminApiKey ?? env.ADMIN_API_KEY ?? '').trim(),
     authEnabled,

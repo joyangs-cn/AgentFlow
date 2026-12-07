@@ -1,5 +1,5 @@
 {
-  "description": "ModelReporter telemetry hooks for Claude Code",
+  "description": "AgentReporter telemetry hooks for Claude Code",
   "hooks": {
     "UserPromptSubmit": [
       {

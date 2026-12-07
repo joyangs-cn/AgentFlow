@@ -1,6 +1,6 @@
 # Cursor Adapter (`model-reporter`)
 
-Native hook configuration for **Cursor** integration with **ModelReporter**.
+Native hook configuration for **Cursor** integration with **AgentReporter**.
 
 ## Included Files
 

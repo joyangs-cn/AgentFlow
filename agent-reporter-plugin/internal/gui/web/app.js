@@ -1,0 +1,4563 @@
+(() => {
+  'use strict';
+
+  const AGENTS = [
+    { id: 'claude-code', label: 'Claude Code' },
+    { id: 'codex', label: 'Codex' },
+    { id: 'antigravity', label: 'Antigravity' },
+    { id: 'workbuddy', label: 'WorkBuddy' },
+    { id: 'cursor', label: 'Cursor' },
+  ];
+
+  const AGENT_COLORS = {
+    'claude-code': '#ea580c',
+    antigravity: '#2563eb',
+    codex: '#059669',
+    cursor: '#7c3aed',
+    workbuddy: '#0891b2',
+  };
+
+  const MODEL_COLORS = ['#2563eb', '#4f46e5', '#059669', '#d97706', '#0891b2', '#7c3aed', '#db2777'];
+
+  const AGENT_LABEL_MAP = Object.fromEntries(AGENTS.map((a) => [a.id, a.label]));
+
+  const VALID_TABS = new Set(['overview', 'sync', 'remote', 'settings']);
+
+  const MODE_HINTS = {
+    ask: '未配置规则的项目将弹出确认卡片，避免隐私会话误上传。',
+    auto: '除明确设为“忽略”的项目外，捕获的会话将自动脱敏并加入上传队列。',
+    manual: '已关闭实时 Hook 自动/弹窗上报，仅通过“本地历史扫描同步”手动上传。',
+  };
+
+  const STAGE_LABELS = {
+    general: '通用协作',
+    product: '产品规划',
+    design: '设计出图',
+    dev: '开发实现',
+    qa: '测试验收',
+    ops: '发布运维',
+  };
+
+  function formatLocalYMD(dt) {
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const d = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function getLocalTodayYMD() {
+    return formatLocalYMD(new Date());
+  }
+
+  function shiftLocalYMD(ymd, deltaDays) {
+    const [y, m, d] = String(ymd || '').split('-').map(Number);
+    const dt =
+      Number.isFinite(y) && Number.isFinite(m) && Number.isFinite(d)
+        ? new Date(y, m - 1, d)
+        : new Date();
+    dt.setDate(dt.getDate() + Number(deltaDays || 0));
+    return formatLocalYMD(dt);
+  }
+
+  function computePresetRange(days) {
+    const n = Math.max(1, Number(days || 1));
+    const endDate = getLocalTodayYMD();
+    const startDate = n === 1 ? endDate : shiftLocalYMD(endDate, -(n - 1));
+    return { days: n, startDate, endDate };
+  }
+
+  const state = {
+    token: '',
+    mode: 'control', // 'consent' | 'control'
+    activeTab: 'overview',
+    remoteSubTab: 'sessions',
+    consentSessionKey: '',
+    consentSession: null,
+    status: null,
+    policy: null,
+    pending: [],
+    overview7d: null,
+    localScan: {
+      days: 7,
+      startDate: '',
+      endDate: '',
+      agentFilter: '',
+      projectFilter: '',
+      statusFilter: 'all',
+      query: '',
+      result: null,
+      selectedKeys: new Set(),
+      collapsedNodes: new Set(),
+      loading: false,
+    },
+    remote: {
+      days: 30,
+      startDate: '',
+      endDate: '',
+      agent: '',
+      project: '',
+      query: '',
+      ownerScope: 'mine',
+      viewer: null,
+      sessions: [],
+      selectedIds: new Set(),
+      collapsedNodes: new Set(),
+      expandedMembers: new Set(),
+      projectNodes: new Map(),
+      receivedShares: [],
+      sentShares: [],
+      shareLinks: [],
+      colleagues: null,
+    },
+    shareModal: {
+      sessionId: '',
+      sessionIds: [],
+      shareScope: 'session',
+      projectKey: '',
+      projectName: '',
+      agentTypes: [],
+      title: '',
+      parentShare: null,
+      upstreamConfig: null,
+      relayFiles: [],
+      linkFiles: [],
+    },
+    deleteModal: {
+      sessionIds: [],
+    },
+    onboarding: {
+      dismissed: false,
+      autoPrompted: false,
+      autoCompletedSent: false,
+      mode: 'ask',
+      autostartDirty: false,
+    },
+    analytics: {
+      days: 7,
+      scope: 'mine', // 'mine' | 'team'
+      trendMetric: 'tokens', // 'tokens' | 'events' | 'cost'
+      data: null,
+      loading: false,
+      error: '',
+    },
+    sse: null,
+  };
+
+  // =========================================================
+  // Utilities
+  // =========================================================
+  function qs(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function classifyProjectBinding(item) {
+    const pk = String(item?.project_key || '').trim();
+    const pkLower = pk.toLowerCase();
+    const isTempSession = !pkLower || pkLower === 'general' || pkLower.startsWith('general:');
+    const ws = String(item?.workspace_path || '').trim();
+    const isBoundProject = !isTempSession && Boolean(ws || pk);
+    return { isTempSession, isBoundProject };
+  }
+
+  function formatNumber(n) {
+    return Number(n || 0).toLocaleString('zh-CN');
+  }
+
+  function formatCompactTokens(v) {
+    const n = Number(v || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0';
+    if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+    if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+    return formatNumber(Math.round(n));
+  }
+
+  function formatUsd(v) {
+    const n = Number(v || 0);
+    if (!Number.isFinite(n) || n <= 0) return '$0.00';
+    if (n < 0.01) return `$${n.toFixed(4)}`;
+    return `$${n.toFixed(2)}`;
+  }
+
+  function formatShortDate(ymd) {
+    const parts = String(ymd || '').split('-');
+    if (parts.length === 3) return `${Number(parts[1])}/${Number(parts[2])}`;
+    return String(ymd || '');
+  }
+
+  function formatTime(iso) {
+    if (!iso) return '-';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function formatFullTime(iso) {
+    if (!iso) return '-';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString('zh-CN', { hour12: false });
+  }
+
+  function agentLabel(agentType) {
+    return AGENT_LABEL_MAP[agentType] || agentType || 'Unknown';
+  }
+
+  function agentBadgeHtml(agentType) {
+    const safe = escapeHtml(agentType || 'unknown');
+    return `<span class="agent-badge agent-${safe}">${escapeHtml(agentLabel(agentType))}</span>`;
+  }
+
+  function syncStatusBadgeHtml(status) {
+    if (status === 'synced') {
+      return '<span class="badge badge-success">已同步</span>';
+    }
+    if (status === 'partial') {
+      return '<span class="badge badge-warn">有更新 / 部分同步</span>';
+    }
+    return '<span class="badge badge-muted">未同步</span>';
+  }
+
+  function decisionLabel(decision) {
+    if (decision === 'allow') return '允许自动同步';
+    if (decision === 'deny') return '一律忽略';
+    return '每次询问';
+  }
+
+  function decisionBadgeHtml(decision) {
+    if (decision === 'allow') return '<span class="badge badge-success">允许自动同步</span>';
+    if (decision === 'deny') return '<span class="badge badge-danger">一律忽略</span>';
+    return '<span class="badge badge-warn">每次询问</span>';
+  }
+
+  function showToast(message, type = 'info') {
+    const container = qs('toast-container');
+    if (!container) return;
+    const el = document.createElement('div');
+    el.className = `toast ${type === 'success' ? 'toast-success' : type === 'error' ? 'toast-error' : ''}`;
+    el.textContent = message;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+    }, 3400);
+  }
+
+  async function copyToClipboard(text, successMsg = '已复制到剪贴板') {
+    if (!text) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
+      showToast(successMsg, 'success');
+    } catch (err) {
+      showToast(`复制失败: ${err.message}`, 'error');
+    }
+  }
+
+  function initToken() {
+    const params = new URLSearchParams(window.location.search);
+    const urlToken = (params.get('token') || '').trim();
+    if (urlToken) {
+      state.token = urlToken;
+      try {
+        sessionStorage.setItem('mr_local_token', urlToken);
+      } catch {
+        // ignore storage errors
+      }
+    } else {
+      try {
+        state.token = sessionStorage.getItem('mr_local_token') || '';
+      } catch {
+        state.token = '';
+      }
+    }
+  }
+
+  async function apiFetch(path, options = {}) {
+    const headers = new Headers(options.headers || {});
+    if (state.token) {
+      headers.set('X-Local-Token', state.token);
+    }
+    if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const fetchOpts = {
+      method: options.method || 'GET',
+      credentials: 'same-origin',
+      headers,
+      body:
+        options.body && typeof options.body === 'object' && !(options.body instanceof FormData)
+          ? JSON.stringify(options.body)
+          : options.body,
+    };
+
+    const res = await fetch(path, fetchOpts);
+    const text = await res.text();
+    let data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { raw: text };
+      }
+    }
+    if (!res.ok) {
+      const msg = (data && (data.error || data.message)) || `请求失败 (${res.status})`;
+      throw new Error(msg);
+    }
+    return data || {};
+  }
+
+  // =========================================================
+  // SSE Real-time Event Stream
+  // =========================================================
+  function connectSSE() {
+    if (state.sse) {
+      try {
+        state.sse.close();
+      } catch {
+        // ignore
+      }
+    }
+    const sseUrl = state.token
+      ? `/api/local/events?token=${encodeURIComponent(state.token)}`
+      : '/api/local/events';
+    const es = new EventSource(sseUrl);
+    state.sse = es;
+
+    es.addEventListener('state_changed', () => {
+      if (state.mode === 'control') {
+        refreshStatusAndPending();
+      }
+    });
+
+    es.addEventListener('consent_requested', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      if (state.mode === 'consent') {
+        if (payload.session_key) {
+          state.consentSessionKey = payload.session_key;
+          loadConsentSession(payload.session_key);
+        }
+      } else {
+        refreshStatusAndPending();
+        if (payload.project_name || payload.title) {
+          showToast(`待确认会话：${payload.project_name || payload.title}`, 'info');
+        }
+      }
+    });
+
+    es.addEventListener('consent_resolved', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      if (state.mode === 'consent') {
+        if (!payload.session_key || payload.session_key === state.consentSessionKey) {
+          handleConsentFinished();
+        }
+      } else {
+        refreshStatusAndPending();
+      }
+    });
+
+    es.addEventListener('auth_login_done', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      const banner = qs('set-login-pending-banner');
+      if (banner) banner.classList.add('is-hidden');
+      const obHint = qs('ob-login-pending-hint');
+      if (obHint) obHint.classList.add('is-hidden');
+      if (payload.success === false) {
+        showToast(payload.error || '浏览器授权登录失败', 'error');
+      } else {
+        showToast('服务端账号授权成功', 'success');
+      }
+      refreshStatusAndPending({ refresh: true });
+    });
+
+    es.addEventListener('open_window', (ev) => {
+      if (state.mode !== 'control') return;
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      if (payload.tab && (VALID_TABS.has(payload.tab) || payload.tab === 'privacy')) {
+        switchTab(payload.tab);
+      }
+    });
+  }
+
+  // =========================================================
+  // Consent Popup Mode (?view=consent&session_key=...)
+  // =========================================================
+  async function loadConsentSession(sessionKey) {
+    try {
+      const [statusData, pendingData] = await Promise.all([
+        apiFetch('/api/local/status').catch(() => null),
+        sessionKey
+          ? apiFetch(`/api/local/pending/detail?session_key=${encodeURIComponent(sessionKey)}`).catch(() => null)
+          : apiFetch('/api/local/pending').catch(() => null),
+      ]);
+
+      if (statusData) {
+        state.status = statusData;
+        state.policy = statusData.policy || state.policy;
+      }
+
+      let session = null;
+      let totalPending = Number(statusData?.pending_count || 0);
+
+      if (pendingData && pendingData.session) {
+        session = pendingData.session;
+        if (pendingData.policy) state.policy = pendingData.policy;
+      } else if (pendingData && pendingData.session_key) {
+        session = pendingData;
+      } else if (pendingData && Array.isArray(pendingData.pending)) {
+        state.pending = pendingData.pending;
+        totalPending = pendingData.pending.length;
+        session =
+          pendingData.pending.find((item) => item.session_key === sessionKey) ||
+          pendingData.pending[0] ||
+          null;
+      }
+
+      if (!session && sessionKey) {
+        // Fallback: check list if detail wasn't found
+        const listRes = await apiFetch('/api/local/pending').catch(() => ({ pending: [] }));
+        const list = Array.isArray(listRes.pending) ? listRes.pending : [];
+        totalPending = list.length;
+        session = list.find((item) => item.session_key === sessionKey) || list[0] || null;
+      }
+
+      renderConsentCard(session, totalPending);
+    } catch (err) {
+      showToast(`加载待确认会话失败: ${err.message}`, 'error');
+      renderConsentCard(null, 0);
+    }
+  }
+
+  function renderConsentCard(session, totalPending) {
+    state.consentSession = session;
+    const bodyEl = document.querySelector('.consent-body');
+    const actionsEl = document.querySelector('.consent-actions');
+    const emptyEl = qs('consent-empty-state');
+
+    if (!session) {
+      if (bodyEl) bodyEl.classList.add('is-hidden');
+      if (actionsEl) actionsEl.classList.add('is-hidden');
+      if (emptyEl) emptyEl.classList.remove('is-hidden');
+      return;
+    }
+
+    if (bodyEl) bodyEl.classList.remove('is-hidden');
+    if (actionsEl) actionsEl.classList.remove('is-hidden');
+    if (emptyEl) emptyEl.classList.add('is-hidden');
+
+    state.consentSessionKey = session.session_key;
+
+    const agentEl = qs('consent-agent-badge');
+    agentEl.className = `agent-badge agent-${session.agent_type || 'unknown'}`;
+    agentEl.textContent = agentLabel(session.agent_type);
+
+    const moreBadge = qs('consent-more-badge');
+    if (totalPending > 1) {
+      moreBadge.textContent = `队列中还有 ${totalPending - 1} 个`;
+      moreBadge.classList.remove('is-hidden');
+    } else {
+      moreBadge.classList.add('is-hidden');
+    }
+
+    const sessionTitle = session.title || session.session_id || '新 AI 会话';
+    qs('consent-session-title').textContent = sessionTitle;
+    qs('consent-session-title').title = sessionTitle;
+    qs('consent-event-badge').textContent = `第 ${Number(session.event_count || 1)} 条提示词`;
+
+    const { isBoundProject } = classifyProjectBinding(session);
+
+    const checkbox = qs('allow-project-checkbox');
+    const checkboxLabel = qs('allow-project-label');
+    const denyBtn = qs('consent-btn-deny');
+
+    if (isBoundProject) {
+      const folderName =
+        session.project_name ||
+        (session.workspace_path ? session.workspace_path.split(/[\\/]/).filter(Boolean).pop() : '') ||
+        session.project_key ||
+        '未命名项目';
+      qs('consent-project-name').textContent = folderName;
+      const pathEl = qs('consent-workspace-path');
+      pathEl.textContent = session.workspace_path || session.project_key;
+      pathEl.title = session.workspace_path || session.project_key || '';
+      if (checkboxLabel) {
+        checkboxLabel.textContent = '默认允许当前项目（文件夹）的所有会话自动同步';
+      }
+      if (denyBtn) {
+        denyBtn.textContent = '此项目一律忽略';
+      }
+      checkbox.checked = state.policy ? state.policy.default_allow_project_box !== false : true;
+    } else {
+      qs('consent-project-name').textContent = session.project_name || '临时会话';
+      const pathEl = qs('consent-workspace-path');
+      pathEl.textContent = '当前会话未关联本地项目文件夹';
+      pathEl.title = '';
+      if (checkboxLabel) {
+        checkboxLabel.textContent = '默认允许所有「未绑定项目目录」的临时会话自动同步';
+      }
+      if (denyBtn) {
+        denyBtn.textContent = '忽略此会话';
+      }
+      checkbox.checked = false;
+    }
+
+    const modelEl = qs('consent-model-pill');
+    if (session.model) {
+      modelEl.textContent = session.model;
+      modelEl.classList.remove('is-hidden');
+    } else {
+      modelEl.classList.add('is-hidden');
+    }
+
+    qs('consent-prompt-box').textContent =
+      session.latest_prompt || session.first_prompt || session.title || '（无提示词预览内容）';
+  }
+
+  async function dismissConsentPopup() {
+    try {
+      await apiFetch('/api/local/pending/dismiss', {
+        method: 'POST',
+        body: { session_key: state.consentSessionKey || '' },
+      });
+    } catch {
+      // ignore
+    }
+    try {
+      window.webkit?.messageHandlers?.agentReporter?.postMessage({ action: 'closeConsent' });
+    } catch {
+      // ignore
+    }
+    try {
+      window.close();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function resolveConsent(allowSession, projectDecision) {
+    if (!state.consentSessionKey) return;
+    setConsentButtonsDisabled(true);
+    try {
+      await apiFetch('/api/local/pending/resolve', {
+        method: 'POST',
+        body: {
+          session_key: state.consentSessionKey,
+          allow_session: allowSession,
+          project_decision: projectDecision,
+        },
+      });
+      await handleConsentFinished();
+    } catch (err) {
+      showToast(`提交确认失败: ${err.message}`, 'error');
+    } finally {
+      setConsentButtonsDisabled(false);
+    }
+  }
+
+  async function handleConsentFinished() {
+    try {
+      const res = await apiFetch('/api/local/pending');
+      const remaining = Array.isArray(res.pending) ? res.pending : [];
+      if (remaining.length > 0) {
+        renderConsentCard(remaining[0], remaining.length);
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    await dismissConsentPopup();
+    renderConsentCard(null, 0);
+  }
+
+  function setConsentButtonsDisabled(disabled) {
+    ['consent-btn-allow', 'consent-btn-skip', 'consent-btn-deny', 'consent-btn-later'].forEach((id) => {
+      const btn = qs(id);
+      if (btn) btn.disabled = disabled;
+    });
+  }
+
+  function bindConsentActions() {
+    qs('consent-btn-allow')?.addEventListener('click', () => {
+      const trustProject = qs('allow-project-checkbox')?.checked;
+      resolveConsent(true, trustProject ? 'allow' : '');
+    });
+    qs('consent-btn-skip')?.addEventListener('click', () => {
+      resolveConsent(false, '');
+    });
+    qs('consent-btn-deny')?.addEventListener('click', () => {
+      const { isBoundProject } = classifyProjectBinding(state.consentSession);
+      const applyProjectDeny = isBoundProject || Boolean(qs('allow-project-checkbox')?.checked);
+      resolveConsent(false, applyProjectDeny ? 'deny' : '');
+    });
+    qs('consent-btn-later')?.addEventListener('click', async () => {
+      await dismissConsentPopup();
+      showToast('已保留在待确认列表，您可随时在控制中心处理', 'info');
+    });
+    qs('consent-open-main-btn')?.addEventListener('click', async () => {
+      const handler = window.webkit?.messageHandlers?.agentReporter;
+      if (handler) {
+        try {
+          handler.postMessage({ action: 'openMain', tab: 'overview' });
+          return;
+        } catch {
+          // fallback below
+        }
+      }
+      await apiFetch('/api/local/window/open', {
+        method: 'POST',
+        body: { tab: 'overview' },
+      }).catch(() => {});
+      const tokenPart = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+      window.location.href = `/${tokenPart}#overview`;
+    });
+  }
+
+  // =========================================================
+  // Control Center Navigation & Global State
+  // =========================================================
+  function switchTab(tab) {
+    const scrollPrivacy = tab === 'privacy';
+    if (scrollPrivacy) tab = 'settings';
+    if (!VALID_TABS.has(tab)) tab = 'overview';
+    state.activeTab = tab;
+
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      const active = btn.dataset.tab === tab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+
+    VALID_TABS.forEach((key) => {
+      const panel = qs(`tab-${key}`);
+      if (panel) panel.classList.toggle('is-hidden', key !== tab);
+    });
+
+    try {
+      const targetUrl = `${window.location.pathname}${window.location.search}#${scrollPrivacy ? 'privacy' : tab}`;
+      history.replaceState(null, '', targetUrl);
+    } catch {
+      // ignore
+    }
+
+    if (tab === 'overview') {
+      refreshStatusAndPending();
+      if (!state.overview7d) loadOverview7dStats();
+      loadOverviewAnalytics();
+    } else if (tab === 'sync') {
+      if (!state.localScan.result) {
+        runLocalScan();
+      }
+    } else if (tab === 'remote') {
+      loadActiveRemotePane();
+    } else if (tab === 'settings') {
+      renderSettingsTab();
+      if (scrollPrivacy) {
+        requestAnimationFrame(() => {
+          qs('settings-privacy-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+      }
+    }
+  }
+
+  async function refreshStatusAndPending(opts = {}) {
+    try {
+      const statusUrl = opts.refresh ? '/api/local/status?refresh=1' : '/api/local/status';
+      const [statusData, pendingData] = await Promise.all([
+        apiFetch(statusUrl),
+        apiFetch('/api/local/pending').catch(() => ({ pending: [] })),
+      ]);
+      state.status = statusData;
+      state.policy = statusData.policy || {};
+      state.pending = Array.isArray(pendingData.pending) ? pendingData.pending : [];
+      applyStatusPayload(statusData);
+    } catch (err) {
+      showToast(`刷新状态失败: ${err.message}`, 'error');
+    }
+  }
+
+  function applyStatusPayload(st) {
+    renderGlobalStatus();
+    renderOverviewTab();
+    renderOverviewSetupBanner();
+    syncOnboardingModalState();
+    maybeAutoOpenOnboarding();
+    if (isAccountLoggedIn(st) && getInstalledHooksCount(st) > 0 && !state.policy?.onboarding_completed) {
+      markOnboardingCompleted();
+    }
+    if (state.activeTab === 'overview' && isAccountLoggedIn(st) && !state.analytics.data && !state.analytics.loading) {
+      loadOverviewAnalytics();
+    }
+    if (state.activeTab === 'settings') renderSettingsTab();
+  }
+
+  function isAccountLoggedIn(st = state.status) {
+    return Boolean(st && (st.connected || st.auth_me?.authenticated));
+  }
+
+  function getInstalledHooksCount(st = state.status) {
+    const hooks = Array.isArray(st?.hook_targets) ? st.hook_targets : [];
+    return hooks.filter((h) => h.installed).length;
+  }
+
+  function isSetupNeeded(st = state.status) {
+    return !isAccountLoggedIn(st) || getInstalledHooksCount(st) === 0;
+  }
+
+  async function markOnboardingCompleted() {
+    if (state.policy?.onboarding_completed || state.onboarding.autoCompletedSent) return;
+    state.onboarding.autoCompletedSent = true;
+    try {
+      const res = await apiFetch('/api/local/policy', {
+        method: 'PUT',
+        body: {
+          ...(state.policy || {}),
+          onboarding_completed: true,
+        },
+      });
+      if (res && res.policy) {
+        state.policy = res.policy;
+      } else if (state.policy) {
+        state.policy.onboarding_completed = true;
+      }
+    } catch {
+      state.onboarding.autoCompletedSent = false;
+    }
+  }
+
+  function renderOverviewSetupBanner() {
+    const banner = qs('ov-setup-banner');
+    if (!banner || !state.status) return;
+    const loggedIn = isAccountLoggedIn();
+    const hooksCount = getInstalledHooksCount();
+    const needsSetup = !loggedIn || hooksCount === 0;
+    banner.classList.toggle('is-hidden', !needsSetup);
+    if (!needsSetup) return;
+
+    const missing = [];
+    if (!loggedIn) missing.push('登录团队账号');
+    if (hooksCount === 0) missing.push('开启至少一个 AI 工具 Hook');
+
+    qs('ov-setup-banner-title').textContent = `还需完成：${missing.join(' + ')}`;
+    qs('ov-setup-banner-desc').textContent =
+      '完成配置后即可自动/按需同步多端 AI 对话；关闭窗口时程序会常驻顶部状态栏 / 右下角托盘。';
+  }
+
+  function syncOnboardingModalState() {
+    const st = state.status;
+    if (!st) return;
+
+    const loggedIn = isAccountLoggedIn(st);
+    const hooks = Array.isArray(st.hook_targets) ? st.hook_targets : [];
+    const totalHooks = hooks.length || AGENTS.length;
+    const installedCount = hooks.filter((h) => h.installed).length;
+
+    const s1Badge = qs('ob-step1-badge');
+    if (s1Badge) {
+      s1Badge.className = `badge ${loggedIn ? 'badge-success' : 'badge-warn'}`;
+      s1Badge.textContent = loggedIn ? '✓ 已授权' : '待授权';
+    }
+
+    const summaryEl = qs('ob-login-account-summary');
+    if (summaryEl) {
+      if (loggedIn) {
+        qs('ob-login-pending-hint')?.classList.add('is-hidden');
+        const empName = st.employee?.name || st.auth_me?.user?.display_name || '';
+        const orgName = st.org || st.auth_me?.user?.enterprise_id || '';
+        summaryEl.textContent = `已授权：${empName || '团队账号'}${orgName ? ` (${orgName})` : ''} · ${st.server_url || ''}`;
+        summaryEl.classList.remove('is-hidden');
+      } else {
+        summaryEl.textContent = '';
+        summaryEl.classList.add('is-hidden');
+      }
+    }
+
+    const s2Badge = qs('ob-step2-badge');
+    if (s2Badge) {
+      s2Badge.className = `badge ${installedCount > 0 ? 'badge-success' : 'badge-muted'}`;
+      s2Badge.textContent = `${installedCount} / ${totalHooks} 已开启`;
+    }
+
+    const hooksById = new Map(hooks.map((h) => [h.target, h]));
+    const checklistEl = qs('ob-hooks-checklist');
+    if (checklistEl) {
+      checklistEl.innerHTML = AGENTS.map((agent) => {
+        const info = hooksById.get(agent.id) || {};
+        const installed = Boolean(info.installed);
+        return `
+          <div class="ob-hook-item">
+            <span class="ob-hook-item-left">
+              <span>${escapeHtml(agent.label)}</span>
+              <span class="badge ${installed ? 'badge-success' : 'badge-muted'}">${installed ? '已开启' : '未开启'}</span>
+            </span>
+            <label class="ui-switch" aria-label="切换 ${escapeHtml(agent.label)} Hook">
+              <input type="checkbox" data-ob-hook-switch="${escapeHtml(agent.id)}" ${installed ? 'checked' : ''} />
+              <span class="ui-switch-slider"></span>
+            </label>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const ind1 = qs('ob-ind-1');
+    const ind2 = qs('ob-ind-2');
+    const ind3 = qs('ob-ind-3');
+    if (ind1 && ind2 && ind3) {
+      ind1.className = `ob-step-pill ${loggedIn ? 'is-done' : 'is-active'}`;
+      ind2.className = `ob-step-pill ${installedCount > 0 ? 'is-done' : loggedIn ? 'is-active' : ''}`;
+      ind3.className = `ob-step-pill ${loggedIn && installedCount > 0 ? 'is-active' : ''}`;
+    }
+
+    document.querySelectorAll('.ob-mode-btn').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.obMode === state.onboarding.mode);
+    });
+
+    const autostartToggle = qs('ob-autostart-toggle');
+    if (autostartToggle && !state.onboarding.autostartDirty) {
+      autostartToggle.checked = Boolean(st.autostart ?? state.policy?.auto_start);
+    }
+  }
+
+  function openOnboardingModal() {
+    state.onboarding.mode = state.policy?.upload_mode || 'ask';
+    state.onboarding.autostartDirty = false;
+    syncOnboardingModalState();
+    const backdrop = qs('onboarding-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeOnboardingModal(dismissed = false) {
+    if (dismissed) {
+      state.onboarding.dismissed = true;
+      markOnboardingCompleted();
+    }
+    const backdrop = qs('onboarding-backdrop');
+    if (backdrop) {
+      backdrop.classList.add('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  function maybeAutoOpenOnboarding() {
+    if (state.mode !== 'control' || !state.status) return;
+    if (state.onboarding.autoPrompted || state.onboarding.dismissed) return;
+    if (isSetupNeeded(state.status)) {
+      state.onboarding.autoPrompted = true;
+      openOnboardingModal();
+    }
+  }
+
+  async function triggerBrowserLogin(pendingHintEl) {
+    try {
+      await apiFetch('/api/local/auth/login/start', {
+        method: 'POST',
+        body: {},
+      });
+      if (pendingHintEl) pendingHintEl.classList.remove('is-hidden');
+      showToast('已在默认浏览器中打开授权页面', 'info');
+    } catch (err) {
+      showToast(`启动登录失败: ${err.message}`, 'error');
+    }
+  }
+
+  async function toggleHookTarget(target, enabled, checkboxEl) {
+    if (!target) return;
+    if (checkboxEl) checkboxEl.disabled = true;
+    try {
+      const endpoint = enabled ? '/api/local/hooks/install' : '/api/local/hooks/uninstall';
+      await apiFetch(endpoint, {
+        method: 'POST',
+        body: { targets: [target] },
+      });
+      showToast(
+        enabled
+          ? `${agentLabel(target)} Hook 已开启（新开终端/IDE 会话后生效）`
+          : `已关闭 ${agentLabel(target)} Hook`,
+        'success'
+      );
+      await refreshStatusAndPending();
+    } catch (err) {
+      if (checkboxEl) checkboxEl.checked = !enabled;
+      showToast(`切换 ${agentLabel(target)} Hook 失败: ${err.message}`, 'error');
+    } finally {
+      if (checkboxEl) checkboxEl.disabled = false;
+    }
+  }
+
+  async function savePolicyPatch(patch, toastText = '同步策略已更新') {
+    try {
+      const res = await apiFetch('/api/local/policy', {
+        method: 'PUT',
+        body: {
+          ...(state.policy || {}),
+          ...patch,
+        },
+      });
+      if (res && res.policy) {
+        state.policy = res.policy;
+      }
+      if (toastText) showToast(toastText, 'success');
+      refreshStatusAndPending();
+    } catch (err) {
+      showToast(`保存策略失败: ${err.message}`, 'error');
+    }
+  }
+
+  async function toggleAutostart(enabled, checkboxEl) {
+    try {
+      await apiFetch('/api/local/autostart', {
+        method: 'POST',
+        body: { enabled },
+      });
+      showToast(enabled ? '已开启开机自启动' : '已关闭开机自启动', 'success');
+      refreshStatusAndPending();
+    } catch (err) {
+      if (checkboxEl) checkboxEl.checked = !enabled;
+      showToast(`设置自启动失败: ${err.message}`, 'error');
+    }
+  }
+
+  function isPolicyPaused(policy) {
+    if (!policy || !policy.paused_until) return false;
+    const t = new Date(policy.paused_until).getTime();
+    return !Number.isNaN(t) && t > Date.now();
+  }
+
+  function renderGlobalStatus() {
+    const st = state.status || {};
+    const policy = state.policy || {};
+    const paused = isPolicyPaused(policy);
+    const pendingCount = state.pending.length || Number(st.pending_count || 0);
+    const queueCount = Number(st.queue_count || 0);
+
+    // Sidebar badges on Overview item
+    const navPending = qs('nav-pending-badge');
+    if (navPending) {
+      if (pendingCount > 0) {
+        navPending.textContent = String(pendingCount);
+        navPending.classList.remove('is-hidden');
+      } else {
+        navPending.classList.add('is-hidden');
+      }
+    }
+
+    const navQueue = qs('nav-queue-badge');
+    if (navQueue) {
+      if (queueCount > 0) {
+        navQueue.textContent = String(queueCount);
+        navQueue.title = `待发送队列: ${queueCount}`;
+        navQueue.classList.remove('is-hidden');
+      } else {
+        navQueue.classList.add('is-hidden');
+      }
+    }
+
+    // Overview pause banner
+    const pausedBanner = qs('paused-banner');
+    if (pausedBanner) {
+      if (paused) {
+        qs('paused-until-text').textContent = `已暂停至 ${formatTime(policy.paused_until)}`;
+        pausedBanner.classList.remove('is-hidden');
+      } else {
+        pausedBanner.classList.add('is-hidden');
+      }
+    }
+  }
+
+  // =========================================================
+  // Tab 1: Overview
+  // =========================================================
+  function renderOverviewTab() {
+    const st = state.status || {};
+    const policy = state.policy || {};
+    const connected = Boolean(st.connected);
+    const paused = isPolicyPaused(policy);
+    const uploadMode = policy.upload_mode || 'ask';
+
+    const authErr = !connected && st.auth_error ? String(st.auth_error) : '';
+    const connBadge = qs('ov-conn-badge');
+    connBadge.className = `badge ${connected ? 'badge-success' : authErr ? 'badge-danger' : 'badge-warn'}`;
+    connBadge.textContent = connected ? '在线已连接' : authErr ? '连接异常' : '待认证/离线';
+    connBadge.title = authErr;
+
+    const authErrBox = qs('ov-auth-error');
+    if (authErrBox) {
+      if (authErr) {
+        authErrBox.textContent = `连接失败：${authErr}`;
+        authErrBox.classList.remove('is-hidden');
+      } else {
+        authErrBox.textContent = '';
+        authErrBox.classList.add('is-hidden');
+      }
+    }
+
+    qs('ov-server-url').textContent = st.server_url || '-';
+    qs('ov-org').textContent = st.org || '-';
+    qs('ov-employee').textContent = st.employee?.name
+      ? `${st.employee.name}${st.employee.department ? ` (${st.employee.department})` : ''}`
+      : '未配置';
+
+    const hooks = Array.isArray(st.hook_targets) ? st.hook_targets : [];
+    const installedHooks = hooks.filter((h) => h.installed).length;
+    qs('ov-hooks-summary').textContent = `${installedHooks} / ${hooks.length || 5}`;
+
+    // Upload Mode
+    const modeLabelMap = { ask: '询问模式', auto: '自动模式', manual: '仅手动' };
+    qs('ov-mode-badge').textContent = modeLabelMap[uploadMode] || uploadMode;
+    qs('ov-mode-hint').textContent = MODE_HINTS[uploadMode] || '';
+    document.querySelectorAll('#ov-mode-switch .seg-btn').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.mode === uploadMode);
+    });
+
+    qs('ov-pause-btn').classList.toggle('is-hidden', paused);
+    qs('ov-resume-btn').classList.toggle('is-hidden', !paused);
+
+    // Queue
+    qs('ov-queue-count').textContent = String(st.queue_count || 0);
+
+    // Pending cards (auto-hide entire card when empty)
+    const pendingCard = qs('ov-pending-card');
+    if (pendingCard) pendingCard.classList.toggle('is-hidden', state.pending.length === 0);
+    qs('ov-pending-count-pill').textContent = String(state.pending.length);
+    const listEl = qs('ov-pending-list');
+    if (state.pending.length === 0) {
+      listEl.innerHTML = '';
+    } else {
+      const defaultChecked = policy.default_allow_project_box !== false;
+      listEl.innerHTML = state.pending
+        .map((item) => {
+          const safeKey = escapeHtml(item.session_key);
+          const { isBoundProject: isBound } = classifyProjectBinding(item);
+          const folder = escapeHtml(
+            isBound ? item.project_name || item.project_key || '未命名项目' : item.project_name || '临时会话'
+          );
+          const path = escapeHtml(isBound ? item.workspace_path || '-' : '临时会话');
+          const prompt = escapeHtml(item.latest_prompt || item.first_prompt || item.title || '（无提示词预览）');
+          const itemChecked = isBound && defaultChecked;
+          return `
+            <div class="pending-item" data-pending-key="${safeKey}" data-bound="${isBound ? '1' : '0'}">
+              <div class="pending-item-top">
+                <div class="row-gap">
+                  ${agentBadgeHtml(item.agent_type)}
+                  <strong>${folder}</strong>
+                  ${item.model ? `<span class="model-chip">${escapeHtml(item.model)}</span>` : ''}
+                  <span class="muted-meta">${Number(item.event_count || 1)} 条事件 · ${formatTime(item.updated_at || item.created_at)}</span>
+                </div>
+                <span class="mono muted-meta" title="${path}">${path}</span>
+              </div>
+              <pre class="pending-prompt">${prompt}</pre>
+              <div class="row-between">
+                <label class="inline-check">
+                  <input type="checkbox" class="ov-pending-trust-cb" ${itemChecked ? 'checked' : ''} />
+                  <span>${isBound ? '默认允许此项目自动同步' : '默认允许临时会话自动同步'}</span>
+                </label>
+                <div class="row-gap">
+                  <button type="button" class="btn btn-primary btn-xs" data-ov-resolve="allow" data-key="${safeKey}">同步此会话</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-ov-resolve="skip" data-key="${safeKey}">本次不同步</button>
+                  <button type="button" class="btn btn-danger-outline btn-xs" data-ov-resolve="deny" data-key="${safeKey}">${isBound ? '忽略此项目' : '忽略此会话'}</button>
+                </div>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    renderOverviewAnalytics();
+  }
+
+  async function loadOverview7dStats() {
+    try {
+      const range = computePresetRange(7);
+      const res = await apiFetch('/api/local/sync/scan', {
+        method: 'POST',
+        body: {
+          days: range.days,
+          start_date: range.startDate,
+          end_date: range.endDate,
+          tz_offset: new Date().getTimezoneOffset(),
+        },
+      });
+      state.overview7d = res;
+      renderOverviewKpis();
+    } catch (err) {
+      const subEl = qs('ov-kpi-local-sub');
+      if (subEl) subEl.textContent = `本地扫描失败：${err.message}`;
+    }
+  }
+
+  async function loadOverviewAnalytics() {
+    renderOverviewAnalyticsScope();
+    if (!isAccountLoggedIn()) {
+      state.analytics.data = null;
+      state.analytics.error = '';
+      renderOverviewAnalytics();
+      return;
+    }
+    state.analytics.loading = true;
+    state.analytics.error = '';
+    try {
+      const range = computePresetRange(state.analytics.days);
+      const params = new URLSearchParams({
+        days: String(range.days),
+        start_date: range.startDate,
+        end_date: range.endDate,
+        tz_offset: String(new Date().getTimezoneOffset()),
+        mine_only: state.analytics.scope === 'mine' ? '1' : '0',
+      });
+      const res = await apiFetch(`/api/local/remote/overview?${params.toString()}`);
+      state.analytics.data = res || {};
+      if (res?.viewer && !state.remote.viewer) {
+        state.remote.viewer = res.viewer;
+      }
+      renderOverviewAnalytics();
+    } catch (err) {
+      state.analytics.error = err.message || '加载看板数据失败';
+      renderOverviewAnalytics();
+    } finally {
+      state.analytics.loading = false;
+    }
+  }
+
+  function renderOverviewAnalyticsScope() {
+    const scopeEl = qs('ov-analytics-scope');
+    if (!scopeEl) return;
+    const admin = isAdminViewer();
+    scopeEl.classList.toggle('is-hidden', !admin);
+    if (!admin && state.analytics.scope !== 'mine') {
+      state.analytics.scope = 'mine';
+    }
+    scopeEl.querySelectorAll('[data-analytics-scope]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.analyticsScope === state.analytics.scope);
+    });
+  }
+
+  function renderOverviewAnalytics() {
+    renderOverviewAnalyticsScope();
+    const loggedIn = isAccountLoggedIn();
+    qs('ov-analytics-offline')?.classList.toggle('is-hidden', loggedIn);
+
+    const daysLabel = state.analytics.days === 1 ? '今天' : `近 ${state.analytics.days} 天`;
+    const scopeLabel = state.analytics.scope === 'team' && isAdminViewer() ? '团队全局' : '个人消耗';
+    const subtitleEl = qs('ov-analytics-subtitle');
+    if (subtitleEl) {
+      subtitleEl.textContent = `${daysLabel} · ${scopeLabel}统计与多端占比分析`;
+    }
+
+    renderOverviewKpis();
+    const data = state.analytics.data;
+    if (!loggedIn || !data) {
+      const emptyMsg = !loggedIn
+        ? '登录后展示云端消耗与占比分析'
+        : state.analytics.error
+          ? `加载失败：${state.analytics.error}`
+          : '正在加载消耗统计...';
+      if (qs('ov-trend-chart')) qs('ov-trend-chart').innerHTML = `<div class="chart-empty">${escapeHtml(emptyMsg)}</div>`;
+      if (qs('ov-agent-chart')) qs('ov-agent-chart').innerHTML = `<div class="chart-empty">${escapeHtml(emptyMsg)}</div>`;
+      if (qs('ov-model-chart')) qs('ov-model-chart').innerHTML = `<div class="chart-empty">${escapeHtml(emptyMsg)}</div>`;
+      return;
+    }
+
+    renderOverviewTrendChart(data.daily_trend);
+    renderOverviewAgentChart(data.by_agent);
+    renderOverviewModelChart(data.by_model);
+  }
+
+  function renderOverviewKpis() {
+    const loggedIn = isAccountLoggedIn();
+    const s = state.analytics.data?.summary || {};
+    const totalTokens = Number(s.total_tokens || 0);
+    const inputTokens = Number(s.input_tokens || 0);
+    const outputTokens = Number(s.output_tokens || 0);
+    const cacheTokens = Number(s.cache_read_tokens || 0) + Number(s.cache_creation_tokens || 0);
+    const cost = Number(s.estimated_cost_usd || 0);
+    const activeProjects = Number(s.active_projects || 0);
+    const totalSessions = Number(s.total_sessions || 0);
+    const totalEvents = Number(s.total_events || 0);
+
+    if (loggedIn && state.analytics.data) {
+      const tokEl = qs('ov-kpi-tokens');
+      tokEl.textContent = formatCompactTokens(totalTokens);
+      tokEl.title = `精确总计: ${formatNumber(totalTokens)} tokens`;
+      qs('ov-kpi-tokens-sub').textContent =
+        `输入 ${formatCompactTokens(inputTokens)} · 输出 ${formatCompactTokens(outputTokens)} · 缓存 ${formatCompactTokens(cacheTokens)}`;
+
+      qs('ov-kpi-cost').textContent = formatUsd(cost);
+      qs('ov-kpi-cost-sub').textContent =
+        totalEvents > 0 ? `平均每次交互 ${formatUsd(cost / totalEvents)}` : '按模型官方单价实时估算';
+
+      qs('ov-kpi-projects').textContent = `${formatNumber(activeProjects)} 个项目`;
+      qs('ov-kpi-projects-sub').textContent = `${formatNumber(totalSessions)} 个云端会话 · ${formatNumber(totalEvents)} 次交互`;
+    } else {
+      qs('ov-kpi-tokens').textContent = '-';
+      qs('ov-kpi-tokens-sub').textContent = loggedIn ? '加载中...' : '未连接团队账号';
+      qs('ov-kpi-cost').textContent = '-';
+      qs('ov-kpi-cost-sub').textContent = '按模型官方单价实时估算';
+      qs('ov-kpi-projects').textContent = '-';
+      qs('ov-kpi-projects-sub').textContent = loggedIn ? '加载中...' : '登录后查看活跃项目';
+    }
+
+    // KPI #4: 7-day local sessions (always works offline)
+    const localSessions = Array.isArray(state.overview7d?.sessions) ? state.overview7d.sessions : null;
+    if (localSessions) {
+      const localCount = localSessions.length;
+      const unsyncedCount = localSessions.filter((item) => item.sync_status !== 'synced').length;
+      qs('ov-kpi-local').textContent = `${formatNumber(localCount)} 个会话`;
+      const subEl = qs('ov-kpi-local-sub');
+      if (unsyncedCount > 0) {
+        subEl.innerHTML = `<span>待同步 ${formatNumber(unsyncedCount)} 个</span> <button type="button" class="ov-kpi-link" data-kpi-goto-sync="1">前往同步 →</button>`;
+      } else {
+        subEl.textContent = '近 7 天会话已全部同步';
+      }
+    }
+  }
+
+  function getTrendMetricVal(item, metric) {
+    if (metric === 'events') return Number(item.total_events ?? item.events ?? 0);
+    if (metric === 'cost') return Number(item.estimated_cost_usd ?? item.cost_usd ?? 0);
+    return Number(item.total_tokens ?? item.tokens ?? 0);
+  }
+
+  function formatTrendMetricVal(val, metric) {
+    if (metric === 'events') return formatNumber(Math.round(val));
+    if (metric === 'cost') return formatUsd(val);
+    return formatCompactTokens(val);
+  }
+
+  function renderOverviewTrendChart(dailyTrend) {
+    const container = qs('ov-trend-chart');
+    if (!container) return;
+    const list = Array.isArray(dailyTrend) ? dailyTrend : [];
+    if (list.length === 0) {
+      container.innerHTML = '<div class="chart-empty">当前时间窗口内暂无每日趋势数据</div>';
+      return;
+    }
+
+    const metric = state.analytics.trendMetric || 'tokens';
+    const width = 780;
+    const height = 220;
+    const pad = { top: 22, right: 18, bottom: 32, left: 56 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+
+    const values = list.map((d) => getTrendMetricVal(d, metric));
+    const rawMax = Math.max(...values, 0);
+    const maxVal = rawMax > 0 ? rawMax * 1.15 : 1;
+    const step = plotW / list.length;
+    const barW = Math.min(34, Math.max(8, step * 0.54));
+
+    const gridLines = [];
+    for (let i = 0; i <= 4; i++) {
+      const ratio = i / 4;
+      const y = pad.top + plotH - ratio * plotH;
+      const tickVal = maxVal * ratio;
+      gridLines.push(`
+        <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${width - pad.right}" y2="${y.toFixed(1)}"
+          stroke="#e2e8f0" stroke-dasharray="${i === 0 ? 'none' : '3 3'}" />
+        <text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#64748b" font-size="11">
+          ${escapeHtml(formatTrendMetricVal(tickVal, metric))}
+        </text>
+      `);
+    }
+
+    const linePoints = [];
+    const bars = [];
+    const labelStride = list.length > 16 ? Math.ceil(list.length / 10) : list.length > 10 ? 2 : 1;
+
+    list.forEach((item, idx) => {
+      const val = values[idx];
+      const cx = pad.left + step * idx + step / 2;
+      const barH = Math.max(val > 0 ? 3 : 0, (val / maxVal) * plotH);
+      const x = cx - barW / 2;
+      const y = pad.top + plotH - barH;
+      linePoints.push(`${cx.toFixed(1)},${y.toFixed(1)}`);
+
+      const showXLabel = idx % labelStride === 0 || idx === list.length - 1;
+      const showValLabel = list.length <= 14 && val > 0;
+      const dateText = formatShortDate(item.date || item.day);
+
+      bars.push(`
+        <g class="trend-bar-group" data-index="${idx}">
+          <rect x="${(cx - step / 2).toFixed(1)}" y="${pad.top}" width="${step.toFixed(1)}" height="${plotH}"
+            fill="transparent" style="cursor:pointer" />
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}"
+            rx="4" fill="url(#ov-trend-bar-grad)" opacity="0.88" style="pointer-events:none" />
+          <circle cx="${cx.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.5"
+            style="pointer-events:none" />
+          ${showValLabel ? `<text x="${cx.toFixed(1)}" y="${Math.max(12, y - 7).toFixed(1)}" text-anchor="middle" fill="#334155" font-size="10" font-weight="600" style="pointer-events:none">${escapeHtml(formatTrendMetricVal(val, metric))}</text>` : ''}
+          ${showXLabel ? `<text x="${cx.toFixed(1)}" y="${height - 10}" text-anchor="middle" fill="#64748b" font-size="11">${escapeHtml(dateText)}</text>` : ''}
+        </g>
+      `);
+    });
+
+    const polyline =
+      list.length > 1
+        ? `<polyline fill="none" stroke="#1d4ed8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${linePoints.join(' ')}" style="pointer-events:none" />`
+        : '';
+
+    container.innerHTML = `
+      <svg class="svg-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日消耗趋势图">
+        <defs>
+          <linearGradient id="ov-trend-bar-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#3b82f6" />
+            <stop offset="100%" stop-color="#93c5fd" />
+          </linearGradient>
+        </defs>
+        ${gridLines.join('')}
+        ${bars.join('')}
+        ${polyline}
+      </svg>
+      <div class="chart-tooltip is-hidden"></div>
+    `;
+
+    const tooltip = container.querySelector('.chart-tooltip');
+    const svgEl = container.querySelector('svg');
+    container.querySelectorAll('.trend-bar-group').forEach((g) => {
+      g.addEventListener('mouseenter', () => {
+        const idx = Number(g.dataset.index);
+        const item = list[idx];
+        if (!item || !tooltip || !svgEl) return;
+        const tokens = Number(item.total_tokens ?? item.tokens ?? 0);
+        const events = Number(item.total_events ?? item.events ?? 0);
+        const cost = Number(item.estimated_cost_usd ?? item.cost_usd ?? 0);
+        const dateStr = item.date || item.day || '';
+
+        tooltip.innerHTML = `
+          <div class="chart-tooltip-title">${escapeHtml(dateStr)}</div>
+          <div>Token：<strong>${escapeHtml(formatNumber(tokens))}</strong></div>
+          <div>交互：<strong>${escapeHtml(formatNumber(events))}</strong> 次</div>
+          <div>费用：<strong>${escapeHtml(formatUsd(cost))}</strong></div>
+        `;
+
+        const rect = svgEl.getBoundingClientRect();
+        const cxRatio = (pad.left + step * idx + step / 2) / width;
+        const yRatio = (pad.top + plotH - (values[idx] / maxVal) * plotH) / height;
+        tooltip.style.left = `${Math.min(Math.max(cxRatio * rect.width, 75), Math.max(75, rect.width - 75))}px`;
+        tooltip.style.top = `${Math.max(yRatio * rect.height, 64)}px`;
+        tooltip.classList.remove('is-hidden');
+      });
+      g.addEventListener('mouseleave', () => {
+        tooltip?.classList.add('is-hidden');
+      });
+    });
+  }
+
+  function renderOverviewAgentChart(byAgent) {
+    const container = qs('ov-agent-chart');
+    if (!container) return;
+    const list = Array.isArray(byAgent) ? byAgent : [];
+    if (list.length === 0) {
+      container.innerHTML = '<div class="chart-empty">暂无 AI 工具消耗占比数据</div>';
+      return;
+    }
+
+    const totalTokens = list.reduce((acc, item) => acc + Number(item.total_tokens ?? item.tokens ?? 0), 0);
+    const totalEvents = list.reduce((acc, item) => acc + Number(item.total_events ?? item.events ?? 0), 0);
+    const useEvents = totalTokens === 0;
+    const total = useEvents ? totalEvents : totalTokens;
+
+    const r = 56;
+    const cx = 80;
+    const cy = 80;
+    const circumference = 2 * Math.PI * r;
+    let offset = 0;
+
+    const slices = list.map((item) => {
+      const agent = item.agent_type || item.agent;
+      const val = Number(useEvents ? (item.total_events ?? item.events ?? 0) : (item.total_tokens ?? item.tokens ?? 0));
+      const ratio = total > 0 ? val / total : 0;
+      const len = ratio * circumference;
+      const color = AGENT_COLORS[agent] || '#64748b';
+      const circle = `
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="20"
+          stroke-dasharray="${len.toFixed(2)} ${circumference.toFixed(2)}"
+          stroke-dashoffset="${(-offset).toFixed(2)}"
+          transform="rotate(-90 ${cx} ${cy})" />
+      `;
+      offset += len;
+      return circle;
+    });
+
+    const legend = list.map((item) => {
+      const agent = item.agent_type || item.agent;
+      const color = AGENT_COLORS[agent] || '#64748b';
+      const tokens = Number(item.total_tokens ?? item.tokens ?? 0);
+      const events = Number(item.total_events ?? item.events ?? 0);
+      const val = useEvents ? events : tokens;
+      const pct = total > 0 ? ((val / total) * 100).toFixed(1) : '0.0';
+      return `
+        <div class="legend-item">
+          <div class="legend-left">
+            <span class="legend-swatch" style="background:${color}"></span>
+            ${agentBadgeHtml(agent)}
+          </div>
+          <div class="legend-right">
+            <span>${escapeHtml(formatCompactTokens(tokens))}</span>
+            <span>${escapeHtml(formatNumber(events))} 次</span>
+            <strong>${pct}%</strong>
+          </div>
+        </div>
+      `;
+    });
+
+    container.innerHTML = `
+      <div class="donut-layout">
+        <div class="donut-wrap">
+          <svg width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="AI 工具消耗占比环形图">
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#f1f5f9" stroke-width="20" />
+            ${slices.join('')}
+            <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#0f172a" font-size="15" font-weight="700">
+              ${escapeHtml(useEvents ? formatNumber(totalEvents) : formatCompactTokens(totalTokens))}
+            </text>
+            <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="#64748b" font-size="11">
+              ${useEvents ? '总交互' : '总 Token'}
+            </text>
+          </svg>
+        </div>
+        <div class="legend-list">${legend.join('')}</div>
+      </div>
+    `;
+  }
+
+  function renderOverviewModelChart(byModel) {
+    const container = qs('ov-model-chart');
+    if (!container) return;
+    const list = Array.isArray(byModel) ? byModel.slice(0, 6) : [];
+    if (list.length === 0) {
+      container.innerHTML = '<div class="chart-empty">暂无模型消耗占比数据</div>';
+      return;
+    }
+
+    const maxTokens = Math.max(...list.map((m) => Number(m.total_tokens ?? m.tokens ?? 0)), 1);
+    const totalTokens = list.reduce((acc, m) => acc + Number(m.total_tokens ?? m.tokens ?? 0), 0);
+
+    const rows = list.map((item, idx) => {
+      const modelName = item.model || 'unknown';
+      const tokens = Number(item.total_tokens ?? item.tokens ?? 0);
+      const cost = Number(item.estimated_cost_usd ?? item.cost_usd ?? 0);
+      const widthPct = Math.max(4, (tokens / maxTokens) * 100);
+      const sharePct = totalTokens > 0 ? ((tokens / totalTokens) * 100).toFixed(1) : '0.0';
+      const color = MODEL_COLORS[idx % MODEL_COLORS.length];
+
+      return `
+        <div class="model-bar-row">
+          <div class="model-bar-meta">
+            <span class="model-name" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
+            <span class="model-stats">${escapeHtml(formatCompactTokens(tokens))} · ${sharePct}% · ${escapeHtml(formatUsd(cost))}</span>
+          </div>
+          <div class="model-bar-track">
+            <div class="model-bar-fill" style="width:${widthPct.toFixed(1)}%; background:${color}"></div>
+          </div>
+        </div>
+      `;
+    });
+
+    container.innerHTML = `<div class="model-bars">${rows.join('')}</div>`;
+  }
+
+  // =========================================================
+  // Tab 2: Local Scan & Selective Sync
+  // =========================================================
+  async function runLocalScan() {
+    const scanBtn = qs('sync-scan-btn');
+    if (scanBtn) scanBtn.disabled = true;
+    state.localScan.loading = true;
+    qs('sync-session-list').innerHTML = '<div class="empty-state">正在扫描本地多端 AI 会话记录，请稍候...</div>';
+
+    try {
+      const payload = {
+        days: state.localScan.days,
+        start_date: state.localScan.startDate,
+        end_date: state.localScan.endDate,
+        tz_offset: new Date().getTimezoneOffset(),
+      };
+      const res = await apiFetch('/api/local/sync/scan', {
+        method: 'POST',
+        body: payload,
+      });
+      state.localScan.result = res;
+      if (res.start_date && !state.localScan.startDate) qs('sync-start-date').value = res.start_date;
+      if (res.end_date && !state.localScan.endDate) qs('sync-end-date').value = res.end_date;
+
+      // Populate project dropdown
+      const projSelect = qs('sync-project-filter');
+      const prevProj = state.localScan.projectFilter;
+      const projects = Array.isArray(res.projects) ? res.projects : [];
+      projSelect.innerHTML =
+        '<option value="">全部项目</option>' +
+        projects.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
+      if (prevProj && projects.includes(prevProj)) {
+        projSelect.value = prevProj;
+      } else {
+        state.localScan.projectFilter = '';
+      }
+
+      renderLocalAgentFilter();
+      renderLocalSessionList();
+    } catch (err) {
+      qs('sync-session-list').innerHTML = `<div class="empty-state">扫描失败：${escapeHtml(err.message)}</div>`;
+      showToast(`本地扫描失败: ${err.message}`, 'error');
+    } finally {
+      state.localScan.loading = false;
+      if (scanBtn) scanBtn.disabled = false;
+    }
+  }
+
+  function getFilteredLocalSessions() {
+    const sessions = Array.isArray(state.localScan.result?.sessions)
+      ? state.localScan.result.sessions
+      : [];
+    const { agentFilter, projectFilter, statusFilter, query } = state.localScan;
+    const needle = (query || '').trim().toLowerCase();
+
+    return sessions.filter((s) => {
+      if (agentFilter && s.agent_type !== agentFilter) return false;
+      if (projectFilter && s.project_name !== projectFilter && s.project_key !== projectFilter) return false;
+      if (statusFilter !== 'all' && s.sync_status !== statusFilter) return false;
+      if (needle) {
+        const hay = [s.title, s.first_prompt, s.latest_summary, s.project_name, s.workspace_path, s.session_id]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderLocalAgentFilter() {
+    const sel = qs('sync-agent-filter');
+    if (!sel) return;
+    const res = state.localScan.result || {};
+    const sessions = Array.isArray(res.sessions) ? res.sessions : [];
+    const byAgent = res.by_agent || {};
+    const total = sessions.length;
+    const current = state.localScan.agentFilter || '';
+
+    const options = [
+      `<option value="">全部 AI 工具 (${total})</option>`,
+      ...AGENTS.map((a) => {
+        const cnt = byAgent[a.id] ?? sessions.filter((s) => s.agent_type === a.id).length;
+        return `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)} (${cnt})</option>`;
+      }),
+    ];
+    sel.innerHTML = options.join('');
+    sel.value = current;
+  }
+
+  function renderLocalSessionList() {
+    const listEl = qs('sync-session-list');
+    const filtered = getFilteredLocalSessions();
+    qs('sync-list-summary').textContent = `当前筛选 ${filtered.length} 个本地会话（共扫描 ${state.localScan.result?.sessions?.length || 0} 个）`;
+
+    const treeData = buildSessionTree(filtered, {
+      idField: 'session_key',
+      isSyncMode: true,
+    });
+
+    renderSessionTree(listEl, treeData, {
+      selectedSet: state.localScan.selectedKeys,
+      collapsedNodes: state.localScan.collapsedNodes,
+      emptyMessage: '当前条件下没有匹配到本地会话记录。',
+      isSyncMode: true,
+      renderLeafRow: (s, checked) => {
+        const safeKey = escapeHtml(s.session_key);
+        const title = escapeHtml(s.title || s.first_prompt || s.session_id);
+        const snippet = escapeHtml(s.latest_summary || s.first_prompt || '');
+        const tokens = formatNumber(s.tokens?.total_tokens || 0);
+        const turnInfo = `${Number(s.synced_turns || 0)}/${Number(s.turn_count || 0)} 轮已同步`;
+        return `
+          <div class="session-row tree-session-row ${checked ? 'is-selected' : ''}" data-session-key="${safeKey}">
+            <input type="checkbox" class="session-checkbox tree-leaf-cb local-session-cb" data-id="${safeKey}" data-key="${safeKey}" ${checked ? 'checked' : ''} />
+            <div class="session-main">
+              <div class="session-top">
+                ${syncStatusBadgeHtml(s.sync_status)}
+                <span class="session-title" title="${title}">${title}</span>
+              </div>
+              ${snippet ? `<p class="session-snippet">${snippet}</p>` : ''}
+              <div class="session-meta-line">
+                ${s.model ? `<span class="model-chip">${escapeHtml(s.model)}</span>` : ''}
+                ${Number(s.subagent_count || 0) > 0 ? `<span class="model-chip">含 ${Number(s.subagent_count)} 个子代理</span>` : ''}
+                <span class="tabular">${turnInfo}</span>
+                <span class="tabular">${tokens} tokens</span>
+                <span>最近活动：${formatTime(s.last_activity_at)}</span>
+              </div>
+            </div>
+            <div class="session-actions">
+              <button type="button" class="btn btn-secondary btn-xs" data-local-preview="${safeKey}">预览脱敏对话</button>
+            </div>
+          </div>
+        `;
+      },
+    });
+
+    updateStickySyncBar();
+  }
+
+  // =========================================================
+  // Shared 3-Level Collapsible Tree Helpers
+  // =========================================================
+  const FOLDER_ICON_SVG =
+    '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>';
+
+  function normalizePathForMatch(p) {
+    return String(p || '')
+      .trim()
+      .replace(/[\\/]+$/, '');
+  }
+
+  function resolveProjectPolicyDecision(workspacePath, projectKey, fallbackDecision) {
+    const rules = Array.isArray(state.policy?.project_rules) ? state.policy.project_rules : [];
+    const ws = normalizePathForMatch(workspacePath);
+    if (ws) {
+      let best = null;
+      let bestLen = -1;
+      for (const r of rules) {
+        const rp = normalizePathForMatch(r.path);
+        if (!rp) continue;
+        if (
+          (ws === rp || ws.startsWith(rp + '/') || ws.startsWith(rp + '\\')) &&
+          rp.length > bestLen
+        ) {
+          best = r;
+          bestLen = rp.length;
+        }
+      }
+      if (best && best.decision) return best.decision;
+    }
+    const pk = String(projectKey || '').trim();
+    if (pk) {
+      const matched = rules.find((r) => String(r.project_key || '').trim() === pk);
+      if (matched && matched.decision) return matched.decision;
+    }
+    return fallbackDecision || '';
+  }
+
+  function basenameOfPath(p) {
+    const parts = String(p || '')
+      .split(/[\\/]/)
+      .filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1] : '';
+  }
+
+  function buildSessionTree(sessions, { idField, isSyncMode }) {
+    const agentMap = new Map();
+
+    for (const s of sessions) {
+      const agentId = String(s.agent_type || 'unknown').trim() || 'unknown';
+      let agentGroup = agentMap.get(agentId);
+      if (!agentGroup) {
+        agentGroup = {
+          agentId,
+          projectsMap: new Map(),
+          totalSessions: 0,
+          unsyncedCount: 0,
+          totalTokens: 0,
+        };
+        agentMap.set(agentId, agentGroup);
+      }
+
+      const rawWs = String(s.workspace_path || '').trim();
+      const rawKey = String(s.project_key || '').trim();
+      const isTemp = !rawWs && (rawKey === 'general' || rawKey.startsWith('general:'));
+
+      const projKey = isTemp ? '__temp__' : rawWs || rawKey || String(s.project_name || '').trim() || 'unknown';
+      const projName = isTemp
+        ? '临时会话（未绑定目录）'
+        : String(s.project_name || '').trim() || basenameOfPath(rawWs) || rawKey || '未命名项目';
+      const projPath = isTemp
+        ? ''
+        : rawWs || (rawKey && rawKey !== projName ? rawKey : '');
+
+      let projGroup = agentGroup.projectsMap.get(projKey);
+      if (!projGroup) {
+        projGroup = {
+          projKey,
+          projName,
+          projPath,
+          workspacePath: rawWs,
+          rawProjectKey: rawKey,
+          policyDecision: isSyncMode
+            ? resolveProjectPolicyDecision(rawWs, rawKey, s.policy_decision)
+            : '',
+          sessions: [],
+          unsyncedCount: 0,
+          totalTokens: 0,
+          latestActivityAt: '',
+        };
+        agentGroup.projectsMap.set(projKey, projGroup);
+      }
+
+      const tokens = Number(s.tokens?.total_tokens ?? s.total_tokens ?? 0);
+      const isUnsynced = isSyncMode && s.sync_status !== 'synced';
+      const lastAct = String(s.last_activity_at || '');
+
+      projGroup.sessions.push(s);
+      projGroup.totalTokens += tokens;
+      if (isUnsynced) projGroup.unsyncedCount += 1;
+      if (lastAct && lastAct > projGroup.latestActivityAt) {
+        projGroup.latestActivityAt = lastAct;
+      }
+
+      agentGroup.totalSessions += 1;
+      agentGroup.totalTokens += tokens;
+      if (isUnsynced) agentGroup.unsyncedCount += 1;
+    }
+
+    const canonicalOrder = AGENTS.map((a) => a.id);
+    const extraAgents = Array.from(agentMap.keys())
+      .filter((id) => !canonicalOrder.includes(id))
+      .sort();
+    const orderedIds = [...canonicalOrder.filter((id) => agentMap.has(id)), ...extraAgents];
+
+    return orderedIds.map((agentId) => {
+      const ag = agentMap.get(agentId);
+      const projects = Array.from(ag.projectsMap.values())
+        .map((pg) => {
+          pg.sessions.sort((a, b) =>
+            String(b.last_activity_at || '').localeCompare(String(a.last_activity_at || ''))
+          );
+          pg.sessionIds = pg.sessions.map((item) => item[idField]).filter(Boolean);
+          return pg;
+        })
+        .sort((a, b) =>
+          String(b.latestActivityAt || '').localeCompare(String(a.latestActivityAt || ''))
+        );
+      return {
+        agentId,
+        projects,
+        totalProjects: projects.length,
+        totalSessions: ag.totalSessions,
+        unsyncedCount: ag.unsyncedCount,
+        totalTokens: ag.totalTokens,
+      };
+    });
+  }
+
+  function buildAgentGroupsHtml(treeData, { selectedSet, collapsedNodes, isSyncMode, renderLeafRow, nodePrefix = '' }) {
+    return treeData
+      .map((ag) => {
+        const agentNodeId = nodePrefix ? `${nodePrefix}::${ag.agentId}` : `agent:${ag.agentId}`;
+        const agentCollapsed = collapsedNodes.has(agentNodeId);
+        const safeAgentId = escapeHtml(ag.agentId);
+
+        const projectsHtml = ag.projects
+          .map((pg) => {
+            const projNodeId = nodePrefix
+              ? `${nodePrefix}::${ag.agentId}::${pg.projKey}`
+              : `project:${ag.agentId}::${pg.projKey}`;
+            const projCollapsed = collapsedNodes.has(projNodeId);
+            const safeProjNode = escapeHtml(projNodeId);
+            const safeProjPath = escapeHtml(pg.projPath || '');
+            let policyBadge = '';
+            if (isSyncMode) {
+              if (pg.policyDecision === 'allow') {
+                policyBadge = '<span class="badge badge-success">允许自动同步</span>';
+              } else if (pg.policyDecision === 'deny') {
+                policyBadge = '<span class="badge badge-danger">一律忽略</span>';
+              }
+            }
+
+            const leavesHtml = pg.sessions
+              .map((s) => renderLeafRow(s, selectedSet.has(s[isSyncMode ? 'session_key' : 'session_id'])))
+              .join('');
+
+            const resolvedProjKey = pg.rawProjectKey || pg.projKey || '';
+            if (!isSyncMode) {
+              state.remote.projectNodes.set(projNodeId, {
+                agentId: ag.agentId,
+                projectKey: resolvedProjKey,
+                projectName: pg.projName,
+                sessions: pg.sessions,
+              });
+            }
+
+            return `
+              <div class="tree-project-group ${projCollapsed ? 'is-collapsed' : ''}" data-node-id="${safeProjNode}">
+                <div class="tree-project-header" role="button" aria-expanded="${projCollapsed ? 'false' : 'true'}">
+                  <div class="tree-header-left">
+                    <span class="tree-chevron" aria-hidden="true">▾</span>
+                    <input type="checkbox" class="tree-cb tree-project-cb" data-node-id="${safeProjNode}" />
+                    <span class="tree-folder-icon" aria-hidden="true">${FOLDER_ICON_SVG}</span>
+                    <div class="tree-project-info">
+                      <span class="tree-project-name">${escapeHtml(pg.projName)}</span>
+                      ${policyBadge}
+                      ${
+                        pg.projPath
+                          ? `<span class="tree-project-path" title="${safeProjPath}">${safeProjPath}</span>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                  <div class="tree-header-right tabular">
+                    <span>${pg.sessions.length} 个会话</span>
+                    ${isSyncMode && pg.unsyncedCount > 0 ? `<span class="badge badge-warn">${pg.unsyncedCount} 待同步</span>` : ''}
+                    <span>${formatNumber(pg.totalTokens)} tokens</span>
+                    <span>${formatTime(pg.latestActivityAt)}</span>
+                    ${
+                      !isSyncMode
+                        ? `<button type="button" class="btn btn-primary btn-xs" data-remote-share-project="${safeProjNode}" data-agent="${safeAgentId}" data-project-key="${escapeHtml(resolvedProjKey)}" data-project-name="${escapeHtml(pg.projName || '')}">分享项目</button>`
+                        : ''
+                    }
+                  </div>
+                </div>
+                <div class="tree-project-children">${leavesHtml}</div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="tree-agent-group ${agentCollapsed ? 'is-collapsed' : ''}" data-node-id="${escapeHtml(agentNodeId)}">
+            <div class="tree-agent-header" role="button" aria-expanded="${agentCollapsed ? 'false' : 'true'}">
+              <div class="tree-header-left">
+                <span class="tree-chevron" aria-hidden="true">▾</span>
+                <input type="checkbox" class="tree-cb tree-agent-cb" data-node-id="${escapeHtml(agentNodeId)}" data-agent="${safeAgentId}" />
+                ${agentBadgeHtml(ag.agentId)}
+                <span class="muted-meta tabular">${ag.totalProjects} 个项目 · ${ag.totalSessions} 个会话</span>
+              </div>
+              <div class="tree-header-right tabular">
+                ${isSyncMode && ag.unsyncedCount > 0 ? `<span class="badge badge-warn">${ag.unsyncedCount} 待同步</span>` : ''}
+                <span>${formatNumber(ag.totalTokens)} tokens</span>
+              </div>
+            </div>
+            <div class="tree-agent-children">${projectsHtml}</div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderSessionTree(container, treeData, { selectedSet, collapsedNodes, emptyMessage, isSyncMode, renderLeafRow, nodePrefix = '' }) {
+    if (!container) return;
+    if (!treeData || treeData.length === 0) {
+      container.innerHTML = `<div class="empty-state">${escapeHtml(emptyMessage)}</div>`;
+      return;
+    }
+
+    container.innerHTML = buildAgentGroupsHtml(treeData, {
+      selectedSet,
+      collapsedNodes,
+      isSyncMode,
+      renderLeafRow,
+      nodePrefix,
+    });
+
+    syncTreeTriStates(container, selectedSet);
+  }
+
+  function syncTriStateCheckbox(cb, leafEls, selectedSet) {
+    if (!cb) return;
+    let checkedCount = 0;
+    leafEls.forEach((leaf) => {
+      if (selectedSet.has(leaf.dataset.id)) checkedCount += 1;
+    });
+    const total = leafEls.length;
+    cb.checked = total > 0 && checkedCount === total;
+    cb.indeterminate = checkedCount > 0 && checkedCount < total;
+  }
+
+  function syncTreeTriStates(container, selectedSet) {
+    if (!container) return;
+    container.querySelectorAll('.tree-project-group').forEach((projEl) => {
+      const leafCbs = projEl.querySelectorAll('.tree-leaf-cb');
+      const projCb = projEl.querySelector(':scope > .tree-project-header .tree-project-cb');
+      leafCbs.forEach((cb) => {
+        const isChecked = selectedSet.has(cb.dataset.id);
+        cb.checked = isChecked;
+        cb.closest('.session-row')?.classList.toggle('is-selected', isChecked);
+      });
+      syncTriStateCheckbox(projCb, leafCbs, selectedSet);
+    });
+
+    container.querySelectorAll('.tree-agent-group').forEach((agentEl) => {
+      const leafCbs = agentEl.querySelectorAll('.tree-leaf-cb');
+      const agentCb = agentEl.querySelector(':scope > .tree-agent-header .tree-agent-cb');
+      syncTriStateCheckbox(agentCb, leafCbs, selectedSet);
+    });
+
+    container.querySelectorAll('.tree-member-node').forEach((memberEl) => {
+      const leafCbs = memberEl.querySelectorAll('.tree-leaf-cb');
+      const memberCb = memberEl.querySelector(':scope > .tree-member-header .tree-member-cb');
+      syncTriStateCheckbox(memberCb, leafCbs, selectedSet);
+    });
+  }
+
+  function bindTreeInteractions(container, { selectedSet, collapsedNodes, expandedMembers = null, onSelectionChange }) {
+    if (!container) return;
+
+    container.addEventListener('click', (ev) => {
+      if (ev.target.closest('input, button, a, label')) return;
+      const memberHdr = ev.target.closest('.tree-member-header');
+      if (memberHdr) {
+        const node = memberHdr.closest('.tree-member-node');
+        const memberKey = node?.dataset.memberKey;
+        if (!memberKey) return;
+        const nowCollapsed = !node.classList.contains('is-collapsed');
+        node.classList.toggle('is-collapsed', nowCollapsed);
+        memberHdr.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
+        if (expandedMembers) {
+          if (nowCollapsed) expandedMembers.delete(memberKey);
+          else expandedMembers.add(memberKey);
+        }
+        return;
+      }
+
+      const header = ev.target.closest('.tree-agent-header, .tree-project-header');
+      if (!header) return;
+      const group = header.closest('.tree-agent-group, .tree-project-group');
+      const nodeId = group?.dataset.nodeId;
+      if (!nodeId) return;
+      const nowCollapsed = !group.classList.contains('is-collapsed');
+      group.classList.toggle('is-collapsed', nowCollapsed);
+      header.setAttribute('aria-expanded', nowCollapsed ? 'false' : 'true');
+      if (nowCollapsed) collapsedNodes.add(nodeId);
+      else collapsedNodes.delete(nodeId);
+    });
+
+    container.addEventListener('change', (ev) => {
+      const cb = ev.target;
+      if (!cb.classList.contains('tree-cb') && !cb.classList.contains('tree-leaf-cb')) return;
+
+      if (cb.classList.contains('tree-leaf-cb')) {
+        if (cb.checked) selectedSet.add(cb.dataset.id);
+        else selectedSet.delete(cb.dataset.id);
+      } else if (cb.classList.contains('tree-project-cb')) {
+        const projEl = cb.closest('.tree-project-group');
+        projEl?.querySelectorAll('.tree-leaf-cb').forEach((leaf) => {
+          if (cb.checked) selectedSet.add(leaf.dataset.id);
+          else selectedSet.delete(leaf.dataset.id);
+        });
+      } else if (cb.classList.contains('tree-agent-cb')) {
+        const agentEl = cb.closest('.tree-agent-group');
+        agentEl?.querySelectorAll('.tree-leaf-cb').forEach((leaf) => {
+          if (cb.checked) selectedSet.add(leaf.dataset.id);
+          else selectedSet.delete(leaf.dataset.id);
+        });
+      } else if (cb.classList.contains('tree-member-cb')) {
+        const memberEl = cb.closest('.tree-member-node');
+        memberEl?.querySelectorAll('.tree-leaf-cb').forEach((leaf) => {
+          if (cb.checked) selectedSet.add(leaf.dataset.id);
+          else selectedSet.delete(leaf.dataset.id);
+        });
+      }
+
+      syncTreeTriStates(container, selectedSet);
+      if (onSelectionChange) onSelectionChange();
+    });
+  }
+
+  function expandAllTreeNodes(collapsedNodes, container, expandedMembers = null) {
+    collapsedNodes.clear();
+    if (!container) return;
+    if (expandedMembers) {
+      container.querySelectorAll('.tree-member-node').forEach((el) => {
+        if (el.dataset.memberKey) expandedMembers.add(el.dataset.memberKey);
+        el.classList.remove('is-collapsed');
+        el.querySelector(':scope > .tree-member-header')?.setAttribute('aria-expanded', 'true');
+      });
+    }
+    container.querySelectorAll('.tree-agent-group, .tree-project-group').forEach((el) => {
+      el.classList.remove('is-collapsed');
+      const hdr = el.querySelector(':scope > .tree-agent-header, :scope > .tree-project-header');
+      if (hdr) hdr.setAttribute('aria-expanded', 'true');
+    });
+  }
+
+  function collapseAllTreeNodes(collapsedNodes, container, expandedMembers = null) {
+    if (!container) return;
+    if (expandedMembers) {
+      expandedMembers.clear();
+      container.querySelectorAll('.tree-member-node').forEach((el) => {
+        el.classList.add('is-collapsed');
+        el.querySelector(':scope > .tree-member-header')?.setAttribute('aria-expanded', 'false');
+      });
+    }
+    container.querySelectorAll('.tree-agent-group, .tree-project-group').forEach((el) => {
+      const nodeId = el.dataset.nodeId;
+      if (nodeId) collapsedNodes.add(nodeId);
+      el.classList.add('is-collapsed');
+      const hdr = el.querySelector(':scope > .tree-agent-header, :scope > .tree-project-header');
+      if (hdr) hdr.setAttribute('aria-expanded', 'false');
+    });
+  }
+
+  function updateStickySyncBar() {
+    const count = state.localScan.selectedKeys.size;
+    qs('sync-selected-count').textContent = `已勾选 ${count} 个会话`;
+    const btn = qs('sync-run-btn');
+    btn.disabled = count === 0;
+    btn.textContent = `同步已勾选会话 (${count})`;
+  }
+
+  function firstNonEmptyLineText(text) {
+    const lines = String(text || '').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed) return trimmed;
+    }
+    return '';
+  }
+
+  function isPlaceholderSummaryText(summary, prompt) {
+    const ws = String(summary || '').trim();
+    if (!ws) return true;
+    if (
+      ws === 'Submitted prompt' ||
+      ws === 'Completed agent turn' ||
+      ws === 'Session ended' ||
+      ws.startsWith('Used tools:')
+    ) {
+      return true;
+    }
+    const pFirst = firstNonEmptyLineText(prompt);
+    return Boolean(pFirst && ws === pFirst);
+  }
+
+  function extractTurnTools(item) {
+    const list = [];
+    const pushName = (v) => {
+      const s = String(v || '').trim();
+      if (s && !list.includes(s)) list.push(s);
+    };
+    if (Array.isArray(item?.tools_used)) item.tools_used.forEach(pushName);
+    if (Array.isArray(item?.raw_meta?.tools_used)) item.raw_meta.tools_used.forEach(pushName);
+    return list;
+  }
+
+  function extractTurnTokens(item) {
+    const direct = Number(item?.tokens?.total_tokens ?? item?.total_tokens ?? 0);
+    if (direct > 0) return direct;
+    const sum =
+      Number(item?.tokens?.input_tokens ?? item?.input_tokens ?? 0) +
+      Number(item?.tokens?.output_tokens ?? item?.output_tokens ?? 0) +
+      Number(item?.tokens?.cache_read_tokens ?? item?.cache_read_tokens ?? 0) +
+      Number(item?.tokens?.cache_creation_tokens ?? item?.cache_creation_tokens ?? 0);
+    return sum > 0 ? sum : 0;
+  }
+
+  function renderCleanTurnCards(turns, opts = {}) {
+    const emptyText = opts.emptyText || '该会话暂无可展示的对话事件。';
+    const rawList = Array.isArray(turns) ? turns : [];
+    const cleaned = [];
+
+    for (const item of rawList) {
+      const prompt = String(item?.prompt || '').trim();
+      const respSummary = String(item?.response_summary || '').trim();
+      const workSummary = String(item?.work_summary || '').trim();
+      const assistant = respSummary || (!isPlaceholderSummaryText(workSummary, prompt) ? workSummary : '');
+      if (!prompt && !assistant) continue;
+      cleaned.push({ item, prompt, assistant });
+    }
+
+    if (cleaned.length === 0) {
+      return `<div class="empty-state">${escapeHtml(emptyText)}</div>`;
+    }
+
+    return cleaned
+      .map(({ item, prompt, assistant }, idx) => {
+        const tools = extractTurnTools(item);
+        const totalTokens = extractTurnTokens(item);
+        const model = String(item?.model || '').trim();
+        const subagentName = String(item?.raw_meta?.subagent_name || '').trim();
+        return `
+          <div class="turn-card">
+            <div class="turn-head">
+              <div class="turn-badges">
+                <span>#${idx + 1}</span>
+                ${model ? `<span class="model-chip">${escapeHtml(model)}</span>` : ''}
+                ${subagentName ? `<span class="badge badge-primary">子代理 ${escapeHtml(subagentName)}</span>` : ''}
+                ${totalTokens > 0 ? `<span class="badge badge-muted tabular">${escapeHtml(formatCompactTokens(totalTokens))} tokens</span>` : ''}
+                ${tools.length > 0 ? `<span class="badge badge-muted" title="${escapeHtml(tools.join(', '))}">调用 ${tools.length} 个工具</span>` : ''}
+              </div>
+              <span>${formatFullTime(item.timestamp)}</span>
+            </div>
+            ${prompt ? `<div class="turn-block-label">用户提示词</div><pre class="turn-text">${escapeHtml(prompt)}</pre>` : ''}
+            ${assistant ? `<div class="turn-block-label">助手回复</div><pre class="turn-text">${escapeHtml(assistant)}</pre>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderSubagentSummarySection(subagents) {
+    const list = Array.isArray(subagents) ? subagents : [];
+    if (list.length === 0) return '';
+
+    const itemsHtml = list
+      .map((sa) => {
+        const name = sa.subagent_name || sa.subagent_key || sa.session_id || '子代理';
+        const turnsOrEvents = Number(sa.turn_count || sa.event_count || 0);
+        const tokens = Number(sa.total_tokens || 0);
+        const tools = Array.isArray(sa.tools_used) ? sa.tools_used.filter(Boolean) : [];
+        const summary = String(sa.latest_summary || '').trim();
+        return `
+          <div class="subagent-item-card">
+            <div class="subagent-item-head">
+              <div class="row-gap">
+                <strong>${escapeHtml(name)}</strong>
+                ${sa.model ? `<span class="model-chip">${escapeHtml(sa.model)}</span>` : ''}
+              </div>
+              <div class="row-gap muted-meta tabular">
+                ${turnsOrEvents > 0 ? `<span>${turnsOrEvents} 轮</span>` : ''}
+                ${tokens > 0 ? `<span>${escapeHtml(formatCompactTokens(tokens))} tokens</span>` : ''}
+                ${tools.length > 0 ? `<span title="${escapeHtml(tools.join(', '))}">工具 ${tools.length}</span>` : ''}
+              </div>
+            </div>
+            ${summary ? `<p class="subagent-item-summary">${escapeHtml(summary)}</p>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+
+    return `
+      <details class="subagent-fold-card">
+        <summary class="subagent-fold-summary">子代理协作记录（共 ${list.length} 个子代理）</summary>
+        <div class="subagent-fold-list">${itemsHtml}</div>
+      </details>
+    `;
+  }
+
+  async function openLocalPreviewDrawer(sessionKey) {
+    openDrawer('本地脱敏预览', '正在加载并执行实时脱敏...', '<div class="empty-state">加载中...</div>');
+    try {
+      const terms = getDraftCustomTerms();
+      const res = await apiFetch('/api/local/sync/preview', {
+        method: 'POST',
+        body: {
+          session_key: sessionKey,
+          custom_terms: terms,
+        },
+      });
+      const sess = res.session || {};
+      const turns = Array.isArray(res.turns) ? res.turns : [];
+      const subagents = Array.isArray(res.subagent_summaries) ? res.subagent_summaries : [];
+
+      const metaHtml = `
+        <div class="card" style="padding:12px;">
+          <div class="row-gap" style="margin-bottom:6px;">
+            ${agentBadgeHtml(sess.agent_type)}
+            ${syncStatusBadgeHtml(sess.sync_status)}
+            ${sess.model ? `<span class="model-chip">${escapeHtml(sess.model)}</span>` : ''}
+          </div>
+          <div class="muted-meta">项目：<strong>${escapeHtml(sess.project_name || '-')}</strong> · <span class="mono">${escapeHtml(sess.workspace_path || '-')}</span></div>
+          <div class="muted-meta" style="margin-top:4px;">共 ${turns.length} 条脱敏对话 · ${formatNumber(sess.tokens?.total_tokens || 0)} tokens</div>
+        </div>
+      `;
+
+      const turnsHtml = renderCleanTurnCards(turns, { emptyText: '该会话暂无可展示的对话事件。' });
+      const subagentHtml = renderSubagentSummarySection(subagents);
+
+      const footerBtn = `<button type="button" class="btn btn-primary btn-sm" id="drawer-sync-one-btn">仅同步此会话</button>`;
+      openDrawer('本地脱敏对话预览', sess.title || sessionKey, metaHtml + turnsHtml + subagentHtml, footerBtn);
+
+      qs('drawer-sync-one-btn')?.addEventListener('click', async () => {
+        await runSelectedSync([sessionKey]);
+        closeDrawer();
+      });
+    } catch (err) {
+      openDrawer('本地脱敏预览', sessionKey, `<div class="empty-state">加载预览失败：${escapeHtml(err.message)}</div>`);
+    }
+  }
+
+  async function runSelectedSync(keysOverride = null) {
+    const sessionKeys = keysOverride || Array.from(state.localScan.selectedKeys);
+    if (sessionKeys.length === 0) return;
+    const flush = qs('sync-flush-checkbox')?.checked !== false;
+    const btn = qs('sync-run-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在同步...';
+    }
+    try {
+      const res = await apiFetch('/api/local/sync/run', {
+        method: 'POST',
+        body: { session_keys: sessionKeys, flush },
+      });
+      const enq = Number(res.enqueued_events ?? res.parsed_events ?? 0);
+      const flushed = Number(res.flushed_events ?? 0);
+      showToast(
+        flush ? `已同步 ${sessionKeys.length} 个会话（入队 ${enq} 条，已上传 ${flushed} 条）` : `已入队 ${enq} 条事件`,
+        'success'
+      );
+      if (!keysOverride) {
+        state.localScan.selectedKeys.clear();
+      }
+      await Promise.all([runLocalScan(), refreshStatusAndPending()]);
+    } catch (err) {
+      showToast(`同步失败: ${err.message}`, 'error');
+    } finally {
+      updateStickySyncBar();
+    }
+  }
+
+  // =========================================================
+  // Tab 3: Remote Sessions, Collaboration Shares & Links
+  // =========================================================
+  function switchRemoteSubTab(subtab) {
+    state.remoteSubTab = subtab;
+    document.querySelectorAll('[data-remote-tab]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.remoteTab === subtab);
+    });
+    ['sessions', 'received', 'sent'].forEach((name) => {
+      const pane = qs(`remote-pane-${name}`);
+      if (pane) pane.classList.toggle('is-hidden', name !== subtab);
+    });
+    renderRemoteOwnerScopeBar();
+    loadActiveRemotePane();
+  }
+
+  function loadActiveRemotePane() {
+    if (state.remoteSubTab === 'sessions') {
+      loadRemoteSessions();
+    } else if (state.remoteSubTab === 'received') {
+      loadReceivedShares();
+    } else if (state.remoteSubTab === 'sent') {
+      loadSentSharesAndLinks();
+    }
+  }
+
+  function isAdminViewer() {
+    if (state.remote.viewer && typeof state.remote.viewer.is_admin === 'boolean') {
+      return state.remote.viewer.is_admin;
+    }
+    const role = String(state.status?.auth_me?.user?.role || '').toLowerCase();
+    return ['super_admin', 'org_admin', 'enterprise_admin', 'dept_admin', 'admin'].includes(role);
+  }
+
+  function renderRemoteOwnerScopeBar() {
+    const bar = qs('remote-owner-scope-bar');
+    if (!bar) return;
+    const admin = isAdminViewer();
+    const visible = admin && state.remoteSubTab === 'sessions';
+    bar.classList.toggle('is-hidden', !visible);
+    if (!admin && state.remote.ownerScope !== 'mine') {
+      state.remote.ownerScope = 'mine';
+    }
+    bar.querySelectorAll('[data-owner-scope]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.ownerScope === state.remote.ownerScope);
+    });
+  }
+
+  function renderRemoteProjectSelect(sessions) {
+    const sel = qs('remote-project-filter');
+    if (!sel) return;
+    const prev = state.remote.project || '';
+    const seen = new Set();
+    const items = [];
+    for (const s of sessions || []) {
+      const name = String(s.project_name || s.project_key || '').trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        items.push(name);
+      }
+    }
+    if (prev && !seen.has(prev)) {
+      items.unshift(prev);
+    }
+    items.sort((a, b) => a.localeCompare(b));
+    sel.innerHTML =
+      '<option value="">全部项目</option>' +
+      items.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
+    sel.value = prev;
+  }
+
+  async function loadRemoteSessions() {
+    const listEl = qs('remote-session-list');
+    listEl.innerHTML = '<div class="empty-state">正在加载云端会话...</div>';
+    renderRemoteOwnerScopeBar();
+    try {
+      const params = new URLSearchParams();
+      if (state.remote.startDate && state.remote.endDate) {
+        params.set('start_date', state.remote.startDate);
+        params.set('end_date', state.remote.endDate);
+      } else {
+        params.set('days', String(state.remote.days || 30));
+      }
+      params.set('tz_offset', String(new Date().getTimezoneOffset()));
+      params.set('mine_only', state.remote.ownerScope === 'mine' ? '1' : '0');
+      params.set('limit', state.remote.ownerScope === 'team' ? '500' : '200');
+      if (state.remote.agent) params.set('agent', state.remote.agent);
+      if (state.remote.project) params.set('project', state.remote.project);
+      if (state.remote.query) params.set('q', state.remote.query);
+
+      const res = await apiFetch(`/api/local/remote/sessions?${params.toString()}`);
+      const sessions = Array.isArray(res.sessions) ? res.sessions : [];
+      state.remote.sessions = sessions;
+      state.remote.viewer = res.viewer || null;
+      renderRemoteOwnerScopeBar();
+      renderRemoteProjectSelect(sessions);
+      qs('remote-sessions-summary').textContent = `共 ${Number(res.total ?? sessions.length)} 个云端会话`;
+      renderRemoteSessionList();
+    } catch (err) {
+      listEl.innerHTML = `<div class="empty-state">加载云端会话失败：${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function renderRemoteLeafRow(s, checked) {
+    const sid = s.session_id;
+    const safeId = escapeHtml(sid);
+    const title = escapeHtml(s.title || sid);
+    const summary = escapeHtml(s.latest_summary || '');
+    const linkCount = Number(s.active_link_count || 0);
+    const shareCount = Number(s.active_share_count || 0);
+
+    return `
+      <div class="session-row tree-session-row ${checked ? 'is-selected' : ''}">
+        <input type="checkbox" class="session-checkbox tree-leaf-cb remote-session-cb" data-id="${safeId}" data-session-id="${safeId}" ${checked ? 'checked' : ''} />
+        <div class="session-main">
+          <div class="session-top">
+            <span class="session-title" title="${title}">${title}</span>
+            ${shareCount > 0 ? `<span class="badge badge-primary">协作分享 ${shareCount}</span>` : ''}
+            ${linkCount > 0 ? `<span class="badge badge-success">外链 ${linkCount}</span>` : ''}
+          </div>
+          ${summary ? `<p class="session-snippet">${summary}</p>` : ''}
+          <div class="session-meta-line">
+            ${s.employee_name ? `<span>成员：${escapeHtml(s.employee_name)}</span>` : ''}
+            ${s.model ? `<span class="model-chip">${escapeHtml(s.model)}</span>` : ''}
+            <span class="tabular">${Number(s.total_events || 0)} 事件</span>
+            <span class="tabular">${formatNumber(s.total_tokens || 0)} tokens</span>
+            <span>最近更新：${formatTime(s.last_activity_at)}</span>
+          </div>
+        </div>
+        <div class="session-actions">
+          <button type="button" class="btn btn-secondary btn-xs" data-remote-detail="${safeId}">详情</button>
+          <button type="button" class="btn btn-primary btn-xs" data-remote-share="${safeId}" data-title="${title}" data-project="${escapeHtml(s.project_key || '')}">分享/外链</button>
+          <button type="button" class="btn btn-danger-outline btn-xs" data-remote-delete="${safeId}">删除</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function isSessionOwnedByViewer(s) {
+    if (s.is_mine) return true;
+    const viewer = state.remote.viewer || {};
+    const empId = String(s.employee_id || '').trim();
+    const email = String(s.employee_email || '').trim().toLowerCase();
+    const name = String(s.employee_name || '').trim();
+    if (viewer.employee_id && empId && empId === String(viewer.employee_id).trim()) return true;
+    if (viewer.email && email && email === String(viewer.email).trim().toLowerCase()) return true;
+    if (viewer.username && empId && empId.toLowerCase() === String(viewer.username).trim().toLowerCase()) return true;
+    if (!empId && viewer.display_name && name && name === String(viewer.display_name).trim()) return true;
+    return false;
+  }
+
+  function groupRemoteSessionsByMember(sessions) {
+    const groups = new Map();
+    for (const s of sessions) {
+      const own = isSessionOwnedByViewer(s);
+      const memberKey = own
+        ? '__mine__'
+        : String(s.employee_id || '').trim() ||
+          String(s.employee_email || '').trim().toLowerCase() ||
+          String(s.employee_name || '').trim() ||
+          'unknown';
+      let mg = groups.get(memberKey);
+      if (!mg) {
+        const displayName =
+          String(s.employee_name || '').trim() ||
+          (own ? state.remote.viewer?.display_name || state.status?.employee?.name || '我' : memberKey);
+        mg = {
+          memberKey,
+          isMine: own,
+          name: displayName,
+          department: String(s.department || '').trim(),
+          sessions: [],
+          totalTokens: 0,
+          latestActivityAt: '',
+        };
+        groups.set(memberKey, mg);
+      }
+      mg.sessions.push(s);
+      mg.totalTokens += Number(s.total_tokens || 0);
+      const act = String(s.last_activity_at || '');
+      if (act && act > mg.latestActivityAt) mg.latestActivityAt = act;
+      if (!mg.department && s.department) mg.department = String(s.department).trim();
+    }
+
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.isMine !== b.isMine) return a.isMine ? -1 : 1;
+      return String(b.latestActivityAt || '').localeCompare(String(a.latestActivityAt || ''));
+    });
+  }
+
+  function renderRemoteSessionList() {
+    const listEl = qs('remote-session-list');
+    const sessions = state.remote.sessions;
+    state.remote.projectNodes.clear();
+    updateRemoteBatchDeleteBtn();
+
+    if (state.remote.ownerScope === 'team' && isAdminViewer()) {
+      if (!sessions || sessions.length === 0) {
+        listEl.innerHTML = '<div class="empty-state">团队云端暂无匹配的已上报会话。</div>';
+        updateRemoteBatchDeleteBtn();
+        return;
+      }
+
+      const memberGroups = groupRemoteSessionsByMember(sessions);
+      listEl.innerHTML = memberGroups
+        .map((mg) => {
+          const isExpanded = state.remote.expandedMembers.has(mg.memberKey);
+          const safeMemberKey = escapeHtml(mg.memberKey);
+          const avatarChar = escapeHtml((mg.name || '?').slice(0, 1).toUpperCase());
+          const innerTree = buildSessionTree(mg.sessions, {
+            idField: 'session_id',
+            isSyncMode: false,
+          });
+          const innerHtml = buildAgentGroupsHtml(innerTree, {
+            selectedSet: state.remote.selectedIds,
+            collapsedNodes: state.remote.collapsedNodes,
+            isSyncMode: false,
+            renderLeafRow: renderRemoteLeafRow,
+            nodePrefix: mg.memberKey,
+          });
+          return `
+            <div class="tree-member-node ${isExpanded ? '' : 'is-collapsed'}" data-member-key="${safeMemberKey}">
+              <div class="tree-member-header" role="button" aria-expanded="${isExpanded ? 'true' : 'false'}">
+                <div class="tree-header-left">
+                  <span class="tree-chevron" aria-hidden="true">▾</span>
+                  <input type="checkbox" class="tree-cb tree-member-cb" data-member-key="${safeMemberKey}" />
+                  <span class="member-avatar" aria-hidden="true">${avatarChar}</span>
+                  <span class="member-name">${escapeHtml(mg.name)}</span>
+                  ${mg.isMine ? '<span class="badge badge-primary">我的</span>' : ''}
+                  ${mg.department ? `<span class="badge badge-muted">${escapeHtml(mg.department)}</span>` : ''}
+                </div>
+                <div class="tree-header-right tabular">
+                  <span>${mg.sessions.length} 个会话</span>
+                  <span>${formatNumber(mg.totalTokens)} tokens</span>
+                  <span>${formatTime(mg.latestActivityAt)}</span>
+                </div>
+              </div>
+              <div class="tree-member-children">${innerHtml}</div>
+            </div>
+          `;
+        })
+        .join('');
+
+      syncTreeTriStates(listEl, state.remote.selectedIds);
+      updateRemoteBatchDeleteBtn();
+      return;
+    }
+
+    const treeData = buildSessionTree(sessions, {
+      idField: 'session_id',
+      isSyncMode: false,
+    });
+
+    renderSessionTree(listEl, treeData, {
+      selectedSet: state.remote.selectedIds,
+      collapsedNodes: state.remote.collapsedNodes,
+      emptyMessage: '云端暂无匹配的已上报会话。',
+      isSyncMode: false,
+      renderLeafRow: renderRemoteLeafRow,
+    });
+
+    updateRemoteBatchDeleteBtn();
+  }
+
+  function updateRemoteBatchDeleteBtn() {
+    const count = state.remote.selectedIds.size;
+    const shareBtn = qs('remote-batch-share-btn');
+    if (shareBtn) {
+      shareBtn.disabled = count === 0;
+      shareBtn.textContent = `分享所选 (${count})`;
+    }
+    const delBtn = qs('remote-batch-delete-btn');
+    if (delBtn) {
+      delBtn.disabled = count === 0;
+      delBtn.textContent = `批量删除所选 (${count})`;
+    }
+  }
+
+  async function openRemoteDetailDrawer(sessionId) {
+    openDrawer('云端会话详情', sessionId, '<div class="empty-state">加载云端事件记录中...</div>');
+    try {
+      const res = await apiFetch(`/api/local/remote/sessions/detail?session_id=${encodeURIComponent(sessionId)}`);
+      const sess = res.session || {};
+      const events = Array.isArray(res.events) ? res.events : [];
+      const subagents = Array.isArray(res.subagent_summaries) ? res.subagent_summaries : [];
+      const files = Array.isArray(res.files_touched) ? res.files_touched : [];
+
+      const headerHtml = `
+        <div class="card" style="padding:12px;">
+          <div class="row-gap" style="margin-bottom:6px;">
+            ${agentBadgeHtml(sess.agent_type)}
+            ${sess.model ? `<span class="model-chip">${escapeHtml(sess.model)}</span>` : ''}
+            <span class="badge badge-muted">${Number(res.total_events || events.length)} 事件</span>
+          </div>
+          <div class="muted-meta">项目：<strong>${escapeHtml(sess.project_name || sess.project_key || '-')}</strong> · 成员：${escapeHtml(sess.employee_name || '-')}</div>
+          ${files.length > 0 ? `<div class="muted-meta" style="margin-top:4px;">涉及文件：${files.slice(0, 8).map((f) => `<code>${escapeHtml(f)}</code>`).join(' ')}</div>` : ''}
+        </div>
+      `;
+
+      const eventsHtml = renderCleanTurnCards(events, { emptyText: '暂无有效对话事件明细。' });
+      const subagentHtml = renderSubagentSummarySection(subagents);
+
+      const footer = `
+        <button type="button" class="btn btn-primary btn-sm" id="drawer-remote-share-btn">分享 / 生成外链</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="drawer-remote-del-btn">删除会话</button>
+      `;
+      openDrawer('云端会话详情', sess.title || sessionId, headerHtml + eventsHtml + subagentHtml, footer);
+
+      qs('drawer-remote-share-btn')?.addEventListener('click', () => {
+        closeDrawer();
+        openShareModal(sessionId, sess.title || '', sess.project_key || '');
+      });
+      qs('drawer-remote-del-btn')?.addEventListener('click', () => {
+        closeDrawer();
+        openDeleteModal([sessionId]);
+      });
+    } catch (err) {
+      openDrawer('云端会话详情', sessionId, `<div class="empty-state">加载详情失败：${escapeHtml(err.message)}</div>`);
+    }
+  }
+
+  const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
+  const STAGE_PROGRESSION = ['product', 'design', 'dev', 'qa', 'ops'];
+
+  function nextRelayStage(currentStage) {
+    const idx = STAGE_PROGRESSION.indexOf(String(currentStage || '').trim());
+    if (idx >= 0 && idx + 1 < STAGE_PROGRESSION.length) {
+      return STAGE_PROGRESSION[idx + 1];
+    }
+    if (idx === STAGE_PROGRESSION.length - 1) {
+      return 'ops';
+    }
+    return 'dev';
+  }
+
+  function stageLabel(stage, explicitLabel) {
+    return explicitLabel || STAGE_LABELS[stage] || stage || '协作';
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${Math.round(n)} B`;
+  }
+
+  function artifactDownloadUrl(shareId, artifactId, inline = false) {
+    const p = new URLSearchParams({
+      share_id: shareId || '',
+      artifact_id: artifactId || '',
+    });
+    if (inline) p.set('inline', '1');
+    if (state.token) p.set('token', state.token);
+    return `/api/local/remote/shares/artifacts/download?${p.toString()}`;
+  }
+
+  async function uploadArtifactFile({ endpoint, idParam, idValue, file, stage = '', note = '', roundNumber = 0 }) {
+    const p = new URLSearchParams({
+      [idParam]: idValue,
+      filename: file.name || 'artifact.bin',
+      mime_type: file.type || 'application/octet-stream',
+    });
+    if (stage) p.set('stage', stage);
+    if (note) p.set('note', note);
+    if (roundNumber > 0) p.set('round_number', String(roundNumber));
+    const headers = {
+      'Content-Type': file.type || 'application/octet-stream',
+    };
+    if (state.token) headers['X-Local-Token'] = state.token;
+    const resp = await fetch(`${endpoint}?${p.toString()}`, {
+      method: 'POST',
+      headers,
+      body: file,
+    });
+    const text = await resp.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text };
+    }
+    if (!resp.ok) {
+      throw new Error(data.error || `上传 ${file.name} 失败 (HTTP ${resp.status})`);
+    }
+    return data.artifact || data;
+  }
+
+  async function uploadStagedArtifacts(entries, opts) {
+    const list = Array.isArray(entries) ? entries : [];
+    const uploaded = [];
+    const errors = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i];
+      if (typeof opts.onProgress === 'function') {
+        opts.onProgress(i + 1, list.length, entry);
+      }
+      try {
+        const art = await uploadArtifactFile({
+          endpoint: opts.endpoint,
+          idParam: opts.idParam,
+          idValue: opts.idValue,
+          file: entry.file,
+          stage: opts.stage || '',
+          note: (entry.note || opts.defaultNote || '').trim(),
+          roundNumber: opts.roundNumber || 0,
+        });
+        uploaded.push(art);
+      } catch (err) {
+        errors.push({ file: entry.file, error: err });
+      }
+    }
+    return { uploaded, errors };
+  }
+
+  function renderStagedArtifactsList(listId, items, onChange) {
+    const listEl = qs(listId);
+    if (!listEl) return;
+    if (!Array.isArray(items) || items.length === 0) {
+      listEl.innerHTML = '';
+      return;
+    }
+    listEl.innerHTML = items
+      .map(
+        (item, idx) => `
+      <div class="staged-artifact-row" data-staged-idx="${idx}">
+        <div class="staged-artifact-meta">
+          <span class="staged-artifact-name" title="${escapeHtml(item.file.name)}">${escapeHtml(item.file.name)}</span>
+          <span class="staged-artifact-size">${formatBytes(item.file.size)}</span>
+        </div>
+        <input type="text" class="input input-sm" data-staged-note="${idx}" value="${escapeHtml(item.note || '')}" placeholder="产物备注（可选）" />
+        <button type="button" class="btn btn-ghost btn-xs" data-staged-remove="${idx}">移除</button>
+      </div>
+    `
+      )
+      .join('');
+
+    listEl.querySelectorAll('[data-staged-note]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const idx = Number(inp.dataset.stagedNote);
+        if (items[idx]) items[idx].note = inp.value;
+      });
+    });
+    listEl.querySelectorAll('[data-staged-remove]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.stagedRemove);
+        if (idx >= 0 && idx < items.length) {
+          items.splice(idx, 1);
+          renderStagedArtifactsList(listId, items, onChange);
+          if (typeof onChange === 'function') onChange();
+        }
+      });
+    });
+  }
+
+  function bindArtifactDropzone({ dropzoneId, inputId, listId, getItems, onChange }) {
+    const zone = qs(dropzoneId);
+    const input = qs(inputId);
+    if (!zone || !input) return;
+
+    const addFiles = (fileList) => {
+      const items = getItems();
+      let added = 0;
+      for (const file of Array.from(fileList || [])) {
+        if (!file) continue;
+        if (file.size > MAX_ARTIFACT_BYTES) {
+          showToast(`${file.name} 超过 50MB 单文件限制，已跳过`, 'error');
+          continue;
+        }
+        items.push({ file, note: '' });
+        added += 1;
+      }
+      if (added > 0) {
+        renderStagedArtifactsList(listId, items, onChange);
+        if (typeof onChange === 'function') onChange();
+      }
+    };
+
+    if (zone.dataset.bound === '1') return;
+    zone.dataset.bound = '1';
+
+    zone.addEventListener('click', (ev) => {
+      if (ev.target === input) return;
+      input.click();
+    });
+    zone.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        input.click();
+      }
+    });
+    input.addEventListener('change', () => {
+      if (input.files && input.files.length > 0) {
+        addFiles(input.files);
+        input.value = '';
+      }
+    });
+    ['dragenter', 'dragover'].forEach((evt) => {
+      zone.addEventListener(evt, (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        zone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'dragend'].forEach((evt) => {
+      zone.addEventListener(evt, (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        zone.classList.remove('is-dragover');
+      });
+    });
+    zone.addEventListener('drop', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      zone.classList.remove('is-dragover');
+      if (ev.dataTransfer?.files?.length) {
+        addFiles(ev.dataTransfer.files);
+      }
+    });
+  }
+
+  function renderRelayChainTimeline(chain) {
+    if (!Array.isArray(chain) || chain.length === 0) return '';
+    const stepsHtml = chain
+      .map((step, idx) => {
+        const roundNum = Number(step.round_number || idx + 1);
+        const label = stageLabel(step.stage, step.stage_label);
+        const artCount = Array.isArray(step.artifacts) ? step.artifacts.length : Number(step.artifact_count || 0);
+        return `
+          <div class="relay-chain-step ${step.is_current ? 'is-current' : ''}">
+            <div class="relay-chain-step-head">
+              <div class="row-gap">
+                <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">第 ${roundNum} 轮 · ${escapeHtml(label)}</span>
+                <strong>${escapeHtml(step.title || step.id || '')}</strong>
+                ${step.is_current ? '<span class="badge badge-info">当前节点</span>' : ''}
+              </div>
+              <div class="row-gap">
+                ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
+                <span class="muted-meta">${escapeHtml(step.shared_by_name || '-')} · ${formatTime(step.created_at)}</span>
+              </div>
+            </div>
+            ${step.handoff_note ? `<div class="relay-chain-step-note">${escapeHtml(step.handoff_note)}</div>` : ''}
+          </div>
+        `;
+      })
+      .join('');
+    return `
+      <div class="card" style="padding:12px;">
+        <div class="turn-block-label" style="margin-top:0;margin-bottom:8px;">协作接力链（共 ${chain.length} 轮）</div>
+        <div class="relay-chain-timeline">${stepsHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderArtifactsSection(shareId, artifacts) {
+    const list = Array.isArray(artifacts) ? artifacts : [];
+    const itemsHtml =
+      list.length === 0
+        ? '<div class="muted-meta">暂无本轮或上游交付产物，可在下方追加上传。</div>'
+        : `<div class="artifact-cards-list">${list
+            .map((art) => {
+              const targetShareId = art.share_id || shareId;
+              const safeArtId = escapeHtml(art.id);
+              const safeTargetShareId = escapeHtml(targetShareId);
+              const mime = String(art.mime_type || '').toLowerCase();
+              const isImg = mime.startsWith('image/');
+              const inlineUrl = artifactDownloadUrl(targetShareId, art.id, true);
+              const dlUrl = artifactDownloadUrl(targetShareId, art.id, false);
+              const roundNum = Number(art.round_number || 1);
+              const sLabel = stageLabel(art.stage, art.stage_label);
+              return `
+                <div class="artifact-card">
+                  <div class="artifact-card-head">
+                    <div>
+                      <div class="row-gap" style="margin-bottom:4px;">
+                        <span class="badge badge-primary">第 ${roundNum} 轮 · ${escapeHtml(sLabel)}</span>
+                        <span class="artifact-card-title">${escapeHtml(art.file_name || '未命名产物')}</span>
+                      </div>
+                      <div class="muted-meta">
+                        ${formatBytes(art.file_size)}
+                        ${art.uploaded_by_name ? ` · 上传者：${escapeHtml(art.uploaded_by_name)}` : ''}
+                        ${art.created_at ? ` · ${formatTime(art.created_at)}` : ''}
+                      </div>
+                    </div>
+                    <div class="artifact-card-actions">
+                      <a href="${escapeHtml(dlUrl)}" download="${escapeHtml(art.file_name || 'artifact')}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">下载</a>
+                      ${
+                        art.can_delete
+                          ? `<button type="button" class="btn btn-danger-outline btn-xs" data-delete-artifact="${safeArtId}" data-artifact-share-id="${safeTargetShareId}">删除</button>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+                  ${art.note ? `<div class="muted-meta">说明：${escapeHtml(art.note)}</div>` : ''}
+                  ${isImg ? `<img class="artifact-thumb" src="${escapeHtml(inlineUrl)}" alt="${escapeHtml(art.file_name || '')}" loading="lazy" />` : ''}
+                  ${
+                    art.text_preview
+                      ? `<details class="artifact-text-preview"><summary>预览文本内容</summary><pre>${escapeHtml(art.text_preview)}</pre></details>`
+                      : ''
+                  }
+                </div>
+              `;
+            })
+            .join('')}</div>`;
+    return `
+      <div class="card" style="padding:12px;">
+        <div class="turn-block-label" style="margin-top:0;margin-bottom:8px;">各轮交付产物（${list.length}）</div>
+        ${itemsHtml}
+        <div class="drawer-upload-panel" style="margin-top:10px;">
+          <div class="turn-block-label" style="margin-top:0;">+ 追加上传本轮/接力产物</div>
+          <div class="drawer-upload-controls">
+            <div>
+              <label class="field-label" for="drawer-artifact-stage">阶段</label>
+              <select id="drawer-artifact-stage" class="input input-sm">
+                <option value="general">通用协作 (general)</option>
+                <option value="product">产品规划 (product)</option>
+                <option value="design">设计出图 (design)</option>
+                <option value="dev">开发实现 (dev)</option>
+                <option value="qa">测试验收 (qa)</option>
+                <option value="ops">发布运维 (ops)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="drawer-artifact-note">默认产物说明（可选）</label>
+              <input type="text" id="drawer-artifact-note" class="input input-sm" placeholder="如：PRD v2 定稿 / 联调报错截图" />
+            </div>
+          </div>
+          <div id="drawer-artifact-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽追加产物">
+            <div class="artifact-dropzone-text">拖拽文件到此处，或 <span class="link-like">点击选择文件</span>（单个 ≤ 50MB）</div>
+            <input type="file" id="drawer-artifact-files-input" multiple class="is-hidden" />
+          </div>
+          <div id="drawer-artifact-staged-list" class="staged-artifact-list"></div>
+          <div class="modal-actions-inline" style="margin-top:0;">
+            <button type="button" id="drawer-artifact-upload-btn" class="btn btn-primary btn-xs" disabled>上传已选产物</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  async function loadReceivedShares() {
+    const listEl = qs('remote-received-list');
+    listEl.innerHTML = '<div class="empty-state">正在加载收到的协作分享...</div>';
+    try {
+      const params = new URLSearchParams({ box: 'received' });
+      const stage = qs('recv-stage-filter')?.value || '';
+      const unack = qs('recv-unack-only')?.checked;
+      const q = qs('recv-search-input')?.value.trim() || '';
+      if (stage) params.set('stage', stage);
+      if (unack) params.set('unacknowledged_only', 'true');
+      if (q) params.set('q', q);
+
+      const res = await apiFetch(`/api/local/remote/shares?${params.toString()}`);
+      const shares = Array.isArray(res.shares) ? res.shares : [];
+      state.remote.receivedShares = shares;
+
+      const badge = qs('remote-recv-count');
+      const navBadge = qs('nav-shares-badge');
+      const unackCount = Number(res.unacknowledged_count || 0);
+      if (unackCount > 0) {
+        badge.textContent = String(unackCount);
+        badge.classList.remove('is-hidden');
+        navBadge.textContent = String(unackCount);
+        navBadge.classList.remove('is-hidden');
+      } else {
+        badge.classList.add('is-hidden');
+        navBadge.classList.add('is-hidden');
+      }
+
+      if (shares.length === 0) {
+        listEl.innerHTML = '<div class="empty-state">暂无收到的团队协作接力分享。</div>';
+        return;
+      }
+
+      listEl.innerHTML = shares
+        .map((sh) => {
+          const safeId = escapeHtml(sh.id);
+          const acked = sh.my_status === 'acknowledged';
+          const sessCount = Number(sh.session_count || (Array.isArray(sh.session_ids) ? sh.session_ids.length : 1) || 1);
+          const isBundle = sh.share_scope === 'project' || sessCount > 1;
+          const artCount = Number(sh.chain_artifact_count || sh.artifact_count || 0);
+          const agentBadges = Array.isArray(sh.agent_types)
+            ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
+            : '';
+          return `
+            <div class="session-row">
+              <div class="session-main">
+                <div class="session-top">
+                  <span class="badge badge-primary">${escapeHtml(sh.stage_label || STAGE_LABELS[sh.stage] || sh.stage || '协作')}</span>
+                  <span class="badge ${acked ? 'badge-success' : 'badge-warn'}">${acked ? '已确认接收' : '待确认'}</span>
+                  ${isBundle ? `<span class="badge badge-info">项目分享 · ${sessCount} 会话</span>` : ''}
+                  ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
+                  ${agentBadges}
+                  <span class="session-title">${escapeHtml(sh.title || sh.session_id)}</span>
+                </div>
+                ${sh.handoff_note ? `<p class="session-snippet">${escapeHtml(sh.handoff_note)}</p>` : ''}
+                <div class="session-meta-line">
+                  <span>来自：<strong>${escapeHtml(sh.shared_by_name || '-')}</strong></span>
+                  <span>项目：${escapeHtml(sh.project_name || sh.project_key || '-')}</span>
+                  <span>时间：${formatTime(sh.created_at)}</span>
+                </div>
+              </div>
+              <div class="session-actions">
+                <button type="button" class="btn btn-secondary btn-xs" data-share-detail="${safeId}">详情</button>
+                <button type="button" class="btn btn-primary btn-xs" data-share-relay-next="${safeId}">继续接力</button>
+                ${
+                  !acked
+                    ? `<button type="button" class="btn btn-secondary btn-xs" data-share-ack="${safeId}">确认接收</button>`
+                    : ''
+                }
+                ${
+                  sh.mcp_prompt
+                    ? `<button type="button" class="btn btn-secondary btn-xs" data-copy-mcp="${safeId}">复制 MCP 提示词</button>`
+                    : ''
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    } catch (err) {
+      listEl.innerHTML = `<div class="empty-state">加载收到的分享失败：${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function loadSentSharesAndLinks() {
+    const sharesEl = qs('remote-sent-shares-list');
+    const linksEl = qs('remote-share-links-list');
+    sharesEl.innerHTML = '<div class="empty-state">正在加载发出的分享...</div>';
+    linksEl.innerHTML = '<div class="empty-state">正在加载只读外链...</div>';
+
+    try {
+      const [sharesRes, linksRes] = await Promise.all([
+        apiFetch('/api/local/remote/shares?box=sent'),
+        apiFetch('/api/local/remote/share-links'),
+      ]);
+
+      const sent = Array.isArray(sharesRes.shares) ? sharesRes.shares : [];
+      state.remote.sentShares = sent;
+
+      if (sent.length === 0) {
+        sharesEl.innerHTML = '<div class="empty-state">暂无发出的团队协作分享。</div>';
+      } else {
+        sharesEl.innerHTML = sent
+          .map((sh) => {
+            const safeId = escapeHtml(sh.id);
+            const targetNames = (sh.targets || []).map((t) => t.target_name).filter(Boolean).join(', ') || '全团队';
+            const sessCount = Number(sh.session_count || (Array.isArray(sh.session_ids) ? sh.session_ids.length : 1) || 1);
+            const isBundle = sh.share_scope === 'project' || sessCount > 1;
+            const artCount = Number(sh.chain_artifact_count || sh.artifact_count || 0);
+            const agentBadges = Array.isArray(sh.agent_types)
+              ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
+              : '';
+            return `
+              <div class="session-row">
+                <div class="session-main">
+                  <div class="session-top">
+                    <span class="badge badge-primary">${escapeHtml(sh.stage_label || sh.stage || '协作')}</span>
+                    ${isBundle ? `<span class="badge badge-info">项目分享 · ${sessCount} 会话</span>` : ''}
+                    ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
+                    ${agentBadges}
+                    <span class="session-title">${escapeHtml(sh.title || sh.session_id)}</span>
+                  </div>
+                  <div class="session-meta-line">
+                    <span>接收方：${escapeHtml(targetNames)}</span>
+                    <span>已读 ${Number(sh.viewed_count || 0)} · 已确认 ${Number(sh.acknowledged_count || 0)}</span>
+                    <span>${formatTime(sh.created_at)}</span>
+                  </div>
+                </div>
+                <div class="session-actions">
+                  <button type="button" class="btn btn-secondary btn-xs" data-share-detail="${safeId}">详情</button>
+                  ${
+                    sh.mcp_prompt
+                      ? `<button type="button" class="btn btn-secondary btn-xs" data-copy-sent-mcp="${safeId}">复制 MCP 提示词</button>`
+                      : ''
+                  }
+                  <button type="button" class="btn btn-danger-outline btn-xs" data-revoke-share="${safeId}">撤销分享</button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+
+      const links = Array.isArray(linksRes.links)
+        ? linksRes.links
+        : Array.isArray(linksRes.share_links)
+        ? linksRes.share_links
+        : [];
+      state.remote.shareLinks = links;
+
+      if (links.length === 0) {
+        linksEl.innerHTML = '<div class="empty-state">暂无只读分享外链。</div>';
+      } else {
+        linksEl.innerHTML = links
+          .map((lnk) => {
+            const safeId = escapeHtml(lnk.id);
+            const url = escapeHtml(lnk.share_url || '');
+            const sessCount = Number(lnk.session_count || (Array.isArray(lnk.session_ids) ? lnk.session_ids.length : 1) || 1);
+            const isBundle = lnk.share_scope === 'project' || sessCount > 1;
+            const linkArtCount = Number(lnk.artifact_count || 0);
+            const agentBadges = Array.isArray(lnk.agent_types)
+              ? lnk.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
+              : '';
+            return `
+              <div class="session-row">
+                <div class="session-main">
+                  <div class="session-top">
+                    <span class="badge ${lnk.status === 'active' ? 'badge-success' : 'badge-muted'}">${lnk.status === 'active' ? '有效' : escapeHtml(lnk.status || '已失效')}</span>
+                    ${isBundle ? `<span class="badge badge-info">项目分享 · ${sessCount} 会话</span>` : ''}
+                    ${linkArtCount > 0 ? `<span class="badge badge-amber">产物 ${linkArtCount}</span>` : ''}
+                    ${agentBadges}
+                    <span class="session-title">${escapeHtml(lnk.title || lnk.session_id)}</span>
+                  </div>
+                  <div class="session-meta-line">
+                    <span class="mono">${url}</span>
+                    <span>浏览 ${Number(lnk.view_count || 0)} 次</span>
+                    <span>${lnk.expires_at ? `过期：${formatTime(lnk.expires_at)}` : '永久有效'}</span>
+                  </div>
+                </div>
+                <div class="session-actions">
+                  ${url ? `<button type="button" class="btn btn-secondary btn-xs" data-copy-link-url="${url}">复制链接</button>` : ''}
+                  ${lnk.status === 'active' ? `<button type="button" class="btn btn-danger-outline btn-xs" data-revoke-link="${safeId}">撤销外链</button>` : ''}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    } catch (err) {
+      sharesEl.innerHTML = `<div class="empty-state">加载失败：${escapeHtml(err.message)}</div>`;
+      linksEl.innerHTML = '';
+    }
+  }
+
+  async function openShareDetailDrawer(shareId) {
+    openDrawer('团队协作分享详情', shareId, '<div class="empty-state">加载中...</div>');
+    try {
+      const res = await apiFetch(`/api/local/remote/shares/detail?share_id=${encodeURIComponent(shareId)}`);
+      const sh = res.share || res;
+      const events = Array.isArray(res.events) ? res.events : [];
+      const bundledSessions = Array.isArray(res.sessions) ? res.sessions : [];
+      const chain = Array.isArray(res.relay_chain) ? res.relay_chain : [];
+      const artifacts =
+        Array.isArray(res.chain_artifacts) && res.chain_artifacts.length > 0
+          ? res.chain_artifacts
+          : Array.isArray(res.artifacts)
+          ? res.artifacts
+          : Array.isArray(sh.artifacts)
+          ? sh.artifacts
+          : [];
+      const isBundle = bundledSessions.length > 1 || (sh.share_scope === 'project' && bundledSessions.length > 0);
+      const sessCount = Number(sh.session_count || bundledSessions.length || 1);
+      const agentBadges = Array.isArray(sh.agent_types)
+        ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
+        : '';
+
+      const headerCard = `
+        <div class="card" style="padding:12px;">
+          <div class="row-gap" style="margin-bottom:6px;">
+            <span class="badge badge-primary">${escapeHtml(sh.stage_label || sh.stage || '协作')}</span>
+            ${isBundle ? `<span class="badge badge-info">项目分享 · ${sessCount} 会话</span>` : ''}
+            ${sh.parent_share_id ? `<span class="badge badge-muted">接力自 #${escapeHtml(String(sh.parent_share_id).slice(0, 8))}</span>` : ''}
+            ${agentBadges}
+            <span class="muted-meta">来自 ${escapeHtml(sh.shared_by_name || '-')}</span>
+          </div>
+          ${sh.handoff_note ? `<pre class="turn-text">${escapeHtml(sh.handoff_note)}</pre>` : ''}
+          ${
+            sh.mcp_prompt
+              ? `<div class="turn-block-label">MCP 接力提示词</div><pre class="code-box">${escapeHtml(sh.mcp_prompt)}</pre>`
+              : ''
+          }
+        </div>
+      `;
+
+      const chainHtml = renderRelayChainTimeline(chain);
+      const artifactsHtml = renderArtifactsSection(shareId, artifacts);
+
+      let detailContentHtml = '';
+      if (isBundle) {
+        detailContentHtml = bundledSessions
+          .map((item, idx) => {
+            const s = item.session || {};
+            const sEvents = Array.isArray(item.events) ? item.events : [];
+            const sSubagents = Array.isArray(item.subagent_summaries) ? item.subagent_summaries : [];
+            const sTitle = s.title || s.session_id || `会话 #${idx + 1}`;
+            return `
+              <details class="public-session-card" ${idx === 0 ? 'open' : ''}>
+                <summary class="public-session-summary">
+                  <div class="row-gap">
+                    ${agentBadgeHtml(s.agent_type)}
+                    <span>${escapeHtml(sTitle)}</span>
+                    ${s.model ? `<span class="model-chip">${escapeHtml(s.model)}</span>` : ''}
+                  </div>
+                  <span class="muted-meta tabular">${Number(item.total_events || sEvents.length)} 轮 · ${formatNumber(s.total_tokens || 0)} tokens</span>
+                </summary>
+                <div class="public-session-body">
+                  ${renderCleanTurnCards(sEvents, { emptyText: '该会话暂无对话事件明细。' })}
+                  ${renderSubagentSummarySection(sSubagents)}
+                </div>
+              </details>
+            `;
+          })
+          .join('');
+      } else {
+        detailContentHtml =
+          renderCleanTurnCards(events, { emptyText: '暂无有效对话事件明细。' }) +
+          renderSubagentSummarySection(res.subagent_summaries);
+      }
+
+      const footer = `
+        ${sh.mcp_prompt ? `<button type="button" class="btn btn-secondary btn-sm" id="drawer-copy-mcp-btn">复制 MCP 提示词</button>` : ''}
+        <button type="button" class="btn btn-secondary btn-sm" id="drawer-relay-next-btn">继续向下游接力分享</button>
+        ${sh.my_status !== 'acknowledged' && sh.is_recipient !== false ? `<button type="button" class="btn btn-primary btn-sm" id="drawer-ack-share-btn">确认接收</button>` : ''}
+      `;
+      openDrawer('团队协作分享详情', sh.title || shareId, headerCard + chainHtml + artifactsHtml + detailContentHtml, footer);
+
+      const drawerStaged = [];
+      const stageSel = qs('drawer-artifact-stage');
+      if (stageSel && sh.stage) {
+        stageSel.value = STAGE_LABELS[sh.stage] ? sh.stage : 'general';
+      }
+      const syncDrawerUploadBtn = () => {
+        const upBtn = qs('drawer-artifact-upload-btn');
+        if (upBtn) {
+          upBtn.disabled = drawerStaged.length === 0;
+          upBtn.textContent = drawerStaged.length > 0 ? `上传已选产物 (${drawerStaged.length})` : '上传已选产物';
+        }
+      };
+      bindArtifactDropzone({
+        dropzoneId: 'drawer-artifact-dropzone',
+        inputId: 'drawer-artifact-files-input',
+        listId: 'drawer-artifact-staged-list',
+        getItems: () => drawerStaged,
+        onChange: syncDrawerUploadBtn,
+      });
+
+      qs('drawer-artifact-upload-btn')?.addEventListener('click', async () => {
+        if (drawerStaged.length === 0) return;
+        const upBtn = qs('drawer-artifact-upload-btn');
+        const noteVal = qs('drawer-artifact-note')?.value.trim() || '';
+        const stageVal = qs('drawer-artifact-stage')?.value || sh.stage || 'general';
+        upBtn.disabled = true;
+        const { uploaded, errors } = await uploadStagedArtifacts(drawerStaged, {
+          endpoint: '/api/local/remote/shares/artifacts',
+          idParam: 'share_id',
+          idValue: shareId,
+          stage: stageVal,
+          defaultNote: noteVal,
+          onProgress: (idx, total) => {
+            upBtn.textContent = `上传中 (${idx}/${total})...`;
+          },
+        });
+        if (errors.length > 0) {
+          showToast(`部分产物上传失败 (${errors[0].error.message})`, 'error');
+        }
+        if (uploaded.length > 0) {
+          showToast(`已成功上传 ${uploaded.length} 个交付产物`, 'success');
+          await Promise.all([openShareDetailDrawer(shareId), loadReceivedShares(), loadSentSharesAndLinks()]);
+        } else {
+          syncDrawerUploadBtn();
+        }
+      });
+
+      qs('drawer-body')?.querySelectorAll('[data-delete-artifact]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const artId = btn.dataset.deleteArtifact;
+          const targetShareId = btn.dataset.artifactShareId || shareId;
+          btn.disabled = true;
+          try {
+            await apiFetch(
+              `/api/local/remote/shares/artifacts?share_id=${encodeURIComponent(targetShareId)}&artifact_id=${encodeURIComponent(artId)}`,
+              { method: 'DELETE' }
+            );
+            showToast('已删除交付产物', 'success');
+            await Promise.all([openShareDetailDrawer(shareId), loadReceivedShares(), loadSentSharesAndLinks()]);
+          } catch (err) {
+            btn.disabled = false;
+            showToast(`删除失败: ${err.message}`, 'error');
+          }
+        });
+      });
+
+      qs('drawer-copy-mcp-btn')?.addEventListener('click', () => copyToClipboard(sh.mcp_prompt, '已复制 MCP 提示词'));
+      qs('drawer-relay-next-btn')?.addEventListener('click', () => {
+        closeDrawer();
+        openShareModal({ parentShare: sh });
+      });
+      qs('drawer-ack-share-btn')?.addEventListener('click', async () => {
+        await ackShare(shareId);
+        closeDrawer();
+      });
+    } catch (err) {
+      openDrawer('团队协作分享详情', shareId, `<div class="empty-state">加载失败：${escapeHtml(err.message)}</div>`);
+    }
+  }
+
+  async function ackShare(shareId) {
+    try {
+      await apiFetch('/api/local/remote/shares/ack', {
+        method: 'POST',
+        body: { share_id: shareId, memory_note: '' },
+      });
+      showToast('已确认接收协作分享', 'success');
+      loadReceivedShares();
+    } catch (err) {
+      showToast(`确认失败: ${err.message}`, 'error');
+    }
+  }
+
+  // Share Modal (Relay + Public Link)
+  function renderShareBundlePreview() {
+    const box = qs('share-bundle-preview');
+    if (!box) return;
+    const { sessionIds, shareScope, projectName, projectKey, agentTypes } = state.shareModal;
+    const isMulti = (Array.isArray(sessionIds) && sessionIds.length > 1) || shareScope === 'project';
+    if (!isMulti) {
+      box.innerHTML = '';
+      box.classList.add('is-hidden');
+      return;
+    }
+
+    const sessionById = new Map((state.remote.sessions || []).map((s) => [s.session_id, s]));
+    const titles = (sessionIds || [])
+      .slice(0, 4)
+      .map((id) => {
+        const s = sessionById.get(id);
+        return escapeHtml((s && s.title) || id);
+      });
+    const moreCount = Math.max(0, (sessionIds?.length || 0) - titles.length);
+    const agentHtml = (agentTypes || []).map((ag) => agentBadgeHtml(ag)).join('');
+
+    box.innerHTML = `
+      <div class="share-bundle-meta">
+        <span class="badge badge-info">项目打包分享 · ${(sessionIds || []).length} 个会话</span>
+        ${agentHtml}
+        <strong>${escapeHtml(projectName || projectKey || '项目合集')}</strong>
+      </div>
+      ${
+        titles.length > 0
+          ? `<div class="share-bundle-titles">包含会话：${titles.join('、')}${moreCount > 0 ? ` 等 ${sessionIds.length} 个会话` : ''}</div>`
+          : ''
+      }
+    `;
+    box.classList.remove('is-hidden');
+  }
+
+  function applyUpstreamSessionConfig(cfg) {
+    if (!cfg) return;
+    state.shareModal.sessionId = cfg.sessionId || '';
+    state.shareModal.sessionIds = Array.isArray(cfg.sessionIds) ? cfg.sessionIds.slice() : [];
+    state.shareModal.shareScope = cfg.shareScope || 'session';
+    state.shareModal.projectKey = cfg.projectKey || '';
+    state.shareModal.projectName = cfg.projectName || '';
+    state.shareModal.agentTypes = Array.isArray(cfg.agentTypes) ? cfg.agentTypes.slice() : [];
+  }
+
+  async function populateRelaySessionSelect(parentShare, upstreamCfg) {
+    const wrap = qs('share-relay-session-wrap');
+    const sel = qs('share-relay-session-select');
+    if (!wrap || !sel) return;
+    if (!parentShare) {
+      wrap.classList.add('is-hidden');
+      sel.innerHTML = '';
+      return;
+    }
+    wrap.classList.remove('is-hidden');
+    const upCount = upstreamCfg.sessionIds.length || 1;
+    const upLabel =
+      upstreamCfg.shareScope === 'project' || upCount > 1
+        ? `沿用上游项目会话合集（${upstreamCfg.projectName || upstreamCfg.projectKey || '项目'} · ${upCount} 个会话）`
+        : `沿用上游会话：${parentShare.title || upstreamCfg.sessionId || '当前会话'}`;
+    sel.innerHTML = `<option value="__upstream__">${escapeHtml(upLabel)}</option><option value="" disabled>正在加载我已同步的会话...</option>`;
+    sel.value = '__upstream__';
+
+    try {
+      const res = await apiFetch('/api/local/remote/sessions?mine_only=1&days=30&limit=100');
+      const mine = Array.isArray(res.sessions) ? res.sessions : [];
+      state.shareModal.mineSessions = mine;
+      const optionsHtml = [
+        `<option value="__upstream__">${escapeHtml(upLabel)}</option>`,
+        ...mine.map((s) => {
+          const title = s.title || s.session_id;
+          const proj = s.project_name || s.project_key || '';
+          const label = `[${agentLabel(s.agent_type)}] ${proj ? `${proj} · ` : ''}${title}`;
+          return `<option value="${escapeHtml(s.session_id)}">${escapeHtml(label)}</option>`;
+        }),
+      ];
+      sel.innerHTML = optionsHtml.join('');
+      sel.value = '__upstream__';
+    } catch {
+      sel.innerHTML = `<option value="__upstream__">${escapeHtml(upLabel)}</option>`;
+      sel.value = '__upstream__';
+    }
+  }
+
+  async function openShareModal(arg, legacyTitle, legacyProjectKey) {
+    const opts =
+      typeof arg === 'object' && arg !== null
+        ? arg
+        : {
+            sessionId: arg || '',
+            title: legacyTitle || '',
+            projectKey: legacyProjectKey || '',
+          };
+
+    const parentShare = opts.parentShare || null;
+    const rawIds = Array.isArray(opts.sessionIds)
+      ? opts.sessionIds.filter(Boolean)
+      : Array.isArray(parentShare?.session_ids)
+      ? parentShare.session_ids.filter(Boolean)
+      : [];
+    const primaryId = opts.sessionId || rawIds[0] || parentShare?.session_id || '';
+    const sessionIds = rawIds.length > 0 ? rawIds : primaryId ? [primaryId] : [];
+    const shareScope = opts.shareScope || parentShare?.share_scope || (sessionIds.length > 1 ? 'project' : 'session');
+    const agentTypes = Array.isArray(opts.agentTypes)
+      ? opts.agentTypes.filter(Boolean)
+      : Array.isArray(parentShare?.agent_types)
+      ? parentShare.agent_types.filter(Boolean)
+      : [];
+    const projectKey = opts.projectKey || parentShare?.project_key || '';
+    const projectName = opts.projectName || parentShare?.project_name || '';
+    const title = opts.title || (parentShare?.title ? `接力：${parentShare.title}` : '');
+    const upstreamCfg = { sessionId: primaryId, sessionIds, shareScope, projectKey, projectName, agentTypes };
+
+    state.shareModal = {
+      sessionId: primaryId,
+      sessionIds,
+      shareScope,
+      projectKey,
+      projectName,
+      agentTypes,
+      title,
+      parentShare,
+      upstreamConfig: upstreamCfg,
+      mineSessions: [],
+      relayFiles: [],
+      linkFiles: [],
+    };
+
+    const banner = qs('share-relay-upstream-banner');
+    if (banner) {
+      if (parentShare) {
+        const upStage = stageLabel(parentShare.stage, parentShare.stage_label);
+        banner.innerHTML = `
+          <div class="relay-upstream-title">下游协作接力 · 上游节点：${escapeHtml(parentShare.title || parentShare.id)}</div>
+          <div>发起人：<strong>${escapeHtml(parentShare.shared_by_name || '-')}</strong> · 上游阶段：<span class="badge badge-primary">${escapeHtml(upStage)}</span></div>
+        `;
+        banner.classList.remove('is-hidden');
+      } else {
+        banner.innerHTML = '';
+        banner.classList.add('is-hidden');
+      }
+    }
+
+    const stageSel = qs('share-relay-stage');
+    if (stageSel) {
+      stageSel.value = parentShare
+        ? parentShare.next_stage || nextRelayStage(parentShare.stage)
+        : opts.stage || 'general';
+    }
+
+    qs('share-modal-subtitle').textContent = parentShare
+      ? `下游接力 · 上游：${parentShare.title || parentShare.id}`
+      : shareScope === 'project' || sessionIds.length > 1
+      ? `项目打包分享 · ${projectName || projectKey || '所选会话'}（${sessionIds.length} 个会话）`
+      : `会话：${title || primaryId}`;
+    qs('share-relay-title').value = title || '';
+    qs('share-relay-note').value = '';
+    qs('share-relay-result').classList.add('is-hidden');
+    qs('share-link-title').value = opts.title || parentShare?.title || '';
+    qs('share-link-note').value = '';
+    qs('share-link-created-box').classList.add('is-hidden');
+    renderStagedArtifactsList('share-relay-staged-list', state.shareModal.relayFiles);
+    renderStagedArtifactsList('share-link-staged-list', state.shareModal.linkFiles);
+    renderShareBundlePreview();
+
+    switchShareModalTab('relay');
+    qs('share-modal-backdrop').classList.remove('is-hidden');
+
+    await Promise.all([
+      loadColleaguesForModal(),
+      loadExistingSessionLinks(primaryId, sessionIds),
+      populateRelaySessionSelect(parentShare, upstreamCfg),
+    ]);
+  }
+
+  function switchShareModalTab(tab) {
+    document.querySelectorAll('[data-share-tab]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.shareTab === tab);
+    });
+    qs('share-pane-relay').classList.toggle('is-hidden', tab !== 'relay');
+    qs('share-pane-link').classList.toggle('is-hidden', tab !== 'link');
+  }
+
+  async function loadColleaguesForModal() {
+    try {
+      const data = await apiFetch('/api/local/remote/colleagues');
+      state.remote.colleagues = data;
+      const users = Array.isArray(data.users) ? data.users : [];
+      const depts = Array.isArray(data.departments) ? data.departments : [];
+
+      qs('share-colleagues-list').innerHTML =
+        users.length === 0
+          ? '<span class="muted-meta">暂无可选同事</span>'
+          : users
+              .map(
+                (u) => `
+              <label class="inline-check">
+                <input type="checkbox" class="share-user-cb" value="${escapeHtml(u.id)}" />
+                <span>${escapeHtml(u.display_name || u.username)}${u.department_name ? ` (${escapeHtml(u.department_name)})` : ''}</span>
+              </label>
+            `
+              )
+              .join('');
+
+      qs('share-departments-list').innerHTML =
+        depts.length === 0
+          ? '<span class="muted-meta">暂无部门配置</span>'
+          : depts
+              .map(
+                (d) => `
+              <label class="inline-check">
+                <input type="checkbox" class="share-dept-cb" value="${escapeHtml(d.id)}" />
+                <span>${escapeHtml(d.name)}</span>
+              </label>
+            `
+              )
+              .join('');
+    } catch (err) {
+      qs('share-colleagues-list').innerHTML = `<span class="muted-meta">加载失败: ${escapeHtml(err.message)}</span>`;
+      qs('share-departments-list').innerHTML = '';
+    }
+  }
+
+  async function loadExistingSessionLinks(sessionId, sessionIds = null) {
+    const box = qs('share-existing-links-list');
+    box.innerHTML = '<span class="muted-meta">加载中...</span>';
+    try {
+      const ids = Array.isArray(sessionIds) && sessionIds.length > 0 ? sessionIds : sessionId ? [sessionId] : [];
+      const query = ids.length > 1 ? '/api/local/remote/share-links' : `/api/local/remote/share-links?session_id=${encodeURIComponent(sessionId || '')}`;
+      const res = await apiFetch(query);
+      const links = Array.isArray(res.links)
+        ? res.links
+        : Array.isArray(res.share_links)
+        ? res.share_links
+        : [];
+      const idSet = new Set(ids);
+      const active = links.filter((l) => {
+        if (l.status !== 'active') return false;
+        if (idSet.size <= 1) return true;
+        if (idSet.has(l.session_id)) return true;
+        return Array.isArray(l.session_ids) && l.session_ids.some((sid) => idSet.has(sid));
+      });
+      if (active.length === 0) {
+        box.innerHTML = '<span class="muted-meta">暂未创建有效只读外链。</span>';
+        return;
+      }
+      box.innerHTML = active
+        .map(
+          (l) => `
+        <div class="mini-link-row">
+          <div class="row-gap" style="min-width:0;">
+            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px;">${escapeHtml(l.share_url || l.id)}</span>
+            ${Number(l.artifact_count || 0) > 0 ? `<span class="badge badge-amber">产物 ${Number(l.artifact_count)}</span>` : ''}
+          </div>
+          <div class="row-gap">
+            <button type="button" class="btn btn-secondary btn-xs" data-modal-copy-url="${escapeHtml(l.share_url || '')}">复制</button>
+            <button type="button" class="btn btn-danger-outline btn-xs" data-modal-revoke-link="${escapeHtml(l.id)}">撤销</button>
+          </div>
+        </div>
+      `
+        )
+        .join('');
+    } catch (err) {
+      box.innerHTML = `<span class="muted-meta">加载外链失败: ${escapeHtml(err.message)}</span>`;
+    }
+  }
+
+  // Delete Confirmation Modal
+  function openDeleteModal(sessionIds) {
+    state.deleteModal.sessionIds = sessionIds;
+    qs('delete-modal-desc').textContent =
+      sessionIds.length === 1
+        ? `确定要永久删除云端会话 ${sessionIds[0]} 吗？`
+        : `确定要批量永久删除选中的 ${sessionIds.length} 个云端会话吗？`;
+    qs('delete-modal-backdrop').classList.remove('is-hidden');
+  }
+
+  async function confirmDeleteRemoteSessions() {
+    const ids = state.deleteModal.sessionIds;
+    if (!ids.length) return;
+    const btn = qs('delete-modal-confirm-btn');
+    btn.disabled = true;
+    try {
+      if (ids.length === 1) {
+        await apiFetch(`/api/local/remote/sessions?session_id=${encodeURIComponent(ids[0])}`, {
+          method: 'DELETE',
+        });
+      } else {
+        await apiFetch('/api/local/remote/sessions/batch-delete', {
+          method: 'POST',
+          body: { session_ids: ids },
+        });
+      }
+      ids.forEach((id) => state.remote.selectedIds.delete(id));
+      qs('delete-modal-backdrop').classList.add('is-hidden');
+      showToast(`已删除 ${ids.length} 个云端会话`, 'success');
+      loadRemoteSessions();
+    } catch (err) {
+      showToast(`删除失败: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // =========================================================
+  // Tab 4: Privacy & Redaction
+  // =========================================================
+  function getDraftCustomTerms() {
+    const raw = qs('priv-terms-textarea')?.value || '';
+    return raw
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  function renderPrivacyTab() {
+    const policy = state.policy || {};
+    const mode = policy.upload_mode || 'ask';
+    document.querySelectorAll('#priv-upload-mode-seg [data-priv-mode]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.privMode === mode);
+    });
+    qs('priv-default-allow-box').checked = policy.default_allow_project_box !== false;
+    qs('priv-terms-textarea').value = Array.isArray(policy.custom_redact_terms)
+      ? policy.custom_redact_terms.join('\n')
+      : '';
+
+    const rules = Array.isArray(policy.project_rules) ? policy.project_rules : [];
+    const wrap = qs('priv-rules-list');
+    if (rules.length === 0) {
+      wrap.innerHTML = '<div class="empty-state">尚未配置任何项目目录规则。</div>';
+      return;
+    }
+
+    wrap.innerHTML = `
+      <table class="rules-table">
+        <thead>
+          <tr>
+            <th>项目名称</th>
+            <th>目录路径 / Project Key</th>
+            <th>当前策略</th>
+            <th>更新时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rules
+            .map((r) => {
+              const safePath = escapeHtml(r.path || '');
+              const safeKey = escapeHtml(r.project_key || '');
+              const safeName = escapeHtml(r.project_name || r.project_key || '-');
+              return `
+                <tr>
+                  <td><strong>${safeName}</strong></td>
+                  <td class="mono">${safePath || safeKey || '-'}</td>
+                  <td>
+                    <select class="input input-sm priv-rule-inline-select" data-path="${safePath}" data-key="${safeKey}" data-name="${safeName}">
+                      <option value="allow" ${r.decision === 'allow' ? 'selected' : ''}>允许自动同步</option>
+                      <option value="ask" ${r.decision === 'ask' ? 'selected' : ''}>每次询问</option>
+                      <option value="deny" ${r.decision === 'deny' ? 'selected' : ''}>一律忽略</option>
+                    </select>
+                  </td>
+                  <td class="muted-meta">${formatTime(r.updated_at)}</td>
+                  <td>
+                    <button type="button" class="btn btn-danger-outline btn-xs" data-del-rule-path="${safePath}" data-del-rule-key="${safeKey}">删除</button>
+                  </td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  // =========================================================
+  // Tab 4: Settings (Auth, Hooks, Autostart & Privacy Policy)
+  // =========================================================
+  function renderSettingsTab() {
+    const st = state.status || {};
+    const loggedIn = isAccountLoggedIn(st);
+
+    const authBadge = qs('set-authorized-badge');
+    const loginBtn = qs('set-browser-login-btn');
+    const pendingBanner = qs('set-login-pending-banner');
+    if (authBadge) authBadge.classList.toggle('is-hidden', !loggedIn);
+    if (loginBtn) loginBtn.classList.toggle('is-hidden', loggedIn);
+    if (loggedIn && pendingBanner) pendingBanner.classList.add('is-hidden');
+
+    const osMap = { darwin: 'macOS (菜单栏常驻)', windows: 'Windows (系统托盘常驻)', linux: 'Linux (后台/浏览器模式)' };
+    qs('set-os-label').textContent = osMap[st.os] || st.os || '-';
+    qs('set-autostart-toggle').checked = Boolean(st.autostart ?? state.policy?.auto_start);
+
+    const targets = Array.isArray(st.hook_targets) ? st.hook_targets : [];
+    const listEl = qs('set-hooks-list');
+    if (targets.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">暂未获取到 Hook 检测信息。</div>';
+    } else {
+      listEl.innerHTML = targets
+        .map((item) => {
+          const target = escapeHtml(item.target);
+          const installed = Boolean(item.installed);
+          return `
+            <div class="hook-card">
+              <div class="row-between">
+                <div class="row-gap">
+                  ${agentBadgeHtml(item.target)}
+                  <span class="badge ${installed ? 'badge-success' : 'badge-muted'}">${installed ? '已开启' : '未开启'}</span>
+                  ${item.warning ? '<span class="badge badge-warn">路径异常</span>' : ''}
+                </div>
+                <label class="ui-switch" aria-label="切换 ${escapeHtml(agentLabel(item.target))} Hook">
+                  <input type="checkbox" data-set-hook-switch="${target}" ${installed ? 'checked' : ''} />
+                  <span class="ui-switch-slider"></span>
+                </label>
+              </div>
+              <div class="mono muted-meta" style="word-break:break-all;">${escapeHtml(item.config_path || '-')}</div>
+              ${item.warning ? `<div class="muted-meta" style="color: var(--amber); font-weight: 500;">${escapeHtml(item.warning)}</div>` : ''}
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    renderPrivacyTab();
+  }
+
+  // =========================================================
+  // Drawer Helpers
+  // =========================================================
+  function openDrawer(kicker, title, bodyHtml, footerHtml = '') {
+    qs('drawer-kicker').textContent = kicker;
+    qs('drawer-title').textContent = title;
+    qs('drawer-body').innerHTML = bodyHtml;
+    const footerEl = qs('drawer-footer');
+    if (footerHtml) {
+      footerEl.innerHTML = footerHtml;
+      footerEl.classList.remove('is-hidden');
+    } else {
+      footerEl.innerHTML = '';
+      footerEl.classList.add('is-hidden');
+    }
+    qs('drawer-backdrop').classList.remove('is-hidden');
+  }
+
+  function closeDrawer() {
+    qs('drawer-backdrop').classList.add('is-hidden');
+  }
+
+  // =========================================================
+  // Event Binding
+  // =========================================================
+  function bindControlCenterEvents() {
+    // Sidebar nav
+    document.querySelectorAll('.nav-item').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    qs('paused-resume-btn')?.addEventListener('click', async () => {
+      await apiFetch('/api/local/policy/resume', { method: 'POST', body: {} });
+      showToast('已恢复实时同步', 'success');
+      refreshStatusAndPending();
+    });
+
+    // Overview actions
+    qs('ov-goto-settings-btn')?.addEventListener('click', () => switchTab('settings'));
+    qs('ov-goto-privacy-btn')?.addEventListener('click', () => switchTab('privacy'));
+
+    qs('ov-analytics-scope')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-analytics-scope]');
+      if (!btn) return;
+      const scope = btn.dataset.analyticsScope === 'team' ? 'team' : 'mine';
+      if (scope === state.analytics.scope) return;
+      state.analytics.scope = scope;
+      loadOverviewAnalytics();
+    });
+
+    qs('ov-analytics-presets')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.preset-btn');
+      if (!btn) return;
+      document.querySelectorAll('#ov-analytics-presets .preset-btn').forEach((b) => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      state.analytics.days = Number(btn.dataset.days || 7);
+      loadOverviewAnalytics();
+    });
+
+    qs('ov-trend-metric-switch')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-metric]');
+      if (!btn) return;
+      state.analytics.trendMetric = btn.dataset.metric || 'tokens';
+      document.querySelectorAll('#ov-trend-metric-switch [data-metric]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.metric === state.analytics.trendMetric);
+      });
+      renderOverviewTrendChart(state.analytics.data?.daily_trend);
+    });
+
+    qs('ov-analytics-login-btn')?.addEventListener('click', () => {
+      triggerBrowserLogin(qs('set-login-pending-banner'));
+    });
+
+    qs('ov-kpi-local-sub')?.addEventListener('click', (ev) => {
+      if (ev.target.closest('[data-kpi-goto-sync]')) {
+        switchTab('sync');
+      }
+    });
+
+    qs('ov-mode-switch')?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('.seg-btn');
+      if (!btn) return;
+      const mode = btn.dataset.mode;
+      try {
+        await apiFetch('/api/local/policy', {
+          method: 'PUT',
+          body: { ...(state.policy || {}), upload_mode: mode },
+        });
+        showToast('上传模式已更新', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`更新模式失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('ov-pause-btn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/local/policy/pause', { method: 'POST', body: { minutes: 60 } });
+        showToast('已暂停自动同步 1 小时', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`操作失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('ov-resume-btn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/local/policy/resume', { method: 'POST', body: {} });
+        showToast('已恢复实时同步', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`操作失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('ov-flush-btn')?.addEventListener('click', async () => {
+      try {
+        const res = await apiFetch('/api/local/queue/flush', { method: 'POST', body: {} });
+        showToast(`队列上传完成（成功 ${Number(res.flushed || 0)} 条）`, 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`上传队列失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('ov-clear-queue-btn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/local/queue/clear', { method: 'POST', body: {} });
+        showToast('已清空本地上传队列', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`清空队列失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('ov-pending-list')?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-ov-resolve]');
+      if (!btn) return;
+      const action = btn.dataset.ovResolve;
+      const key = btn.dataset.key;
+      const card = btn.closest('.pending-item');
+      const trust = Boolean(card?.querySelector('.ov-pending-trust-cb')?.checked);
+      const isBound = card?.dataset.bound !== '0';
+      const allowSession = action === 'allow';
+      const projectDecision =
+        action === 'allow'
+          ? trust
+            ? 'allow'
+            : ''
+          : action === 'deny'
+            ? isBound || trust
+              ? 'deny'
+              : ''
+            : '';
+      try {
+        await apiFetch('/api/local/pending/resolve', {
+          method: 'POST',
+          body: { session_key: key, allow_session: allowSession, project_decision: projectDecision },
+        });
+        showToast('待确认会话已处理', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`处理失败: ${err.message}`, 'error');
+      }
+    });
+
+    // Local Sync Tab
+    qs('sync-date-presets')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.preset-btn');
+      if (!btn) return;
+      document.querySelectorAll('#sync-date-presets .preset-btn').forEach((b) => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      const range = computePresetRange(btn.dataset.days || 7);
+      state.localScan.days = range.days;
+      state.localScan.startDate = range.startDate;
+      state.localScan.endDate = range.endDate;
+      qs('sync-start-date').value = range.startDate;
+      qs('sync-end-date').value = range.endDate;
+      runLocalScan();
+    });
+
+    qs('sync-scan-btn')?.addEventListener('click', () => {
+      const start = qs('sync-start-date').value;
+      const end = qs('sync-end-date').value;
+      if (start || end) {
+        state.localScan.startDate = start;
+        state.localScan.endDate = end;
+        document.querySelectorAll('#sync-date-presets .preset-btn').forEach((b) => b.classList.remove('is-active'));
+      }
+      runLocalScan();
+    });
+
+    qs('sync-agent-filter')?.addEventListener('change', (ev) => {
+      state.localScan.agentFilter = ev.target.value;
+      renderLocalSessionList();
+    });
+
+    qs('sync-project-filter')?.addEventListener('change', (ev) => {
+      state.localScan.projectFilter = ev.target.value;
+      renderLocalSessionList();
+    });
+    qs('sync-status-filter')?.addEventListener('change', (ev) => {
+      state.localScan.statusFilter = ev.target.value;
+      renderLocalSessionList();
+    });
+    qs('sync-search-input')?.addEventListener('input', (ev) => {
+      state.localScan.query = ev.target.value;
+      renderLocalSessionList();
+    });
+
+    qs('sync-select-all-btn')?.addEventListener('click', () => {
+      getFilteredLocalSessions().forEach((s) => state.localScan.selectedKeys.add(s.session_key));
+      renderLocalSessionList();
+    });
+    qs('sync-select-pending-btn')?.addEventListener('click', () => {
+      getFilteredLocalSessions().forEach((s) => {
+        if (s.sync_status !== 'synced') state.localScan.selectedKeys.add(s.session_key);
+      });
+      renderLocalSessionList();
+    });
+    qs('sync-clear-sel-btn')?.addEventListener('click', () => {
+      state.localScan.selectedKeys.clear();
+      renderLocalSessionList();
+    });
+    qs('sync-expand-all-btn')?.addEventListener('click', () => {
+      expandAllTreeNodes(state.localScan.collapsedNodes, qs('sync-session-list'));
+    });
+    qs('sync-collapse-all-btn')?.addEventListener('click', () => {
+      collapseAllTreeNodes(state.localScan.collapsedNodes, qs('sync-session-list'));
+    });
+
+    bindTreeInteractions(qs('sync-session-list'), {
+      selectedSet: state.localScan.selectedKeys,
+      collapsedNodes: state.localScan.collapsedNodes,
+      onSelectionChange: updateStickySyncBar,
+    });
+
+    qs('sync-session-list')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-local-preview]');
+      if (!btn) return;
+      openLocalPreviewDrawer(btn.dataset.localPreview);
+    });
+
+    qs('sync-run-btn')?.addEventListener('click', () => runSelectedSync());
+
+    // Remote Tab
+    document.querySelectorAll('[data-remote-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchRemoteSubTab(btn.dataset.remoteTab));
+    });
+
+    qs('remote-owner-scope-bar')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-owner-scope]');
+      if (!btn) return;
+      const scope = btn.dataset.ownerScope === 'team' ? 'team' : 'mine';
+      if (scope === state.remote.ownerScope) return;
+      state.remote.ownerScope = scope;
+      state.remote.selectedIds.clear();
+      renderRemoteOwnerScopeBar();
+      loadRemoteSessions();
+    });
+
+    qs('remote-date-presets')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.preset-btn');
+      if (!btn) return;
+      document.querySelectorAll('#remote-date-presets .preset-btn').forEach((b) => b.classList.remove('is-active'));
+      btn.classList.add('is-active');
+      const range = computePresetRange(btn.dataset.days || 30);
+      state.remote.days = range.days;
+      state.remote.startDate = range.startDate;
+      state.remote.endDate = range.endDate;
+      qs('remote-start-date').value = range.startDate;
+      qs('remote-end-date').value = range.endDate;
+      loadRemoteSessions();
+    });
+
+    qs('remote-refresh-btn')?.addEventListener('click', () => {
+      state.remote.startDate = qs('remote-start-date').value;
+      state.remote.endDate = qs('remote-end-date').value;
+      state.remote.agent = qs('remote-agent-filter').value;
+      state.remote.project = qs('remote-project-filter').value;
+      state.remote.query = qs('remote-search-input').value.trim();
+      loadRemoteSessions();
+    });
+
+    qs('remote-agent-filter')?.addEventListener('change', (ev) => {
+      state.remote.agent = ev.target.value;
+      loadRemoteSessions();
+    });
+
+    qs('remote-project-filter')?.addEventListener('change', (ev) => {
+      state.remote.project = ev.target.value;
+      loadRemoteSessions();
+    });
+
+    qs('remote-select-all-btn')?.addEventListener('click', () => {
+      state.remote.sessions.forEach((s) => state.remote.selectedIds.add(s.session_id));
+      renderRemoteSessionList();
+    });
+    qs('remote-clear-sel-btn')?.addEventListener('click', () => {
+      state.remote.selectedIds.clear();
+      renderRemoteSessionList();
+    });
+    qs('remote-expand-all-btn')?.addEventListener('click', () => {
+      expandAllTreeNodes(state.remote.collapsedNodes, qs('remote-session-list'), state.remote.expandedMembers);
+    });
+    qs('remote-collapse-all-btn')?.addEventListener('click', () => {
+      collapseAllTreeNodes(state.remote.collapsedNodes, qs('remote-session-list'), state.remote.expandedMembers);
+    });
+    qs('remote-batch-share-btn')?.addEventListener('click', () => {
+      const selectedSet = state.remote.selectedIds;
+      const picked = (state.remote.sessions || []).filter((s) => selectedSet.has(s.session_id));
+      if (picked.length === 0) return;
+
+      const sessionIds = picked.map((s) => s.session_id).filter(Boolean);
+      const agentTypes = Array.from(new Set(picked.map((s) => s.agent_type).filter(Boolean)));
+      const projKeys = Array.from(new Set(picked.map((s) => s.project_key).filter(Boolean)));
+      const projNames = Array.from(new Set(picked.map((s) => s.project_name || s.project_key).filter(Boolean)));
+      const agentText = agentTypes.map((ag) => agentLabel(ag)).join(' / ') || 'AI 工具';
+
+      if (picked.length === 1) {
+        const s = picked[0];
+        openShareModal({
+          shareScope: 'session',
+          sessionId: s.session_id,
+          sessionIds,
+          agentTypes,
+          projectKey: s.project_key || '',
+          projectName: s.project_name || s.project_key || '',
+          title: s.title || s.session_id,
+        });
+        return;
+      }
+
+      const singleProject = projNames.length === 1;
+      const projectKey = projKeys[0] || '';
+      const projectName = singleProject ? projNames[0] : '多项目合集';
+      const defaultTitle = singleProject
+        ? `${projectName}（${agentText} · ${picked.length} 个会话）`
+        : `多项目会话合集（${agentText} · ${picked.length} 个会话）`;
+
+      openShareModal({
+        shareScope: 'project',
+        sessionId: sessionIds[0] || '',
+        sessionIds,
+        agentTypes,
+        projectKey,
+        projectName,
+        title: defaultTitle,
+      });
+    });
+    qs('remote-batch-delete-btn')?.addEventListener('click', () => {
+      const ids = Array.from(state.remote.selectedIds);
+      if (ids.length > 0) openDeleteModal(ids);
+    });
+
+    bindTreeInteractions(qs('remote-session-list'), {
+      selectedSet: state.remote.selectedIds,
+      collapsedNodes: state.remote.collapsedNodes,
+      expandedMembers: state.remote.expandedMembers,
+      onSelectionChange: updateRemoteBatchDeleteBtn,
+    });
+
+    qs('remote-session-list')?.addEventListener('click', (ev) => {
+      const projShareBtn = ev.target.closest('[data-remote-share-project]');
+      if (projShareBtn) {
+        ev.stopPropagation();
+        const nodeId = projShareBtn.dataset.remoteShareProject;
+        const node = state.remote.projectNodes.get(nodeId);
+        const sessions = Array.isArray(node?.sessions) ? node.sessions : [];
+        const sessionIds = sessions.map((s) => s.session_id).filter(Boolean);
+        if (sessionIds.length === 0) return;
+        const agentId = node?.agentId || projShareBtn.dataset.agent || '';
+        const projectKey = node?.projectKey || projShareBtn.dataset.projectKey || '';
+        const projectName = node?.projectName || projShareBtn.dataset.projectName || projectKey || '项目会话';
+        openShareModal({
+          shareScope: 'project',
+          sessionId: sessionIds[0],
+          sessionIds,
+          agentTypes: agentId ? [agentId] : [],
+          projectKey,
+          projectName,
+          title: `${projectName}（${agentLabel(agentId)} · ${sessionIds.length} 个会话）`,
+        });
+        return;
+      }
+      const detailBtn = ev.target.closest('[data-remote-detail]');
+      if (detailBtn) return openRemoteDetailDrawer(detailBtn.dataset.remoteDetail);
+      const shareBtn = ev.target.closest('[data-remote-share]');
+      if (shareBtn) {
+        const s = (state.remote.sessions || []).find((x) => x.session_id === shareBtn.dataset.remoteShare);
+        return openShareModal({
+          shareScope: 'session',
+          sessionId: shareBtn.dataset.remoteShare,
+          sessionIds: [shareBtn.dataset.remoteShare],
+          agentTypes: s?.agent_type ? [s.agent_type] : [],
+          projectKey: shareBtn.dataset.project || s?.project_key || '',
+          projectName: s?.project_name || '',
+          title: shareBtn.dataset.title || s?.title || '',
+        });
+      }
+      const delBtn = ev.target.closest('[data-remote-delete]');
+      if (delBtn) return openDeleteModal([delBtn.dataset.remoteDelete]);
+    });
+
+    qs('recv-refresh-btn')?.addEventListener('click', () => loadReceivedShares());
+    qs('recv-stage-filter')?.addEventListener('change', () => loadReceivedShares());
+    qs('recv-unack-only')?.addEventListener('change', () => loadReceivedShares());
+    qs('recv-search-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') loadReceivedShares();
+    });
+    qs('remote-search-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') qs('remote-refresh-btn')?.click();
+    });
+    qs('remote-project-filter')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') qs('remote-refresh-btn')?.click();
+    });
+    qs('remote-received-list')?.addEventListener('click', (ev) => {
+      const detBtn = ev.target.closest('[data-share-detail]');
+      if (detBtn) return openShareDetailDrawer(detBtn.dataset.shareDetail);
+      const relayBtn = ev.target.closest('[data-share-relay-next]');
+      if (relayBtn) {
+        const sh = state.remote.receivedShares.find((x) => x.id === relayBtn.dataset.shareRelayNext);
+        if (sh) openShareModal({ parentShare: sh });
+        return;
+      }
+      const ackBtn = ev.target.closest('[data-share-ack]');
+      if (ackBtn) return ackShare(ackBtn.dataset.shareAck);
+      const copyBtn = ev.target.closest('[data-copy-mcp]');
+      if (copyBtn) {
+        const sh = state.remote.receivedShares.find((x) => x.id === copyBtn.dataset.copyMcp);
+        if (sh?.mcp_prompt) copyToClipboard(sh.mcp_prompt, '已复制 MCP 接力提示词');
+      }
+    });
+
+    qs('sent-refresh-btn')?.addEventListener('click', () => loadSentSharesAndLinks());
+    qs('remote-sent-shares-list')?.addEventListener('click', async (ev) => {
+      const detBtn = ev.target.closest('[data-share-detail]');
+      if (detBtn) return openShareDetailDrawer(detBtn.dataset.shareDetail);
+      const copyBtn = ev.target.closest('[data-copy-sent-mcp]');
+      if (copyBtn) {
+        const sh = state.remote.sentShares.find((x) => x.id === copyBtn.dataset.copySentMcp);
+        if (sh?.mcp_prompt) copyToClipboard(sh.mcp_prompt, '已复制 MCP 接力提示词');
+        return;
+      }
+      const revBtn = ev.target.closest('[data-revoke-share]');
+      if (revBtn) {
+        try {
+          await apiFetch(`/api/local/remote/shares?share_id=${encodeURIComponent(revBtn.dataset.revokeShare)}`, {
+            method: 'DELETE',
+          });
+          showToast('已撤销协作分享', 'success');
+          loadSentSharesAndLinks();
+        } catch (err) {
+          showToast(`撤销失败: ${err.message}`, 'error');
+        }
+      }
+    });
+
+    qs('remote-share-links-list')?.addEventListener('click', async (ev) => {
+      const copyBtn = ev.target.closest('[data-copy-link-url]');
+      if (copyBtn) return copyToClipboard(copyBtn.dataset.copyLinkUrl, '已复制只读分享链接');
+      const revBtn = ev.target.closest('[data-revoke-link]');
+      if (revBtn) {
+        try {
+          await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(revBtn.dataset.revokeLink)}`, {
+            method: 'DELETE',
+          });
+          showToast('已撤销只读外链', 'success');
+          loadSentSharesAndLinks();
+        } catch (err) {
+          showToast(`撤销失败: ${err.message}`, 'error');
+        }
+      }
+    });
+
+    // Share Modal events
+    qs('share-modal-close-btn')?.addEventListener('click', () => qs('share-modal-backdrop').classList.add('is-hidden'));
+    document.querySelectorAll('[data-share-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchShareModalTab(btn.dataset.shareTab));
+    });
+    qs('share-relay-session-select')?.addEventListener('change', (ev) => {
+      const val = ev.target.value;
+      if (!val || val === '__upstream__') {
+        applyUpstreamSessionConfig(state.shareModal.upstreamConfig);
+      } else {
+        const picked = (state.shareModal.mineSessions || []).find((s) => s.session_id === val);
+        if (picked) {
+          state.shareModal.sessionId = picked.session_id;
+          state.shareModal.sessionIds = [picked.session_id];
+          state.shareModal.shareScope = 'session';
+          state.shareModal.projectKey = picked.project_key || '';
+          state.shareModal.projectName = picked.project_name || '';
+          state.shareModal.agentTypes = picked.agent_type ? [picked.agent_type] : [];
+        }
+      }
+      renderShareBundlePreview();
+      loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
+    });
+    bindArtifactDropzone({
+      dropzoneId: 'share-relay-dropzone',
+      inputId: 'share-relay-files-input',
+      listId: 'share-relay-staged-list',
+      getItems: () => state.shareModal.relayFiles,
+    });
+    bindArtifactDropzone({
+      dropzoneId: 'share-link-dropzone',
+      inputId: 'share-link-files-input',
+      listId: 'share-link-staged-list',
+      getItems: () => state.shareModal.linkFiles,
+    });
+
+    qs('share-relay-submit-btn')?.addEventListener('click', async () => {
+      const submitBtn = qs('share-relay-submit-btn');
+      const userIds = Array.from(document.querySelectorAll('.share-user-cb:checked')).map((c) => Number(c.value) || c.value);
+      const deptIds = Array.from(document.querySelectorAll('.share-dept-cb:checked')).map((c) => Number(c.value) || c.value);
+      const stageVal = qs('share-relay-stage').value;
+      const origText = submitBtn.textContent;
+      submitBtn.disabled = true;
+      try {
+        const body = {
+          session_id: state.shareModal.sessionId,
+          session_ids: state.shareModal.sessionIds,
+          share_scope: state.shareModal.shareScope,
+          project_key: state.shareModal.projectKey,
+          project_name: state.shareModal.projectName,
+          agent_types: state.shareModal.agentTypes,
+          title: qs('share-relay-title').value.trim(),
+          stage: stageVal,
+          handoff_note: qs('share-relay-note').value.trim(),
+          user_ids: userIds,
+          department_ids: deptIds,
+        };
+        if (state.shareModal.parentShare?.id) {
+          body.parent_share_id = state.shareModal.parentShare.id;
+        }
+        const res = await apiFetch('/api/local/remote/shares', {
+          method: 'POST',
+          body,
+        });
+        const share = res.share || res;
+        let uploadedCount = 0;
+        let uploadErrors = [];
+        if (state.shareModal.relayFiles.length > 0 && share.id) {
+          const upRes = await uploadStagedArtifacts(state.shareModal.relayFiles, {
+            endpoint: '/api/local/remote/shares/artifacts',
+            idParam: 'share_id',
+            idValue: share.id,
+            stage: stageVal,
+            onProgress: (idx, total) => {
+              submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+            },
+          });
+          uploadedCount = upRes.uploaded.length;
+          uploadErrors = upRes.errors;
+          if (uploadErrors.length === 0) {
+            state.shareModal.relayFiles = [];
+            renderStagedArtifactsList('share-relay-staged-list', state.shareModal.relayFiles);
+          }
+        }
+        qs('share-mcp-prompt-out').textContent = share.mcp_prompt || '分享创建成功';
+        qs('share-relay-result').classList.remove('is-hidden');
+        if (uploadErrors.length > 0) {
+          showToast(`分享已创建，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+        } else if (uploadedCount > 0) {
+          showToast(`团队协作分享已创建（附带 ${uploadedCount} 个交付产物）`, 'success');
+        } else {
+          showToast('团队协作分享已创建', 'success');
+        }
+        loadSentSharesAndLinks();
+        loadReceivedShares();
+      } catch (err) {
+        showToast(`发起分享失败: ${err.message}`, 'error');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+    });
+
+    qs('share-copy-mcp-btn')?.addEventListener('click', () => {
+      copyToClipboard(qs('share-mcp-prompt-out').textContent, '已复制 MCP 提示词');
+    });
+
+    qs('share-link-submit-btn')?.addEventListener('click', async () => {
+      const submitBtn = qs('share-link-submit-btn');
+      const hours = Number(qs('share-link-expiry').value || 168);
+      const origText = submitBtn.textContent;
+      submitBtn.disabled = true;
+      try {
+        const res = await apiFetch('/api/local/remote/share-links', {
+          method: 'POST',
+          body: {
+            session_id: state.shareModal.sessionId,
+            session_ids: state.shareModal.sessionIds,
+            share_scope: state.shareModal.shareScope,
+            project_key: state.shareModal.projectKey,
+            project_name: state.shareModal.projectName,
+            agent_types: state.shareModal.agentTypes,
+            title: qs('share-link-title').value.trim(),
+            note: qs('share-link-note').value.trim(),
+            expires_in_hours: hours,
+          },
+        });
+        const link = res.link || res;
+        let uploadedCount = 0;
+        let uploadErrors = [];
+        if (state.shareModal.linkFiles.length > 0 && link.id) {
+          const upRes = await uploadStagedArtifacts(state.shareModal.linkFiles, {
+            endpoint: '/api/local/remote/share-links/artifacts',
+            idParam: 'link_id',
+            idValue: link.id,
+            stage: qs('share-relay-stage')?.value || 'general',
+            onProgress: (idx, total) => {
+              submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+            },
+          });
+          uploadedCount = upRes.uploaded.length;
+          uploadErrors = upRes.errors;
+          if (uploadErrors.length === 0) {
+            state.shareModal.linkFiles = [];
+            renderStagedArtifactsList('share-link-staged-list', state.shareModal.linkFiles);
+          }
+        }
+        qs('share-link-url-out').value = link.share_url || '';
+        qs('share-link-created-box').classList.remove('is-hidden');
+        if (uploadErrors.length > 0) {
+          showToast(`外链已生成，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+        } else if (uploadedCount > 0) {
+          showToast(`只读分享外链已生成（附带 ${uploadedCount} 个产物）`, 'success');
+        } else {
+          showToast('只读分享外链已生成', 'success');
+        }
+        loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
+        loadSentSharesAndLinks();
+      } catch (err) {
+        showToast(`生成外链失败: ${err.message}`, 'error');
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+    });
+
+    qs('share-copy-url-btn')?.addEventListener('click', () => {
+      copyToClipboard(qs('share-link-url-out').value, '已复制分享链接');
+    });
+
+    qs('share-existing-links-list')?.addEventListener('click', async (ev) => {
+      const copyBtn = ev.target.closest('[data-modal-copy-url]');
+      if (copyBtn) return copyToClipboard(copyBtn.dataset.modalCopyUrl, '已复制分享链接');
+      const revBtn = ev.target.closest('[data-modal-revoke-link]');
+      if (revBtn) {
+        try {
+          await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(revBtn.dataset.modalRevokeLink)}`, {
+            method: 'DELETE',
+          });
+          showToast('已撤销外链', 'success');
+          loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
+        } catch (err) {
+          showToast(`撤销失败: ${err.message}`, 'error');
+        }
+      }
+    });
+
+    // Delete Modal
+    qs('delete-modal-close-btn')?.addEventListener('click', () => qs('delete-modal-backdrop').classList.add('is-hidden'));
+    qs('delete-modal-cancel-btn')?.addEventListener('click', () => qs('delete-modal-backdrop').classList.add('is-hidden'));
+    qs('delete-modal-confirm-btn')?.addEventListener('click', () => confirmDeleteRemoteSessions());
+
+    // Privacy Tab (inside Settings, auto-saves on change)
+    qs('priv-upload-mode-seg')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-priv-mode]');
+      if (!btn) return;
+      const mode = btn.dataset.privMode || 'ask';
+      savePolicyPatch({ upload_mode: mode }, '默认上传模式已更新');
+    });
+
+    qs('priv-add-rule-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const path = qs('priv-rule-path').value.trim();
+      const name = qs('priv-rule-name').value.trim();
+      const decision = qs('priv-rule-decision').value;
+      if (!path) return;
+      try {
+        await apiFetch('/api/local/policy/project-rule', {
+          method: 'POST',
+          body: { path, project_name: name, decision },
+        });
+        qs('priv-rule-path').value = '';
+        qs('priv-rule-name').value = '';
+        showToast('项目规则已添加', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`添加规则失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('priv-rules-list')?.addEventListener('change', async (ev) => {
+      const sel = ev.target.closest('.priv-rule-inline-select');
+      if (!sel) return;
+      try {
+        await apiFetch('/api/local/policy/project-rule', {
+          method: 'POST',
+          body: {
+            path: sel.dataset.path,
+            project_key: sel.dataset.key,
+            project_name: sel.dataset.name,
+            decision: sel.value,
+          },
+        });
+        showToast(`已更新为「${decisionLabel(sel.value)}」`, 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`更新规则失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('priv-rules-list')?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-del-rule-path]');
+      if (!btn) return;
+      try {
+        await apiFetch('/api/local/policy/project-rule', {
+          method: 'DELETE',
+          body: { path: btn.dataset.delRulePath, project_key: btn.dataset.delRuleKey },
+        });
+        showToast('项目规则已删除', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`删除失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('priv-save-terms-btn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/local/policy', {
+          method: 'PUT',
+          body: {
+            ...(state.policy || {}),
+            custom_redact_terms: getDraftCustomTerms(),
+          },
+        });
+        showToast('脱敏词库已保存', 'success');
+        refreshStatusAndPending();
+      } catch (err) {
+        showToast(`保存词库失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('priv-test-redact-btn')?.addEventListener('click', async () => {
+      const text = qs('priv-redact-input').value;
+      try {
+        const res = await apiFetch('/api/local/redact/preview', {
+          method: 'POST',
+          body: { text, custom_terms: getDraftCustomTerms() },
+        });
+        qs('priv-redact-output').textContent = res.redacted_text ?? res.text ?? '';
+      } catch (err) {
+        showToast(`脱敏测试失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('priv-default-allow-box')?.addEventListener('change', (ev) => {
+      savePolicyPatch({ default_allow_project_box: ev.target.checked }, '弹窗默认选项已更新');
+    });
+
+    // Settings Tab (Clean Auth + Switch Hooks + Autostart)
+    qs('set-browser-login-btn')?.addEventListener('click', () => {
+      triggerBrowserLogin(qs('set-login-pending-banner'));
+    });
+
+    qs('set-hooks-list')?.addEventListener('change', (ev) => {
+      const sw = ev.target.closest('[data-set-hook-switch]');
+      if (!sw) return;
+      toggleHookTarget(sw.dataset.setHookSwitch, sw.checked, sw);
+    });
+
+    qs('set-autostart-toggle')?.addEventListener('change', (ev) => {
+      toggleAutostart(ev.target.checked, ev.target);
+    });
+
+    qs('set-quit-app-btn')?.addEventListener('click', async () => {
+      try {
+        await apiFetch('/api/local/quit', { method: 'POST', body: {} }).catch(() => {});
+      } finally {
+        try {
+          window.webkit?.messageHandlers?.agentReporter?.postMessage({ action: 'quitApp' });
+        } catch {
+          // ignore
+        }
+        try {
+          window.close();
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    // Guided Onboarding Wizard & Overview Setup Banner
+    qs('ov-setup-wizard-btn')?.addEventListener('click', openOnboardingModal);
+
+    qs('ob-close-btn')?.addEventListener('click', () => closeOnboardingModal(true));
+    qs('onboarding-backdrop')?.addEventListener('click', (ev) => {
+      if (ev.target === qs('onboarding-backdrop')) closeOnboardingModal(true);
+    });
+    qs('ob-browser-login-btn')?.addEventListener('click', () => {
+      triggerBrowserLogin(qs('ob-login-pending-hint'));
+    });
+    qs('ob-hooks-checklist')?.addEventListener('change', (ev) => {
+      const sw = ev.target.closest('[data-ob-hook-switch]');
+      if (!sw) return;
+      toggleHookTarget(sw.dataset.obHookSwitch, sw.checked, sw);
+    });
+    document.querySelectorAll('.ob-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.onboarding.mode = btn.dataset.obMode || 'ask';
+        syncOnboardingModalState();
+        savePolicyPatch({ upload_mode: state.onboarding.mode }, '默认同步策略已更新');
+      });
+    });
+    qs('ob-autostart-toggle')?.addEventListener('change', (ev) => {
+      state.onboarding.autostartDirty = true;
+      toggleAutostart(ev.target.checked, ev.target);
+    });
+
+    // Drawer close
+    qs('drawer-close-btn')?.addEventListener('click', closeDrawer);
+    qs('drawer-backdrop')?.addEventListener('click', (ev) => {
+      if (ev.target === qs('drawer-backdrop')) closeDrawer();
+    });
+  }
+
+  // =========================================================
+  // Bootstrap
+  // =========================================================
+  function bootstrap() {
+    initToken();
+    const params = new URLSearchParams(window.location.search);
+    const view = (params.get('view') || '').trim();
+
+    if (view === 'consent') {
+      state.mode = 'consent';
+      state.consentSessionKey = (params.get('session_key') || '').trim();
+      document.body.className = 'mode-consent';
+      qs('consent-view').classList.remove('is-hidden');
+      qs('app-shell').classList.add('is-hidden');
+      bindConsentActions();
+      connectSSE();
+      loadConsentSession(state.consentSessionKey);
+      return;
+    }
+
+    state.mode = 'control';
+    document.body.className = 'mode-control-center';
+    qs('app-shell').classList.remove('is-hidden');
+    qs('consent-view').classList.add('is-hidden');
+
+    // Initialize local calendar date inputs for both tabs
+    const syncInit = computePresetRange(7);
+    state.localScan.days = syncInit.days;
+    state.localScan.startDate = syncInit.startDate;
+    state.localScan.endDate = syncInit.endDate;
+    if (qs('sync-start-date')) qs('sync-start-date').value = syncInit.startDate;
+    if (qs('sync-end-date')) qs('sync-end-date').value = syncInit.endDate;
+
+    const remoteInit = computePresetRange(30);
+    state.remote.days = remoteInit.days;
+    state.remote.startDate = remoteInit.startDate;
+    state.remote.endDate = remoteInit.endDate;
+    if (qs('remote-start-date')) qs('remote-start-date').value = remoteInit.startDate;
+    if (qs('remote-end-date')) qs('remote-end-date').value = remoteInit.endDate;
+
+    bindControlCenterEvents();
+    connectSSE();
+
+    const hashTab = window.location.hash.replace(/^#/, '');
+    const queryTab = (params.get('tab') || '').trim();
+    const candidate = queryTab || hashTab || 'overview';
+    const initialTab = VALID_TABS.has(candidate) || candidate === 'privacy' ? candidate : 'overview';
+    if (initialTab !== 'overview') {
+      refreshStatusAndPending();
+    }
+    switchTab(initialTab);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrap);
+  } else {
+    bootstrap();
+  }
+})();

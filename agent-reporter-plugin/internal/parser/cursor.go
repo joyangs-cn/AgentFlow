@@ -3,6 +3,7 @@ package parser
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"modelreporter/agent-reporter/internal/model"
@@ -53,6 +54,10 @@ func parseCursor(opts Options, rawEvent string, payload map[string]any, now time
 	}
 
 	if hookEvent == model.EventPromptSubmit {
+		if strings.TrimSpace(prompt) == "" {
+			res.Emit = false
+			return nil
+		}
 		st.LastPromptUnixMs = now.UnixMilli()
 		st.TurnCount++
 	} else {

@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="pulseCoreBg" x1="110" y1="914" x2="914" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B132B"/>
+      <stop offset="36%" stop-color="#1E3A8A"/>
+      <stop offset="72%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+    <radialGradient id="pulseCoreGlow" cx="690" cy="314" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.44"/>
+      <stop offset="45%" stop-color="#22D3EE" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="nodeHalo" cx="704" cy="340" r="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.88"/>
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="bar1Grad" x1="392" y1="664" x2="392" y2="490" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="bar2Grad" x1="512" y1="664" x2="512" y2="408" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CCFBF1"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="bar3Grad" x1="632" y1="664" x2="632" y2="336" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A5F3FC"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <filter id="cardShadow" x="50" y="50" width="924" height="944" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#050D24" flood-opacity="0.42"/>
+    </filter>
+  </defs>
+
+  <g filter="url(#cardShadow)">
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#pulseCoreBg)"/>
+    <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#pulseCoreGlow)"/>
+    <rect x="105" y="105" width="814" height="814" rx="182" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="8"/>
+  </g>
+
+  <!-- Outer echo arc -->
+  <path d="M 347 276 A 288 288 0 1 0 773 634" stroke="#A5F3FC" stroke-opacity="0.24" stroke-width="12" stroke-linecap="round"/>
+
+  <!-- Primary orbital sync arc -->
+  <path d="M 633 284 A 258 258 0 1 0 752 420" stroke="#E0F2FE" stroke-opacity="0.92" stroke-width="28" stroke-linecap="round"/>
+
+  <!-- Glowing cyan orbital node at top-right -->
+  <circle cx="704" cy="340" r="72" fill="url(#nodeHalo)"/>
+  <circle cx="704" cy="340" r="32" fill="#67E8F9"/>
+  <circle cx="704" cy="340" r="14" fill="#FFFFFF" fill-opacity="0.95"/>
+
+  <!-- 3 ascending telemetry pulse columns -->
+  <rect x="356" y="490" width="72" height="174" rx="36" fill="url(#bar1Grad)"/>
+  <rect x="476" y="408" width="72" height="256" rx="36" fill="url(#bar2Grad)"/>
+  <rect x="596" y="336" width="72" height="328" rx="36" fill="url(#bar3Grad)"/>
+</svg>

@@ -761,3 +761,281 @@ func TestClaudeAndCodexLiveHookSessionTitlesAndIDs(t *testing.T) {
 		t.Fatalf("expected Codex fallback session_id cx-meta-99, got %q", cxRes.Event.SessionID)
 	}
 }
+
+func TestAntigravityFSSubagentsAndResolveRootConversationID(t *testing.T) {
+	userHome := t.TempDir()
+	ws := filepath.Join(userHome, "git", "ticketjs")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	sub1 := filepath.Join(userHome, ".gemini", "antigravity", "brain", "conv-root", ".system_generated", "subagents", "conv-child.json")
+	sub2 := filepath.Join(userHome, ".gemini", "antigravity", "brain", "conv-child", ".system_generated", "subagents", "conv-grandchild.json")
+	for _, p := range []string{sub1, sub2} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(sub1, []byte(`{"conversationId":"conv-child","subagentDescriptor":{"typeName":"worker","role":"Swarm Worker (core)"},"workspaceUris":["file://`+filepath.ToSlash(ws)+`"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sub2, []byte(`{"conversationId":"conv-grandchild","subagentDescriptor":{"typeName":"worker","role":"Verifier"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	meta := LoadAntigravityMetadata(userHome)
+	if meta.Conversations["conv-child"].ParentConversationID != "conv-root" || meta.Conversations["conv-child"].AgentName != "Swarm Worker (core)" {
+		t.Fatalf("expected FS subagent parent & role, got %+v", meta.Conversations["conv-child"])
+	}
+	if got := meta.ResolveRootConversationID("conv-grandchild"); got != "conv-root" {
+		t.Fatalf("ResolveRootConversationID(conv-grandchild) = %q, want conv-root", got)
+	}
+
+	// Cycle protection
+	meta.Conversations["cyc-a"] = AntigravityConversationMeta{ConversationID: "cyc-a", ParentConversationID: "cyc-b"}
+	meta.Conversations["cyc-b"] = AntigravityConversationMeta{ConversationID: "cyc-b", ParentConversationID: "cyc-a"}
+	if got := meta.ResolveRootConversationID("cyc-a"); got == "" {
+		t.Fatalf("expected non-empty cycle-protected result")
+	}
+
+	// LoadAntigravityConversationByID without sqlite3 finds FS subagent parent chain
+	byID := LoadAntigravityConversationByID(userHome, "conv-grandchild")
+	if got := byID.ResolveRootConversationID("conv-grandchild"); got != "conv-root" {
+		t.Fatalf("LoadAntigravityConversationByID root = %q, want conv-root", got)
+	}
+}
+
+func TestCodexResolveRootThreadAndParentMetaInHookAndSQLite(t *testing.T) {
+	sqliteBin, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 CLI not available")
+	}
+
+	home := t.TempDir()
+	userHome := t.TempDir()
+	store, _ := state.NewStore(home)
+	ws := filepath.Join(userHome, "repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Live hook extracts source.subagent.thread_spawn.parent_thread_id from session_meta
+	cxSubTx := filepath.Join(home, "cx-sub.jsonl")
+	if err := os.WriteFile(cxSubTx, []byte(strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-sub-1","cwd":"` + filepath.ToSlash(ws) + `","source":{"subagent":{"thread_spawn":{"parent_thread_id":"cx-root-1"}}}}}`,
+		`{"type":"event_msg","payload":{"type":"agent_message","message":"subagent result"}}`,
+	}, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := Parse(Options{
+		Agent:      model.AgentCodex,
+		RawEvent:   "Stop",
+		Stdin:      []byte(`{"session_id":"cx-sub-1","cwd":"` + filepath.ToSlash(ws) + `","transcript_path":"` + filepath.ToSlash(cxSubTx) + `"}`),
+		Config:     newTestConfig(),
+		StateStore: store,
+		Now:        fixedNow,
+		UserHome:   userHome,
+	})
+	if err != nil {
+		t.Fatalf("Codex subagent Parse failed: %v", err)
+	}
+	if res.Event.RawMeta["parent_thread_id"] != "cx-root-1" {
+		t.Fatalf("expected parent_thread_id=cx-root-1 in raw_meta, got %+v", res.Event.RawMeta)
+	}
+
+	// 2. SQLite attached_thread_parent_id + ResolveRootThreadID with cycle protection
+	dbPath := filepath.Join(userHome, ".codex", "state_5.sqlite")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sqlScript := `
+CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT, position INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER);
+CREATE TABLE project_roots (project_id TEXT, position INTEGER, path TEXT);
+CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT);
+CREATE TABLE threads (
+  id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER,
+  source TEXT, model_provider TEXT, cwd TEXT, title TEXT, tokens_used INTEGER,
+  model TEXT, git_origin_url TEXT, git_branch TEXT, archived INTEGER,
+  first_user_message TEXT, name TEXT, project_id TEXT, thread_source TEXT,
+  attached_thread_parent_id TEXT
+);
+INSERT INTO threads VALUES
+  ('t-root', '', 100, 200, 'vscode', 'openai', '` + filepath.ToSlash(ws) + `', 'Root', 100, 'gpt-5-codex', '', '', 0, 'Root', 'Root', NULL, 'user', ''),
+  ('t-attached', '', 100, 200, 'vscode', 'openai', '` + filepath.ToSlash(ws) + `', 'Attached', 50, 'gpt-5-codex', '', '', 0, 'Sub', 'Sub', NULL, 'subagent', 't-root'),
+  ('t-grand', '', 100, 200, '{"subagent":{"thread_spawn":{"parent_thread_id":"t-attached"}}}', 'openai', '` + filepath.ToSlash(ws) + `', 'Grand', 25, 'gpt-5-codex', '', '', 0, 'Grand', 'Grand', NULL, 'subagent', '');
+`
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sqliteBin, dbPath)
+	cmd.Stdin = strings.NewReader(sqlScript)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3 init failed: %v\n%s", err, string(out))
+	}
+
+	codexMeta := LoadCodexMetadata(userHome)
+	if got := codexMeta.ResolveRootThreadID("t-grand"); got != "t-root" {
+		t.Fatalf("ResolveRootThreadID(t-grand) = %q, want t-root", got)
+	}
+}
+
+func TestLiveSubagentFoldingAntigravityAndCodex(t *testing.T) {
+	home := t.TempDir()
+	userHome := t.TempDir()
+	store, _ := state.NewStore(home)
+
+	ws := filepath.Join(userHome, "git", "model-reporter")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Antigravity live subagent folds into root session & decodes workspaceUris file:// URI
+	subJSON := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-root-live", ".system_generated", "subagents", "ag-sub-live.json")
+	if err := os.MkdirAll(filepath.Dir(subJSON), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(subJSON, []byte(`{"conversationId":"ag-sub-live","subagentDescriptor":{"typeName":"worker","role":"Explorer"},"workspaceUris":["file://`+filepath.ToSlash(ws)+`"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	agRes, err := Parse(Options{
+		Agent:      model.AgentAntigravity,
+		RawEvent:   "PreInvocation",
+		Stdin:      []byte(`{"conversationId":"ag-sub-live","invocationNum":1,"lastUserInput":"Search API","workspaceUris":["file://` + filepath.ToSlash(ws) + `"]}`),
+		Config:     newTestConfig(),
+		StateStore: store,
+		Now:        fixedNow,
+		UserHome:   userHome,
+	})
+	if err != nil {
+		t.Fatalf("Antigravity live subagent Parse failed: %v", err)
+	}
+	if agRes.Event.SessionID != "ag-root-live" {
+		t.Fatalf("expected folded SessionID=ag-root-live, got %q", agRes.Event.SessionID)
+	}
+	if agRes.Event.RawMeta["subagent_session_id"] != "ag-sub-live" || agRes.Event.RawMeta["parent_conversation_id"] != "ag-root-live" {
+		t.Fatalf("expected subagent_session_id and parent_conversation_id in raw_meta, got %+v", agRes.Event.RawMeta)
+	}
+	if agRes.Event.Project.WorkspacePath != filepath.Clean(ws) {
+		t.Fatalf("expected decoded workspace path %q, got %q", filepath.Clean(ws), agRes.Event.Project.WorkspacePath)
+	}
+
+	// 2. Codex live subagent folds into root thread & sets subagent_session_id
+	cxSubTx := filepath.Join(home, "cx-sub-fold.jsonl")
+	if err := os.WriteFile(cxSubTx, []byte(strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-sub-fold","cwd":"` + filepath.ToSlash(ws) + `","source":{"subagent":{"thread_spawn":{"parent_thread_id":"cx-root-fold"}}}}}`,
+		`{"type":"event_msg","payload":{"type":"agent_message","message":"subagent finished"}}`,
+	}, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cxRes, err := Parse(Options{
+		Agent:      model.AgentCodex,
+		RawEvent:   "Stop",
+		Stdin:      []byte(`{"session_id":"cx-sub-fold","cwd":"` + filepath.ToSlash(ws) + `","transcript_path":"` + filepath.ToSlash(cxSubTx) + `"}`),
+		Config:     newTestConfig(),
+		StateStore: store,
+		Now:        fixedNow,
+		UserHome:   userHome,
+	})
+	if err != nil {
+		t.Fatalf("Codex live subagent Parse failed: %v", err)
+	}
+	if cxRes.Event.SessionID != "cx-root-fold" {
+		t.Fatalf("expected folded Codex SessionID=cx-root-fold, got %q", cxRes.Event.SessionID)
+	}
+	if cxRes.Event.RawMeta["subagent_session_id"] != "cx-sub-fold" || cxRes.Event.RawMeta["parent_thread_id"] != "cx-root-fold" {
+		t.Fatalf("expected subagent_session_id and parent_thread_id in raw_meta, got %+v", cxRes.Event.RawMeta)
+	}
+}
+
+func TestEmptyPromptSubmitSkippedAcrossAllAgents(t *testing.T) {
+	home := t.TempDir()
+	store, _ := state.NewStore(home)
+
+	cases := []struct {
+		agent    model.AgentType
+		rawEvent string
+		stdin    string
+	}{
+		{model.AgentClaude, "UserPromptSubmit", `{"session_id":"cl-empty","prompt":"   "}`},
+		{model.AgentClaude, "UserPromptSubmit", `{"session_id":"cl-cmd","prompt":"<command-name>/clear</command-name>"}`},
+		{model.AgentCodex, "UserPromptSubmit", `{"session_id":"cx-empty","prompt":""}`},
+		{model.AgentAntigravity, "PreInvocation", `{"conversationId":"ag-empty","invocationNum":1,"lastUserInput":"  "}`},
+		{model.AgentWorkBuddy, "UserPromptSubmit", `{"session_id":"wb-empty","prompt":"<system-reminder>sys</system-reminder>"}`},
+		{model.AgentCursor, "beforeSubmitPrompt", `{"conversation_id":"cur-empty","prompt":" \n\t "}`},
+	}
+
+	for _, tc := range cases {
+		res, err := Parse(Options{
+			Agent:      tc.agent,
+			RawEvent:   tc.rawEvent,
+			Stdin:      []byte(tc.stdin),
+			Config:     newTestConfig(),
+			StateStore: store,
+			Now:        fixedNow,
+			UserHome:   home,
+		})
+		if err != nil {
+			t.Fatalf("%s (%s) unexpected error: %v", tc.agent, tc.rawEvent, err)
+		}
+		if res.Emit || res.Event != nil {
+			t.Fatalf("%s (%s) expected Emit=false on empty prompt, got emit=%v ev=%+v", tc.agent, tc.rawEvent, res.Emit, res.Event)
+		}
+	}
+}
+
+func TestWorkBuddyPlaygroundEmptyTitleUsesChineseTempName(t *testing.T) {
+	userHome := t.TempDir()
+	playDir := filepath.Join(userHome, "WorkBuddy", "2026-12-04-17-30-00")
+	if err := os.MkdirAll(playDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	meta := &WorkBuddyMetadata{
+		Sessions: map[string]WorkBuddySessionMeta{
+			"wb-empty-title": {
+				SessionID:    "wb-empty-title",
+				CWD:          playDir,
+				IsPlayground: true,
+			},
+		},
+	}
+	proj, _ := meta.ResolveProject("wb-empty-title", playDir, "")
+	if proj.Key != "general" || proj.Name != "临时会话" {
+		t.Fatalf("expected Key=general Name=临时会话, got %+v", proj)
+	}
+}
+
+func TestDecodeFileURIAndWindowsWorkspaceNormalization(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"file:///c%3A/Users/alice/repo", filepath.Clean("c:/Users/alice/repo")},
+		{"/c:/Users/alice/repo", filepath.Clean("c:/Users/alice/repo")},
+		{"FILE:///D:/Work/app", filepath.Clean("D:/Work/app")},
+	}
+	for _, tc := range cases {
+		if got := DecodeFileURI(tc.raw); got != tc.want {
+			t.Fatalf("DecodeFileURI(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	home := t.TempDir()
+	store, _ := state.NewStore(home)
+	res, err := Parse(Options{
+		Agent:      model.AgentCursor,
+		RawEvent:   "beforeSubmitPrompt",
+		Stdin:      []byte(`{"conversation_id":"cur-uri","prompt":"Check URI","workspace_roots":["file:///c%3A/Users/alice/my-repo"]}`),
+		Config:     newTestConfig(),
+		StateStore: store,
+		Now:        fixedNow,
+		UserHome:   home,
+	})
+	if err != nil {
+		t.Fatalf("Parse cursor file:// URI failed: %v", err)
+	}
+	wantWS := filepath.Clean("c:/Users/alice/my-repo")
+	if res.Event.Project.WorkspacePath != wantWS || res.Event.Project.Name != "my-repo" {
+		t.Fatalf("unexpected decoded project: %+v", res.Event.Project)
+	}
+}

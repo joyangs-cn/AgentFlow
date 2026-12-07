@@ -10,7 +10,7 @@ import { createApiHandler } from './api.js';
  */
 export function startServer(overrides = {}) {
   const config = loadConfig(overrides);
-  const repo = openDatabase(config.dbPath);
+  const repo = openDatabase(config.dbPath, { artifactsDir: config.artifactsDir });
   const adminInit = config.authEnabled
     ? repo.ensureDefaultAdmin({
         username: config.adminUsername,

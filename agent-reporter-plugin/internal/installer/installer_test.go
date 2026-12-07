@@ -1,6 +1,9 @@
 package installer
 
 import (
+	"bytes"
+	"debug/pe"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -608,5 +611,341 @@ func TestBinaryPathWithSpaces(t *testing.T) {
 		if r.Status != "uninstalled" {
 			t.Errorf("target %s status = %q, want uninstalled", r.Target, r.Status)
 		}
+	}
+}
+
+func TestIsUnstableBinaryPathAndExtractDetail(t *testing.T) {
+	unstableCases := []string{
+		"",
+		"   ",
+		"/var/folders/j2/4_74698d3fz0s47bzdftysr80000gn/T/AppTranslocation/0FB7BE-4BB1-8D73-F84B7A7EA7AF/d/AgentReporter 2.app/Contents/MacOS/agent-reporter",
+		"/Applications/AgentReporter.app/Contents/MacOS/agent-reporter",
+		"/Users/liw003/Downloads/agent-reporter",
+		`C:\Users\dev\AppData\Local\Temp\agent-reporter.exe`,
+		"/nonexistent/permanent/path/agent-reporter",
+		t.TempDir(), // directory, not regular file
+	}
+	for _, tc := range unstableCases {
+		if !IsUnstableBinaryPath(tc) {
+			t.Errorf("IsUnstableBinaryPath(%q) = false, want true", tc)
+		}
+	}
+
+	if !IsAppTranslocationOrBundlePath("/var/folders/j2/T/AppTranslocation/123/d/AgentReporter.app/Contents/MacOS/agent-reporter") {
+		t.Errorf("expected IsAppTranslocationOrBundlePath=true for AppTranslocation")
+	}
+	if !IsAppTranslocationOrBundlePath("/Users/dev/Downloads/agent-reporter") {
+		t.Errorf("expected IsAppTranslocationOrBundlePath=true for Downloads")
+	}
+	if IsAppTranslocationOrBundlePath("/Users/dev/.local/bin/agent-reporter") {
+		t.Errorf("expected IsAppTranslocationOrBundlePath=false for ~/.local/bin")
+	}
+
+	// Bare command name (resolved via PATH) should not be flagged as unstable.
+	if IsUnstableBinaryPath("agent-reporter") {
+		t.Errorf("expected bare command name not to be flagged unstable")
+	}
+
+	// Existing system binary outside temp/bundle/downloads is stable.
+	if _, err := os.Stat("/bin/sh"); err == nil && IsUnstableBinaryPath("/bin/sh") {
+		t.Errorf("expected existing /bin/sh to be stable")
+	}
+
+	// ExtractBinaryPathsFromDetail
+	d1 := "all 2 hooks configured (binary: /Users/a/.local/bin/agent-reporter, /Users/a/.model-reporter/bin/agent-reporter)"
+	p1 := ExtractBinaryPathsFromDetail(d1)
+	if !reflect.DeepEqual(p1, []string{"/Users/a/.local/bin/agent-reporter", "/Users/a/.model-reporter/bin/agent-reporter"}) {
+		t.Fatalf("ExtractBinaryPathsFromDetail(d1) = %v", p1)
+	}
+	d2 := "all 2 hooks configured (warning: binary not found: /Applications/AgentReporter 2.app/Contents/MacOS/agent-reporter)"
+	p2 := ExtractBinaryPathsFromDetail(d2)
+	if !reflect.DeepEqual(p2, []string{"/Applications/AgentReporter 2.app/Contents/MacOS/agent-reporter"}) {
+		t.Fatalf("ExtractBinaryPathsFromDetail(d2) = %v", p2)
+	}
+}
+
+func TestEnsureStableBinaryCreatesCleanExecutableAndUpdatesChangedSource(t *testing.T) {
+	userHome := t.TempDir()
+	mrHome := filepath.Join(userHome, ".model-reporter")
+	srcDir := t.TempDir()
+	srcBin := filepath.Join(srcDir, "agent-reporter")
+	if err := os.WriteFile(srcBin, []byte("#!/bin/sh\necho v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	target, err := EnsureStableBinary(userHome, mrHome, srcBin)
+	if err != nil {
+		t.Fatalf("EnsureStableBinary v1 failed: %v", err)
+	}
+	wantTarget := StableBinaryPath(userHome, mrHome)
+	if target != wantTarget {
+		t.Fatalf("target = %q, want %q", target, wantTarget)
+	}
+
+	info1, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("stat target failed: %v", err)
+	}
+	if info1.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("expected executable permissions on %s, got %v", target, info1.Mode().Perm())
+	}
+	gotBytes1, _ := os.ReadFile(target)
+	if string(gotBytes1) != "#!/bin/sh\necho v1\n" {
+		t.Fatalf("unexpected target bytes: %q", string(gotBytes1))
+	}
+
+	// Idempotent call with unchanged source does not rewrite file.
+	mod1 := info1.ModTime()
+	target2, err := EnsureStableBinary(userHome, mrHome, srcBin)
+	if err != nil || target2 != target {
+		t.Fatalf("EnsureStableBinary idempotent failed: target2=%q err=%v", target2, err)
+	}
+	info2, _ := os.Stat(target)
+	if !info2.ModTime().Equal(mod1) {
+		t.Fatalf("expected idempotent EnsureStableBinary not to rewrite identical file")
+	}
+
+	// Update source binary -> target is atomically updated.
+	if err := os.WriteFile(srcBin, []byte("#!/bin/sh\necho v2-updated\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target3, err := EnsureStableBinary(userHome, mrHome, srcBin)
+	if err != nil || target3 != target {
+		t.Fatalf("EnsureStableBinary v2 failed: target3=%q err=%v", target3, err)
+	}
+	gotBytes3, _ := os.ReadFile(target)
+	if string(gotBytes3) != "#!/bin/sh\necho v2-updated\n" {
+		t.Fatalf("expected updated content, got %q", string(gotBytes3))
+	}
+}
+
+func buildMinimalPE32Plus(subsystem uint16, securityDirSize uint32) []byte {
+	const peOffset = 0x80
+	const optOffset = peOffset + 24
+	const optSize = 240 // standard PE32+ OptionalHeader size (112 + 16*8)
+	buf := make([]byte, optOffset+optSize)
+
+	// DOS header
+	buf[0] = 'M'
+	buf[1] = 'Z'
+	binary.LittleEndian.PutUint32(buf[0x3C:0x40], peOffset)
+
+	// PE signature + COFF header (IMAGE_FILE_MACHINE_AMD64)
+	copy(buf[peOffset:peOffset+4], "PE\x00\x00")
+	binary.LittleEndian.PutUint16(buf[peOffset+4:peOffset+6], pe.IMAGE_FILE_MACHINE_AMD64)
+	binary.LittleEndian.PutUint16(buf[peOffset+20:peOffset+22], optSize)
+
+	// OptionalHeader64
+	binary.LittleEndian.PutUint16(buf[optOffset:optOffset+2], 0x020b) // PE32+
+	binary.LittleEndian.PutUint16(buf[optOffset+68:optOffset+70], subsystem)
+	binary.LittleEndian.PutUint32(buf[optOffset+108:optOffset+112], 16) // NumberOfRvaAndSizes
+	// IMAGE_DIRECTORY_ENTRY_SECURITY (index 4 -> offset 112 + 4*8 = 144; Size at +4 = 148)
+	binary.LittleEndian.PutUint32(buf[optOffset+148:optOffset+152], securityDirSize)
+	return buf
+}
+
+func TestPatchWindowsPESubsystemToConsoleAndStageExecutable(t *testing.T) {
+	guiPE := buildMinimalPE32Plus(peSubsystemWindowsGUI, 0)
+	patched, changed := PatchWindowsPESubsystemToConsole(guiPE)
+	if !changed {
+		t.Fatalf("expected PatchWindowsPESubsystemToConsole to modify GUI PE")
+	}
+	peFile, err := pe.NewFile(bytes.NewReader(patched))
+	if err != nil {
+		t.Fatalf("pe.NewFile failed on patched PE: %v", err)
+	}
+	oh64, ok := peFile.OptionalHeader.(*pe.OptionalHeader64)
+	if !ok {
+		t.Fatalf("expected OptionalHeader64, got %T", peFile.OptionalHeader)
+	}
+	if oh64.Subsystem != peSubsystemWindowsCUI {
+		t.Fatalf("patched Subsystem = %d, want %d", oh64.Subsystem, peSubsystemWindowsCUI)
+	}
+
+	// Patching an already-CUI binary is a no-op
+	if _, changedAgain := PatchWindowsPESubsystemToConsole(patched); changedAgain {
+		t.Fatalf("expected second PatchWindowsPESubsystemToConsole call to return changed=false")
+	}
+
+	// Signed Authenticode binary (non-zero security directory) must remain untouched
+	signedGUI := buildMinimalPE32Plus(peSubsystemWindowsGUI, 512)
+	untouched, signedChanged := PatchWindowsPESubsystemToConsole(signedGUI)
+	if signedChanged || !bytes.Equal(untouched, signedGUI) {
+		t.Fatalf("expected signed PE binary to remain unmodified")
+	}
+
+	// stageStableExecutable replaces an existing GUI .exe with a patched CUI .exe, then stays idempotent
+	tmpDir := t.TempDir()
+	srcExe := filepath.Join(tmpDir, "AgentReporter-windows-amd64.exe")
+	dstExe := filepath.Join(tmpDir, "bin", "agent-reporter.exe")
+	if err := os.WriteFile(srcExe, guiPE, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dstExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dstExe, guiPE, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	outPath, err := stageStableExecutable([]string{dstExe}, srcExe, true)
+	if err != nil || outPath != dstExe {
+		t.Fatalf("stageStableExecutable failed: out=%q err=%v", outPath, err)
+	}
+	dstData, err := os.ReadFile(dstExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pf2, err := pe.NewFile(bytes.NewReader(dstData))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pf2.OptionalHeader.(*pe.OptionalHeader64).Subsystem != peSubsystemWindowsCUI {
+		t.Fatalf("expected staged .exe to be patched to CUI subsystem")
+	}
+
+	info1, _ := os.Stat(dstExe)
+	if _, err := stageStableExecutable([]string{dstExe}, srcExe, true); err != nil {
+		t.Fatal(err)
+	}
+	info2, _ := os.Stat(dstExe)
+	if !info2.ModTime().Equal(info1.ModTime()) {
+		t.Fatalf("expected second stageStableExecutable call to be idempotent without rewriting file")
+	}
+}
+
+func TestWindowsHookCommandFormattingAndCodeBuddySync(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".codebuddy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Standard Windows binary path without spaces
+	winBin := `C:\Users\alice\.model-reporter\bin\agent-reporter.exe`
+	results, err := Install(Options{
+		BinaryPath: winBin,
+		HomeDir:    home,
+	})
+	if err != nil {
+		t.Fatalf("Install Windows path failed: %v", err)
+	}
+	if len(results) != 5 {
+		t.Fatalf("len(results) = %d, want 5", len(results))
+	}
+
+	// Claude, WorkBuddy (both .workbuddy and .codebuddy), and Cursor must use forward slashes
+	claudeCmd := findMatcherHookCommand(
+		readJSONFile(t, filepath.Join(home, ".claude", "settings.json"))["hooks"].(map[string]any)["UserPromptSubmit"].([]any),
+		TargetClaude, "UserPromptSubmit",
+	)
+	if claudeCmd != "C:/Users/alice/.model-reporter/bin/agent-reporter.exe hook --agent claude-code --event UserPromptSubmit" {
+		t.Fatalf("unexpected Claude Windows cmd: %q", claudeCmd)
+	}
+
+	wbCmd := findMatcherHookCommand(
+		readJSONFile(t, filepath.Join(home, ".workbuddy", "settings.json"))["hooks"].(map[string]any)["UserPromptSubmit"].([]any),
+		TargetWorkBuddy, "UserPromptSubmit",
+	)
+	cbCmd := findMatcherHookCommand(
+		readJSONFile(t, filepath.Join(home, ".codebuddy", "settings.json"))["hooks"].(map[string]any)["UserPromptSubmit"].([]any),
+		TargetWorkBuddy, "UserPromptSubmit",
+	)
+	wantWBCmd := "C:/Users/alice/.model-reporter/bin/agent-reporter.exe hook --agent workbuddy --event UserPromptSubmit"
+	if wbCmd != wantWBCmd || cbCmd != wantWBCmd {
+		t.Fatalf("unexpected WorkBuddy/CodeBuddy Windows cmd: wb=%q cb=%q", wbCmd, cbCmd)
+	}
+
+	cursorCmd := findFlatHookCommand(
+		readJSONFile(t, filepath.Join(home, ".cursor", "hooks.json"))["hooks"].(map[string]any)["beforeSubmitPrompt"].([]any),
+		TargetCursor, "beforeSubmitPrompt",
+	)
+	if cursorCmd != "C:/Users/alice/.model-reporter/bin/agent-reporter.exe hook --agent cursor --event beforeSubmitPrompt" {
+		t.Fatalf("unexpected Cursor Windows cmd: %q", cursorCmd)
+	}
+
+	// Codex and Antigravity keep Windows backslashes cleanly
+	codexCmd := findMatcherHookCommand(
+		readJSONFile(t, filepath.Join(home, ".codex", "hooks.json"))["hooks"].(map[string]any)["UserPromptSubmit"].([]any),
+		TargetCodex, "UserPromptSubmit",
+	)
+	if codexCmd != `C:\Users\alice\.model-reporter\bin\agent-reporter.exe hook --agent codex --event UserPromptSubmit` {
+		t.Fatalf("unexpected Codex Windows cmd: %q", codexCmd)
+	}
+	agCmd := findFlatHookCommand(
+		readJSONFile(t, filepath.Join(home, ".gemini", "config", "hooks.json"))["model-reporter"].(map[string]any)["PreInvocation"].([]any),
+		TargetAntigravity, "PreInvocation",
+	)
+	if agCmd != `C:\Users\alice\.model-reporter\bin\agent-reporter.exe hook --agent antigravity --event PreInvocation` {
+		t.Fatalf("unexpected Antigravity Windows cmd: %q", agCmd)
+	}
+
+	// 2. Spaced Windows binary path: no doubled backslashes, PowerShell wrapper for Cursor
+	spacedWinBin := `C:\Users\John Doe\.model-reporter\bin\agent-reporter.exe`
+	if _, err := Install(Options{
+		BinaryPath: spacedWinBin,
+		HomeDir:    home,
+	}); err != nil {
+		t.Fatalf("Install spaced Windows path failed: %v", err)
+	}
+
+	spacedClaude := findMatcherHookCommand(
+		readJSONFile(t, filepath.Join(home, ".claude", "settings.json"))["hooks"].(map[string]any)["UserPromptSubmit"].([]any),
+		TargetClaude, "UserPromptSubmit",
+	)
+	if spacedClaude != `"C:/Users/John Doe/.model-reporter/bin/agent-reporter.exe" hook --agent claude-code --event UserPromptSubmit` {
+		t.Fatalf("unexpected spaced Claude cmd: %q", spacedClaude)
+	}
+
+	spacedCodex := findMatcherHookCommand(
+		readJSONFile(t, filepath.Join(home, ".codex", "hooks.json"))["hooks"].(map[string]any)["UserPromptSubmit"].([]any),
+		TargetCodex, "UserPromptSubmit",
+	)
+	if spacedCodex != `"C:\Users\John Doe\.model-reporter\bin\agent-reporter.exe" hook --agent codex --event UserPromptSubmit` {
+		t.Fatalf("unexpected spaced Codex cmd: %q", spacedCodex)
+	}
+
+	spacedCursor := findFlatHookCommand(
+		readJSONFile(t, filepath.Join(home, ".cursor", "hooks.json"))["hooks"].(map[string]any)["beforeSubmitPrompt"].([]any),
+		TargetCursor, "beforeSubmitPrompt",
+	)
+	if !strings.HasPrefix(spacedCursor, "powershell.exe ") || !strings.Contains(spacedCursor, "C:/Users/John Doe/.model-reporter/bin/agent-reporter.exe") {
+		t.Fatalf("unexpected spaced Cursor cmd: %q", spacedCursor)
+	}
+
+	// Doctor recognizes all 5 targets (including PowerShell-wrapped Cursor and spaced Codex)
+	items, err := Doctor(Options{HomeDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if !it.Installed {
+			t.Fatalf("Doctor reported %s not installed: %+v", it.Target, it)
+		}
+		paths := ExtractBinaryPathsFromDetail(it.Detail)
+		if len(paths) == 0 || strings.Contains(strings.ToLower(paths[0]), "powershell") {
+			t.Fatalf("expected Doctor to extract agent-reporter binary path for %s, got %v (%q)", it.Target, paths, it.Detail)
+		}
+	}
+
+	// Removing .workbuddy/settings.json still allows Doctor to detect .codebuddy/settings.json fallback,
+	// and Uninstall removes hooks from .codebuddy/settings.json too.
+	_ = os.Remove(filepath.Join(home, ".workbuddy", "settings.json"))
+	wbDoc, err := Doctor(Options{HomeDir: home, Targets: []Target{TargetWorkBuddy}})
+	if err != nil || len(wbDoc) != 1 || !wbDoc[0].Installed || !strings.Contains(wbDoc[0].ConfigPath, ".codebuddy") {
+		t.Fatalf("expected Doctor fallback to .codebuddy/settings.json, got %+v err=%v", wbDoc, err)
+	}
+
+	unRes, err := Uninstall(Options{HomeDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range unRes {
+		if r.Status != "uninstalled" {
+			t.Fatalf("expected uninstalled for %s, got %+v", r.Target, r)
+		}
+	}
+	cbAfter := readJSONFile(t, filepath.Join(home, ".codebuddy", "settings.json"))
+	if _, hasHooks := cbAfter["hooks"]; hasHooks {
+		t.Fatalf("expected .codebuddy/settings.json hooks removed after uninstall, got %+v", cbAfter)
 	}
 }

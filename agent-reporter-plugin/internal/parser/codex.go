@@ -27,6 +27,10 @@ func parseCodex(opts Options, rawEvent string, payload map[string]any, now time.
 	var tokens model.TokenUsage
 	var toolsUsed []string
 	var filesTouched []string
+	parentThreadID := firstStr(payload, "parent_thread_id", "parentThreadId")
+	if parentThreadID == "" && payload["source"] != nil {
+		parentThreadID = ExtractCodexParentThreadID(payload["source"])
+	}
 
 	key := stateKey(sessionID, transcriptPath)
 	st := loadState(opts.StateStore, model.AgentCodex, key)
@@ -45,6 +49,10 @@ func parseCodex(opts Options, rawEvent string, payload map[string]any, now time.
 	}
 
 	if hookEvent == model.EventPromptSubmit {
+		if strings.TrimSpace(prompt) == "" {
+			res.Emit = false
+			return nil
+		}
 		st.LastPromptUnixMs = now.UnixMilli()
 		st.TurnCount++
 	} else {
@@ -71,9 +79,18 @@ func parseCodex(opts Options, rawEvent string, payload map[string]any, now time.
 
 				switch entryType {
 				case "session_meta", "turn_context":
-					if entryType == "session_meta" && sessionID == "" {
-						if id := firstStr(p, "id", "session_id"); id != "" {
-							sessionID = id
+					if entryType == "session_meta" {
+						if sessionID == "" {
+							if id := firstStr(p, "id", "session_id"); id != "" {
+								sessionID = id
+							}
+						}
+						if parentThreadID == "" {
+							if pid := ExtractCodexParentThreadID(p["source"]); pid != "" {
+								parentThreadID = pid
+							} else if pid := firstStr(p, "parent_thread_id", "parentThreadId"); pid != "" {
+								parentThreadID = pid
+							}
 						}
 					}
 					if m := firstStr(p, "model"); m != "" {
@@ -198,14 +215,96 @@ func parseCodex(opts Options, rawEvent string, payload map[string]any, now time.
 		opts.Config,
 		now,
 	)
-	codexMeta := LoadCodexProjects(resolveUserHome(opts.UserHome))
+	userHome := resolveUserHome(opts.UserHome)
+	codexMeta := LoadCodexProjects(userHome)
 	proj, tm := codexMeta.ResolveProject(sessionID, workspacePath)
 	ev.Project = proj
 	if tm.Name != "" {
 		ev.RawMeta["conversation_title"] = tm.Name
 	}
+	if parentThreadID == "" && transcriptPath != "" {
+		parentThreadID = readCodexParentFromSessionMetaFile(transcriptPath)
+	}
+	if parentThreadID == "" {
+		if tm.ParentThreadID != "" {
+			parentThreadID = tm.ParentThreadID
+		} else {
+			parentThreadID = codexMeta.ParentByChild[sessionID]
+		}
+	}
+
+	var fullMeta *CodexMetadata
+	if userHome != "" && (parentThreadID != "" || codexMeta.StateDBPath != "") {
+		fullMeta = LoadCodexMetadata(userHome)
+		if parentThreadID == "" && sessionID != "" {
+			if p := fullMeta.Threads[sessionID].ParentThreadID; p != "" {
+				parentThreadID = p
+			} else if p := fullMeta.ParentByChild[sessionID]; p != "" {
+				parentThreadID = p
+			}
+		}
+	}
+
+	if parentThreadID != "" && parentThreadID != sessionID {
+		ev.RawMeta["parent_thread_id"] = parentThreadID
+		if sessionID != "" {
+			rootID := parentThreadID
+			if fullMeta != nil {
+				if r := fullMeta.ResolveRootThreadID(sessionID); r != "" && r != sessionID {
+					rootID = r
+				}
+			}
+			if rootID != "" && rootID != sessionID {
+				ev.SessionID = rootID
+				ev.RawMeta["subagent_session_id"] = sessionID
+				if fullMeta != nil && (ev.Project.WorkspacePath == "" || ev.Project.Key == "general") {
+					rootProj, _ := fullMeta.ResolveProject(rootID, workspacePath)
+					if rootProj.WorkspacePath != "" || (rootProj.Key != "" && rootProj.Key != "general") {
+						ev.Project = rootProj
+					}
+				}
+				ev.EventUID = buildDeterministicEventUID(
+					ev.AgentType,
+					ev.HookEvent,
+					rootID,
+					"sub:"+sessionID+":"+turnID,
+					ev.Timestamp,
+					ev.Prompt,
+					ev.ResponseSummary,
+				)
+			}
+		}
+	}
 	res.Event = ev
 	return nil
+}
+
+func readCodexParentFromSessionMetaFile(transcriptPath string) string {
+	lines, _, err := readTranscriptDelta(transcriptPath, 0)
+	if err != nil {
+		return ""
+	}
+	limit := min(len(lines), 8)
+	for _, line := range lines[:limit] {
+		var entry map[string]any
+		if json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		if firstStr(entry, "type") != "session_meta" {
+			continue
+		}
+		p := mapVal(entry, "payload")
+		if p == nil {
+			p = entry
+		}
+		if pid := ExtractCodexParentThreadID(p["source"]); pid != "" {
+			return pid
+		}
+		if pid := firstStr(p, "parent_thread_id", "parentThreadId"); pid != "" {
+			return pid
+		}
+	}
+	return ""
 }
 
 func isCodexInjectedBoilerplate(text string) bool {

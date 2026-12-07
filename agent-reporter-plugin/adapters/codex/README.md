@@ -1,6 +1,6 @@
 # Codex Adapter (`model-reporter`)
 
-Native hook bundle for **OpenAI Codex CLI** integration with **ModelReporter**.
+Native hook bundle for **OpenAI Codex CLI** integration with **AgentReporter**.
 
 ## Included Files
 

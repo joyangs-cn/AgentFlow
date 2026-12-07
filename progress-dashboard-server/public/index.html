@@ -3,112 +3,222 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ModelReporter · 企业级 AI Coding 效能与研发进度平台</title>
-  <link rel="stylesheet" href="/styles.css?v=20261202-1" />
+  <title>AgentReporter · AI 编程会话桌面控制中心与团队效能平台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='6' y1='58' x2='58' y2='6' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%230B132B'/%3E%3Cstop offset='38%25' stop-color='%231E3A8A'/%3E%3Cstop offset='72%25' stop-color='%232563EB'/%3E%3Cstop offset='100%25' stop-color='%2306B6D4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='4' y='4' width='56' height='56' rx='14' fill='url(%23g)'/%3E%3Cpath d='M40 17 A17 17 0 1 0 48 26' stroke='%23E0F2FE' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='45' cy='21' r='3.5' fill='%2367E8F9'/%3E%3Crect x='21' y='31' width='5.2' height='12' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='29.4' y='25' width='5.2' height='18' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='37.8' y='20' width='5.2' height='23' rx='2.6' fill='%23FFFFFF'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css?v=20261204-7" />
 </head>
 <body>
-  <!-- ==================== 未登录首页 (#landing-page · Apple 官网风格) ==================== -->
+  <!-- ==================== 未登录首页 (#landing-page · Desktop Product) ==================== -->
   <div id="landing-page" class="landing-page apple-landing">
     <header class="apple-nav">
       <div class="apple-nav-inner">
         <a href="#landing-hero" class="apple-brand">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect x="2" y="2" width="20" height="20" rx="6" fill="url(#mr-landing-grad)" />
-            <path d="M7 14.5L10.2 11.2L13 13.5L17 8.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-            <circle cx="17" cy="8.5" r="1.5" fill="#FFFFFF" />
+          <svg width="22" height="22" viewBox="0 0 64 64" fill="none" aria-hidden="true">
             <defs>
-              <linearGradient id="mr-landing-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#0071E3" />
-                <stop offset="1" stop-color="#4F46E5" />
+              <linearGradient id="mr-landing-grad" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0B132B" />
+                <stop offset="38%" stop-color="#1E3A8A" />
+                <stop offset="72%" stop-color="#2563EB" />
+                <stop offset="100%" stop-color="#06B6D4" />
               </linearGradient>
             </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#mr-landing-grad)" />
+            <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5" />
+            <path d="M40 16.5 A17.5 17.5 0 1 0 48.5 26" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round" />
+            <circle cx="45" cy="20.5" r="3.4" fill="#67E8F9" />
+            <circle cx="45" cy="20.5" r="1.5" fill="#FFFFFF" />
+            <rect x="20.5" y="31" width="5.2" height="12.5" rx="2.6" fill="#FFFFFF" />
+            <rect x="29.4" y="25" width="5.2" height="18.5" rx="2.6" fill="#FFFFFF" />
+            <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF" />
           </svg>
-          <span>ModelReporter</span>
+          <span>AgentReporter</span>
         </a>
 
         <nav class="apple-nav-links" aria-label="首页导航">
-          <a href="#landing-quickstart">快速开始</a>
-          <a href="#landing-agents">五大智能体</a>
-          <a href="#landing-architecture">协同与安全</a>
+          <a href="#landing-features">客户端功能</a>
+          <a href="#landing-agents">支持工具</a>
+          <a href="#landing-downloads">全平台下载</a>
         </nav>
 
         <div class="apple-nav-actions">
-          <button type="button" id="btn-open-login" class="btn-apple-pill btn-apple-sm">登录</button>
+          <button type="button" id="btn-open-login" class="btn-apple-pill btn-apple-sm">管理后台</button>
         </div>
       </div>
     </header>
 
     <main class="apple-main">
-      <!-- Hero 首屏正中：显眼展示 Install + Login 教程 -->
+      <!-- Hero 首屏正中：桌面客户端产品介绍 + 直接下载 + 桌面 UI 视觉预览 -->
       <section id="landing-hero" class="apple-hero">
         <div class="apple-hero-inner">
-          <p class="apple-eyebrow">agent-reporter · 零依赖企业级 AI 研发观测插件</p>
-          <h1 class="apple-hero-title">两步接入。<br />团队 AI 进度，即刻同步。</h1>
+          <p class="apple-eyebrow">AgentReporter Desktop · macOS &amp; Windows 原生客户端</p>
+          <h1 class="apple-hero-title">AI 编程会话，桌面端一站掌控。</h1>
           <p class="apple-hero-sub">
-            原生支持 Claude Code、Codex、Antigravity、WorkBuddy 与 Cursor。<br />
-            一条命令安装，一次网页授权登录即可导入个人 API Key 并自动同步最近 30 天本地会话。
+            常驻 macOS 顶部菜单栏与 Windows 右下角系统托盘。集新会话实时弹窗授权、本地与云端三层树形管理、Token 消耗占比看板与一键分享外链于一体。
           </p>
 
           <div class="apple-hero-cta">
-            <button type="button" id="btn-hero-login" class="btn-apple-pill btn-apple-lg">登录管理看板</button>
-            <a href="#landing-agents" class="apple-link-cta">了解五大智能体 &rsaquo;</a>
+            <a id="landing-primary-download" href="/downloads/AgentReporter-macos.dmg" download class="btn-apple-pill btn-apple-lg">
+              下载 macOS 客户端 (.dmg)
+            </a>
+          </div>
+          <div class="landing-secondary-links">
+            <a href="/downloads/AgentReporter-macos.dmg" download>macOS (.dmg)</a>
+            <span aria-hidden="true">·</span>
+            <a href="/downloads/AgentReporter-windows-amd64.exe" download>Windows (.exe)</a>
+            <span aria-hidden="true">·</span>
+            <a href="#landing-downloads">Linux CLI</a>
+            <span aria-hidden="true">·</span>
+            <button type="button" id="btn-hero-login" class="landing-inline-btn">管理后台登录</button>
           </div>
 
-          <!-- 首屏显眼交互终端卡片：1. Install + 2. Login -->
-          <div id="landing-quickstart" class="apple-terminal-card" aria-label="Install 与 Login 快速接入终端">
-            <div class="apple-term-bar">
-              <div class="apple-term-dots" aria-hidden="true">
-                <span class="dot-red"></span>
-                <span class="dot-yellow"></span>
-                <span class="dot-green"></span>
+          <!-- 桌面客户端 UI 视觉展示 -->
+          <div class="desktop-client-showcase" aria-label="AgentReporter 桌面客户端界面预览">
+            <div class="showcase-window">
+              <div class="showcase-titlebar">
+                <div class="apple-term-dots" aria-hidden="true">
+                  <span class="dot-red"></span>
+                  <span class="dot-yellow"></span>
+                  <span class="dot-green"></span>
+                </div>
+                <span class="showcase-title-text">AgentReporter Desktop · 控制中心</span>
+                <span class="showcase-status-pill">已连接云端 · 5 工具监听中</span>
               </div>
-              <div class="apple-os-pills" role="tablist" aria-label="选择操作系统与架构">
-                <button type="button" class="apple-os-pill landing-os-btn is-active" role="tab" data-os="darwin-arm64">macOS (M 系列)</button>
-                <button type="button" class="apple-os-pill landing-os-btn" role="tab" data-os="darwin-amd64">macOS (Intel)</button>
-                <button type="button" class="apple-os-pill landing-os-btn" role="tab" data-os="linux-amd64">Linux (x64)</button>
-                <button type="button" class="apple-os-pill landing-os-btn" role="tab" data-os="windows">Windows</button>
+
+              <div class="showcase-body">
+                <aside class="showcase-sidebar" aria-hidden="true">
+                  <div class="showcase-nav-item is-active">概览</div>
+                  <div class="showcase-nav-item">本地会话</div>
+                  <div class="showcase-nav-item">云端会话</div>
+                  <div class="showcase-nav-item">设置</div>
+                  <div class="showcase-sidebar-switches">
+                    <div class="showcase-sw-row"><span>Claude Code</span><span class="sw-on"></span></div>
+                    <div class="showcase-sw-row"><span>Codex</span><span class="sw-on"></span></div>
+                    <div class="showcase-sw-row"><span>Antigravity</span><span class="sw-on"></span></div>
+                    <div class="showcase-sw-row"><span>Cursor</span><span class="sw-on"></span></div>
+                    <div class="showcase-sw-row"><span>WorkBuddy</span><span class="sw-off"></span></div>
+                  </div>
+                </aside>
+
+                <div class="showcase-canvas">
+                  <div class="showcase-kpi-row">
+                    <div class="showcase-kpi">
+                      <span>本月 Token 消耗</span>
+                      <strong>1.48M</strong>
+                    </div>
+                    <div class="showcase-kpi">
+                      <span>已同步会话</span>
+                      <strong>42 个</strong>
+                    </div>
+                    <div class="showcase-kpi">
+                      <span>活跃项目</span>
+                      <strong>8 个</strong>
+                    </div>
+                  </div>
+
+                  <div class="showcase-split">
+                    <div class="showcase-tree-card">
+                      <div class="showcase-card-title">本地 / 云端三层会话树</div>
+                      <div class="showcase-tree-line">▾ <strong>Claude Code</strong> <em>18 会话</em></div>
+                      <div class="showcase-tree-line indent-1">▾ <strong>order-center</strong> <em>允许自动同步</em></div>
+                      <div class="showcase-tree-line indent-2">☑ 支付超时重试幂等设计 · 14 轮</div>
+                      <div class="showcase-tree-line indent-2">☑ 结算页单元测试补全 · 8 轮</div>
+                      <div class="showcase-tree-line indent-1">▸ <strong>admin-portal</strong> <em>6 会话</em></div>
+                    </div>
+
+                    <div class="showcase-donut-card">
+                      <div class="showcase-card-title">AI 工具占比</div>
+                      <div class="showcase-donut-wrap">
+                        <svg width="78" height="78" viewBox="0 0 36 36" aria-hidden="true">
+                          <circle cx="18" cy="18" r="14" fill="none" stroke="#e2e8f0" stroke-width="5" />
+                          <circle cx="18" cy="18" r="14" fill="none" stroke="#ea580c" stroke-width="5" stroke-dasharray="40 48" stroke-dashoffset="0" />
+                          <circle cx="18" cy="18" r="14" fill="none" stroke="#2563eb" stroke-width="5" stroke-dasharray="28 60" stroke-dashoffset="-40" />
+                          <circle cx="18" cy="18" r="14" fill="none" stroke="#059669" stroke-width="5" stroke-dasharray="20 68" stroke-dashoffset="-68" />
+                        </svg>
+                        <div class="showcase-donut-legend">
+                          <span><i style="background:#ea580c"></i>Claude 45%</span>
+                          <span><i style="background:#2563eb"></i>Antigravity 32%</span>
+                          <span><i style="background:#059669"></i>Codex 23%</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div class="apple-term-body">
-              <div class="apple-term-step">
-                <div class="apple-term-step-head">
-                  <div class="apple-term-step-meta">
-                    <span class="apple-step-tag">第 1 步</span>
-                    <strong>安装插件并注入本地智能体（Install）</strong>
-                  </div>
-                  <button type="button" class="apple-copy-btn btn-copy-cmd" data-copy-target="landing-cmd-install">复制命令</button>
-                </div>
-                <pre class="apple-term-code"><code id="landing-cmd-install">mkdir -p ~/.local/bin &amp;&amp; curl -fsSL https://agent-reporter.modelpk.cn/downloads/agent-reporter-darwin-arm64 -o ~/.local/bin/agent-reporter &amp;&amp; chmod +x ~/.local/bin/agent-reporter &amp;&amp; ~/.local/bin/agent-reporter install --targets all</code></pre>
+            <!-- 悬浮新项目实时弹窗预览 -->
+            <div class="showcase-consent-popup" aria-hidden="true">
+              <div class="showcase-popup-head">
+                <span class="showcase-popup-badge">新项目提醒</span>
+                <strong>检测到新的 AI 会话</strong>
               </div>
-
-              <div class="apple-term-divider"></div>
-
-              <div class="apple-term-step">
-                <div class="apple-term-step-head">
-                  <div class="apple-term-step-meta">
-                    <span class="apple-step-tag apple-step-tag-green">第 2 步</span>
-                    <strong>网页登录授权并自动同步近 30 天记录（Login）</strong>
-                  </div>
-                  <button type="button" class="apple-copy-btn btn-copy-cmd" data-copy-target="landing-cmd-login">复制命令</button>
-                </div>
-                <pre class="apple-term-code"><code id="landing-cmd-login">~/.local/bin/agent-reporter login</code></pre>
-                <p id="landing-login-note" class="apple-term-note">
-                  执行后自动打开网页登录确认 → 导入您的个人 API Key（<code>mr_pat_*</code>）→ 自动扫描并上传本地最近 30 天历史 Session。
-                </p>
+              <p class="showcase-popup-proj">目录：<code>~/git/checkout-service</code></p>
+              <p class="showcase-popup-prompt">“帮我重构订单超时取消与幂等锁逻辑...”</p>
+              <label class="showcase-popup-check">
+                <span class="showcase-check-box">✓</span>
+                <span>默认允许当前项目（文件夹）的所有会话自动同步</span>
+              </label>
+              <div class="showcase-popup-btns">
+                <span class="sp-btn-ghost">仅本次拒绝</span>
+                <span class="sp-btn-primary">允许并同步</span>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- 浅灰 Bento 特性区：5 大智能体 -->
+      <!-- 核心客户端能力 (#landing-features) -->
+      <section id="landing-features" class="apple-band">
+        <div class="apple-band-inner">
+          <div class="apple-section-head">
+            <span class="apple-eyebrow">DESKTOP WORKBENCH · CONTROLLED SYNC</span>
+            <h2>专为开发者打造的四大桌面端核心能力。</h2>
+            <p>告别命令行黑盒与繁琐配置，每一条会话的采集边界、脱敏内容与分享去向都在桌面端清晰可控。</p>
+          </div>
+
+          <div class="apple-bento-grid landing-features-grid">
+            <article class="apple-bento-card apple-bento-large">
+              <span class="apple-card-pill">① 实时授权</span>
+              <h3>新项目实时弹窗授权</h3>
+              <p class="apple-card-lead">
+                在陌生项目目录首次发起 AI 对话时，客户端自动弹出置顶确认浮窗。支持一键「默认允许当前项目」，后续同目录无需重复打扰，临时会话也绝不误传。
+              </p>
+            </article>
+
+            <article class="apple-bento-card apple-bento-large">
+              <span class="apple-card-pill apple-card-pill-neutral">② 树形管理</span>
+              <h3>本地与云端三层树形管理</h3>
+              <p class="apple-card-lead">
+                按「AI 工具 → 项目文件夹 → 会话」三层树形目录浏览本地与云端会话，支持跨天日期筛选、脱敏内容预览、勾选补传以及一键批量删除云端记录。
+              </p>
+            </article>
+
+            <article class="apple-bento-card apple-bento-large">
+              <span class="apple-card-pill apple-card-pill-neutral">③ 用量洞察</span>
+              <h3>内置 Token 消耗与占比看板</h3>
+              <p class="apple-card-lead">
+                无需打开网页即可在客户端概览页实时查看今日/本周 Token 消耗、预估费用与五大 AI 工具使用占比；管理者还可一键切换个人与团队视角。
+              </p>
+            </article>
+
+            <article class="apple-bento-card apple-bento-large">
+              <span class="apple-card-pill">④ 安全协同</span>
+              <h3>浏览器一键授权、Switch 开关与只读分享外链</h3>
+              <p class="apple-card-lead">
+                启动向导引导浏览器一键登录，五大 AI 工具通过独立 Switch 开关即开即用；云端会话支持生成带有效期与阅读统计的免登录只读分享外链。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- 浅灰 Bento 特性区：5 大智能体 (#landing-agents) -->
       <section id="landing-agents" class="apple-band apple-band-muted">
         <div class="apple-band-inner">
           <div class="apple-section-head">
-            <span class="apple-eyebrow">FIVE AGENTS · ONE PLATFORM</span>
-            <h2>五大主流 AI 智能体，无缝统一采集。</h2>
-            <p>一键接入团队日常使用的 AI 编程助手，统一沉淀研发进度与 Token 消耗，不打断原有开发习惯。</p>
+            <span class="apple-eyebrow">FIVE AGENTS · ONE SWITCHBOARD</span>
+            <h2>五大主流 AI 智能体，桌面端一键开关接入。</h2>
+            <p>无需手动编辑配置文件，在桌面客户端「设置」中拨动 Switch 开关即可即时启用或暂停对应工具采集。</p>
           </div>
 
           <div class="apple-agents-grid">
@@ -116,138 +226,86 @@
               <div class="apple-agent-head">
                 <span class="agent-badge agent-claude-code">Claude Code</span>
               </div>
-              <p>终端原生智能体开发轨迹与用量自动同步，完整留存复杂工程会话。</p>
+              <p>桌面端一键 Switch 注入 Hook，自动合并子代理轨迹并保留完整提示词与 Token 统计。</p>
             </article>
 
             <article class="apple-bento-card apple-agent-card">
               <div class="apple-agent-head">
                 <span class="agent-badge agent-codex">Codex</span>
               </div>
-              <p>代码代理任务进度与模型消耗实时记录，研发产出清晰可量化。</p>
+              <p>支持桌面端一键开关与本地 JSONL/SQLite 历史回溯，代码代理执行进度清晰留存。</p>
             </article>
 
             <article class="apple-bento-card apple-agent-card">
               <div class="apple-agent-head">
                 <span class="agent-badge agent-antigravity">Antigravity</span>
               </div>
-              <p>多步骤规划与智能体协作全过程沉淀，复杂任务推进脉络一目了然。</p>
+              <p>多步骤规划与子代理协作自动归并到主会话，推进脉络一目了然。</p>
             </article>
 
             <article class="apple-bento-card apple-agent-card">
               <div class="apple-agent-head">
                 <span class="agent-badge agent-workbuddy">WorkBuddy</span>
               </div>
-              <p>日常研发与产品协作会话无缝汇总，自动提炼关键工作要点。</p>
+              <p>桌面端开启 Switch 后实时采集研发与产品协作会话，支持按项目弹窗过滤。</p>
             </article>
 
             <article class="apple-bento-card apple-agent-card">
               <div class="apple-agent-head">
                 <span class="agent-badge agent-cursor">Cursor</span>
               </div>
-              <p>编辑器内 AI 编程对话自动归档，全面覆盖代码生成与重构过程。</p>
+              <p>编辑器内 AI 编程对话自动归档，敏感凭证与自定义词条上传前本地脱敏。</p>
             </article>
           </div>
         </div>
       </section>
 
-      <!-- Bento 1+2 特性区：会话分享 MCP 接力 + 隐私合规与组织权限 -->
-      <section id="landing-architecture" class="apple-band">
+      <!-- 全平台下载区 (#landing-downloads · 严格 3 端交付) -->
+      <section id="landing-downloads" class="apple-band">
         <div class="apple-band-inner">
           <div class="apple-section-head">
-            <span class="apple-eyebrow">COLLABORATION · SECURITY · GOVERNANCE</span>
-            <h2>会话接力、安全合规，与组织级协同。</h2>
-            <p>让团队的 AI 研发上下文可沉淀、可分享、可管控，助力跨人跨部门无缝接力。</p>
+            <span class="apple-eyebrow">DOWNLOADS · MACOS · WINDOWS · LINUX</span>
+            <h2>选择您的平台，即刻开始。</h2>
+            <p>macOS 与 Windows 提供开箱即用的原生桌面客户端；无桌面环境的 Linux 服务器提供独立 CLI。</p>
           </div>
 
-          <div class="apple-bento-grid">
-            <article class="apple-bento-card apple-bento-large apple-bento-featured">
-              <div class="apple-bento-featured-inner">
-                <div class="apple-bento-featured-copy">
-                  <span class="apple-card-pill">会话分享 · MCP 接入</span>
-                  <h3>一键分享会话历史，让研发工作无缝接力。</h3>
-                  <p class="apple-card-lead">
-                    平台支持将有价值的 AI 会话内容按需分享，灵活设定分享范围至指定部门或对应员工。被授权成员可通过 MCP 在本地 AI 助手中直接接入该会话历史，无需重复对齐背景，即刻衔接上下文继续推进。
-                  </p>
-                  <ul class="apple-feature-list">
-                    <li>
-                      <strong>精准范围管控</strong>：按部门或指定员工自由授权，共享边界清晰可控。
-                    </li>
-                    <li>
-                      <strong>MCP 原生接入</strong>：目标成员在常用 AI 工具中直接调取已分享的会话上下文。
-                    </li>
-                    <li>
-                      <strong>高效工作接力</strong>：适合排障交接、需求续写与跨团队协同，避免上下文断层。
-                    </li>
-                  </ul>
-                </div>
-
-                <div class="share-handoff-visual" aria-label="会话分享与 MCP 接力流程示意">
-                  <div class="handoff-step">
-                    <div class="handoff-step-head">
-                      <span class="handoff-step-num">1</span>
-                      <span class="handoff-step-title">选择会话 · 设定范围</span>
-                    </div>
-                    <div class="handoff-chips">
-                      <span class="handoff-chip is-accent">指定部门</span>
-                      <span class="handoff-chip">指定员工</span>
-                    </div>
-                  </div>
-
-                  <div class="handoff-connector" aria-hidden="true">
-                    <span class="handoff-connector-line"></span>
-                    <span class="handoff-connector-label">MCP 安全授权通道</span>
-                    <span class="handoff-connector-line"></span>
-                  </div>
-
-                  <div class="handoff-step is-highlight">
-                    <div class="handoff-step-head">
-                      <span class="handoff-step-num">2</span>
-                      <span class="handoff-step-title">目标成员接入历史 · 延续开发工作</span>
-                    </div>
-                    <div class="handoff-status-row">
-                      <span class="handoff-status-pill">上下文已同步 · 可直接接力推进</span>
-                    </div>
-                  </div>
-                </div>
+          <div class="landing-downloads-grid">
+            <article class="apple-bento-card download-platform-card">
+              <span class="apple-card-pill">macOS 通用镜像</span>
+              <h3>macOS 客户端</h3>
+              <p class="apple-card-lead">
+                Universal 通用镜像（同时支持 Apple Silicon M 系列与 Intel），拖入 <code>Applications</code> 打开即用，常驻顶部菜单栏。
+              </p>
+              <div class="download-card-footer">
+                <a href="/downloads/AgentReporter-macos.dmg" download class="btn-apple-pill btn-apple-sm">下载 AgentReporter-macos.dmg</a>
               </div>
             </article>
 
-            <article class="apple-bento-card apple-bento-large">
-              <span class="apple-card-pill apple-card-pill-neutral">无感同步与隐私守护</span>
-              <h3>自动沉淀近期轨迹，敏感信息本地脱敏。</h3>
+            <article class="apple-bento-card download-platform-card">
+              <span class="apple-card-pill apple-card-pill-neutral">Windows x64</span>
+              <h3>Windows 客户端</h3>
               <p class="apple-card-lead">
-                首次授权即可回溯近期研发记录，日常开发全程后台静默同步，不打断编码节奏；数据离开本机前自动对密钥与敏感凭证进行脱敏处理，严守企业安全底线。
+                Windows x64 单文件原生桌面客户端，下载后双击直接运行，关闭窗口自动常驻右下角系统托盘。
               </p>
-              <ul class="apple-feature-list">
-                <li>
-                  <strong>历史自动回溯</strong>：接入即自动汇总近期会话脉络，快速建立项目与个人视图。
-                </li>
-                <li>
-                  <strong>全程静默无感</strong>：对话与编码过程不受干扰，工作记录自动有序归档。
-                </li>
-                <li>
-                  <strong>本地前置脱敏</strong>：凭据与敏感信息在上传前自动掩码保护，合规无忧。
-                </li>
-              </ul>
+              <div class="download-card-footer">
+                <a href="/downloads/AgentReporter-windows-amd64.exe" download class="btn-apple-pill btn-apple-sm">下载 AgentReporter-windows-amd64.exe</a>
+              </div>
             </article>
 
-            <article class="apple-bento-card apple-bento-large">
-              <span class="apple-card-pill apple-card-pill-neutral">企业级组织权限</span>
-              <h3>贴合企业架构的多级数据隔离。</h3>
+            <article class="apple-bento-card download-platform-card">
+              <span class="apple-card-pill apple-card-pill-neutral">Linux x64 CLI</span>
+              <h3>Linux CLI</h3>
               <p class="apple-card-lead">
-                原生支持多企业独立空间与树形部门架构，按组织层级自动划分数据可见边界。管理者统筹项目进度与整体投入，成员专注个人产出与授权协作，兼顾全局洞察与信息安全。
+                无桌面环境专用独立二进制。下载赋予执行权限即可使用，执行 <code>./agent-reporter --help</code> 查看完整用法。
               </p>
-              <ul class="apple-feature-list">
-                <li>
-                  <strong>多企业空间隔离</strong>：各组织数据独立存储与访问，互不越权。
-                </li>
-                <li>
-                  <strong>树形部门管理</strong>：贴合真实汇报与组织层级，自动汇总所辖团队进展。
-                </li>
-                <li>
-                  <strong>分级权限管控</strong>：从企业全局统筹到个人工作台，数据可见范围清晰明了。
-                </li>
-              </ul>
+              <div class="download-cli-box">
+                <pre class="code-block code-block-compact"><code id="landing-linux-cli-cmd">curl -fsSL https://agent-reporter.modelpk.cn/downloads/agent-reporter-linux-amd64 -o agent-reporter &amp;&amp; chmod +x agent-reporter
+./agent-reporter install --targets all &amp;&amp; ./agent-reporter login</code></pre>
+              </div>
+              <div class="download-card-footer">
+                <a href="/downloads/agent-reporter-linux-amd64" download class="btn btn-secondary btn-sm">下载 agent-reporter-linux-amd64</a>
+                <button type="button" class="btn btn-ghost btn-sm btn-copy-cmd" data-copy-target="landing-linux-cli-cmd">复制命令</button>
+              </div>
             </article>
           </div>
         </div>
@@ -256,10 +314,47 @@
 
     <footer class="apple-footer">
       <div class="apple-footer-inner">
-        <span>ModelReporter · 零依赖企业级 AI Coding 效能观测平台</span>
-        <span>Claude Code · Codex · Antigravity · WorkBuddy · Cursor</span>
+        <span>AgentReporter · 桌面控制中心与企业级 AI Coding 效能观测平台</span>
+        <span>macOS (.dmg) · Windows (.exe) · Linux CLI</span>
       </div>
     </footer>
+  </div>
+
+  <!-- ==================== 公开只读分享视图 (#public-share-page) ==================== -->
+  <div id="public-share-page" class="public-share-page is-hidden">
+    <header class="public-share-header">
+      <div class="public-share-header-inner">
+        <a href="/" id="btn-public-share-home" class="apple-brand">
+          <svg width="22" height="22" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="mr-public-grad" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0B132B" />
+                <stop offset="38%" stop-color="#1E3A8A" />
+                <stop offset="72%" stop-color="#2563EB" />
+                <stop offset="100%" stop-color="#06B6D4" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#mr-public-grad)" />
+            <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5" />
+            <path d="M40 16.5 A17.5 17.5 0 1 0 48.5 26" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round" />
+            <circle cx="45" cy="20.5" r="3.4" fill="#67E8F9" />
+            <circle cx="45" cy="20.5" r="1.5" fill="#FFFFFF" />
+            <rect x="20.5" y="31" width="5.2" height="12.5" rx="2.6" fill="#FFFFFF" />
+            <rect x="29.4" y="25" width="5.2" height="18.5" rx="2.6" fill="#FFFFFF" />
+            <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF" />
+          </svg>
+          <span>AgentReporter</span>
+        </a>
+        <div class="public-share-header-right">
+          <span class="public-share-pill">只读外链分享</span>
+          <a href="/" class="btn btn-secondary btn-sm">打开工作台</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="public-share-content" class="public-share-main">
+      <div class="panel public-share-loading">正在加载分享会话内容...</div>
+    </main>
   </div>
 
   <!-- ==================== 登录后主框架 (#app-shell) ==================== -->
@@ -269,21 +364,28 @@
         <div class="topbar-left">
           <div class="brand">
             <div class="brand-logo" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-                <rect x="2" y="2" width="20" height="20" rx="6" fill="url(#mr-grad)" />
-                <path d="M7 14.5L10.2 11.2L13 13.5L17 8.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                <circle cx="17" cy="8.5" r="1.5" fill="#FFFFFF" />
+              <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
                 <defs>
-                  <linearGradient id="mr-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                    <stop stop-color="#2563EB" />
-                    <stop offset="1" stop-color="#4F46E5" />
+                  <linearGradient id="mr-grad" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#0B132B" />
+                    <stop offset="38%" stop-color="#1E3A8A" />
+                    <stop offset="72%" stop-color="#2563EB" />
+                    <stop offset="100%" stop-color="#06B6D4" />
                   </linearGradient>
                 </defs>
+                <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#mr-grad)" />
+                <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5" />
+                <path d="M40 16.5 A17.5 17.5 0 1 0 48.5 26" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round" />
+                <circle cx="45" cy="20.5" r="3.4" fill="#67E8F9" />
+                <circle cx="45" cy="20.5" r="1.5" fill="#FFFFFF" />
+                <rect x="20.5" y="31" width="5.2" height="12.5" rx="2.6" fill="#FFFFFF" />
+                <rect x="29.4" y="25" width="5.2" height="18.5" rx="2.6" fill="#FFFFFF" />
+                <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF" />
               </svg>
             </div>
             <div class="brand-text">
               <div class="brand-title-row">
-                <h1 class="brand-title">ModelReporter</h1>
+                <h1 class="brand-title">AgentReporter</h1>
                 <span id="health-pill" class="status-pill status-loading" title="服务连接状态">
                   <span class="status-dot"></span>
                   <span id="health-text">检查中...</span>
@@ -294,13 +396,9 @@
           </div>
 
           <nav id="main-view-tabs" class="view-tabs" aria-label="主功能视图">
-            <button type="button" class="view-tab-btn is-active" data-view="overview">概览看板 Overview</button>
-            <button type="button" class="view-tab-btn" data-view="shares">
-              <span>会话分享 Shares</span>
-              <span id="shares-unread-badge" class="tab-unread-badge is-hidden">0</span>
-            </button>
-            <button type="button" class="view-tab-btn" data-view="org">组织架构 Org Tree</button>
-            <button type="button" class="view-tab-btn" data-view="guide">插件接入指南</button>
+            <button type="button" class="view-tab-btn is-active" data-view="overview">团队概览</button>
+            <button type="button" class="view-tab-btn" data-view="org">组织架构</button>
+            <button type="button" class="view-tab-btn" data-view="guide">客户端下载</button>
           </nav>
         </div>
 
@@ -326,14 +424,6 @@
               <path d="M7 11V7a5 5 0 0 1 10 0v4" />
             </svg>
             <span>密钥</span>
-          </button>
-
-          <button type="button" id="btn-mcp-guide" class="btn btn-primary">
-            <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-            </svg>
-            <span>MCP 接入指引</span>
           </button>
 
           <!-- 账号菜单 -->
@@ -394,8 +484,17 @@
         </div>
       </div>
 
-      <!-- ==================== 视图一：Overview 看板 (#view-overview) ==================== -->
+      <!-- ==================== 视图一：团队概览 (#view-overview) ==================== -->
       <div id="view-overview" class="view-section">
+        <!-- 桌面客户端提示条 -->
+        <div class="overview-client-notice" role="region" aria-label="桌面客户端提示">
+          <div class="overview-client-notice-text">
+            <span class="overview-notice-badge">桌面端</span>
+            <span>日常同步、弹窗授权与分享外链请在桌面客户端操作</span>
+          </div>
+          <button type="button" id="btn-overview-download-client" class="btn btn-secondary btn-sm">下载客户端</button>
+        </div>
+
         <!-- 概览筛选栏 -->
         <section id="overview-scope-banner" class="scope-banner overview-filter-bar" aria-label="概览筛选">
           <div class="overview-filter-main">
@@ -484,12 +583,11 @@
           <div class="onboarding-body">
             <h2 id="onboarding-title">当前权限范围内暂无 AI 协作上报记录</h2>
             <p id="onboarding-desc">
-              当前时间窗口内尚无智能体上报数据。您可以切换时间窗口，或参考插件接入指南配置 <code>agent-reporter</code> 上报工具。
+              当前时间窗口内尚无智能体上报数据。您可以切换时间窗口，或下载 <strong>AgentReporter 桌面客户端</strong>跟随向导一键登录并开启同步。
             </p>
             <div class="onboarding-actions">
               <button type="button" id="btn-onboarding-30d" class="btn btn-secondary btn-sm">切换至近 30 天</button>
-              <button type="button" id="btn-onboarding-guide" class="btn btn-secondary btn-sm">查看插件接入指南</button>
-              <button type="button" id="btn-onboarding-mcp" class="btn btn-primary btn-sm">配置个人 MCP 接入</button>
+              <button type="button" id="btn-onboarding-guide" class="btn btn-primary btn-sm">下载客户端</button>
             </div>
           </div>
         </section>
@@ -597,44 +695,6 @@
           </article>
         </section>
 
-        <!-- 项目进度看板（左右树形工作台） -->
-        <section id="projects-section" class="panel projects-panel" aria-label="项目进度看板">
-          <div class="panel-header panel-header-wrap">
-            <div>
-              <h2 id="projects-section-title" class="panel-title">项目进度看板</h2>
-              <p id="projects-section-desc" class="panel-desc">左侧按部门/人员/项目与工具树形导航，右侧实时展示项目推进详情、涉及文件与交互时间线</p>
-            </div>
-            <div class="panel-meta">
-              <span id="projects-count-badge" class="count-badge">0 个项目</span>
-            </div>
-          </div>
-
-          <div class="project-workspace">
-            <aside class="project-sidebar" aria-label="项目与成员导航树">
-              <div class="project-sidebar-head">
-                <input
-                  type="search"
-                  id="project-tree-search"
-                  class="text-input project-tree-search"
-                  placeholder="搜索项目、成员或工具..."
-                  autocomplete="off"
-                />
-                <div id="project-tree-group-toggle" class="segmented-control segmented-compact" role="group" aria-label="分组维度">
-                  <button type="button" class="seg-btn is-active" data-group-mode="project">按项目</button>
-                  <button type="button" class="seg-btn" data-group-mode="agent">按工具</button>
-                </div>
-              </div>
-              <div id="project-tree-list" class="project-tree-list">
-                <div class="section-empty">正在加载项目导航...</div>
-              </div>
-            </aside>
-
-            <div id="project-detail-pane" class="project-detail-pane" aria-live="polite">
-              <div class="section-empty">正在加载项目详情...</div>
-            </div>
-          </div>
-        </section>
-
         <!-- 员工动态面板 -->
         <section id="employees-section" class="panel" aria-label="员工动态面板">
           <div class="panel-header panel-header-wrap">
@@ -652,72 +712,7 @@
         </section>
       </div>
 
-      <!-- ==================== 视图二：会话分享与协作接力 (#view-shares) ==================== -->
-      <div id="view-shares" class="view-section is-hidden">
-        <section class="panel shares-header-panel" aria-label="会话分享与协作接力">
-          <div class="panel-header panel-header-wrap">
-            <div>
-              <h2 class="panel-title">会话分享与跨角色接力</h2>
-              <p class="panel-desc">
-                支持「产品规划 → 设计出图 → 开发实现 → 测试验收」跨角色无缝交接。接收人可在看板查看，或通过 MCP 在本地 AI 助手读取并形成工作记忆。
-              </p>
-            </div>
-            <div class="org-toolbar-actions">
-              <button type="button" id="btn-shares-mcp-guide" class="btn btn-secondary btn-sm">MCP 接力配置</button>
-              <button type="button" id="btn-open-create-share" class="btn btn-primary btn-sm">+ 发起会话分享</button>
-            </div>
-          </div>
-
-          <div class="shares-toolbar">
-            <div id="shares-box-tabs" class="segmented-control" role="tablist" aria-label="分享视角">
-              <button type="button" class="seg-btn is-active" role="tab" data-share-box="received">
-                <span>分享给我的</span>
-                <span id="shares-box-recv-count" class="share-box-count">0</span>
-              </button>
-              <button type="button" class="seg-btn" role="tab" data-share-box="sent">
-                <span>我分享的</span>
-                <span id="shares-box-sent-count" class="share-box-count">0</span>
-              </button>
-              <button type="button" class="seg-btn" role="tab" data-share-box="all">全部可见</button>
-            </div>
-
-            <div id="shares-stage-filters" class="shares-stage-filters" role="group" aria-label="按接力阶段筛选">
-              <button type="button" class="chip-btn is-active" data-share-stage="">全部阶段</button>
-              <button type="button" class="chip-btn" data-share-stage="product">产品规划</button>
-              <button type="button" class="chip-btn" data-share-stage="design">设计出图</button>
-              <button type="button" class="chip-btn" data-share-stage="dev">开发实现</button>
-              <button type="button" class="chip-btn" data-share-stage="qa">测试验收</button>
-              <button type="button" class="chip-btn" data-share-stage="ops">发布运维</button>
-            </div>
-
-            <div class="shares-toolbar-right">
-              <input
-                type="search"
-                id="shares-search-input"
-                class="text-input shares-search-input"
-                placeholder="搜索标题、交接说明、项目或同事..."
-                autocomplete="off"
-              />
-              <button type="button" id="btn-shares-unack-toggle" class="chip-btn">仅看未形成记忆</button>
-            </div>
-          </div>
-        </section>
-
-        <section class="panel shares-workspace-panel" aria-label="分享列表与详情">
-          <div class="shares-workspace">
-            <aside class="shares-list-pane" aria-label="会话分享列表">
-              <div id="shares-list" class="shares-list">
-                <div class="section-empty">正在加载会话分享...</div>
-              </div>
-            </aside>
-            <div id="share-detail-pane" class="share-detail-pane" aria-live="polite">
-              <div class="section-empty">选择左侧一条分享，查看接力链、记忆简报与完整对话上下文</div>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <!-- ==================== 视图三：组织架构树 (#view-org) ==================== -->
+      <!-- ==================== 视图二：组织架构树 (#view-org) ==================== -->
       <div id="view-org" class="view-section is-hidden">
         <!-- 超管企业管理栏 -->
         <section id="org-super-bar" class="panel is-hidden" aria-label="平台企业管理">
@@ -731,7 +726,7 @@
           <div id="org-enterprise-list" class="enterprise-pills"></div>
         </section>
 
-        <!-- 当前企业概览与 Ingest Key 卡片 -->
+        <!-- 当前企业概览 -->
         <section id="org-enterprise-card" class="panel" aria-label="当前企业与组织操作">
           <div class="panel-header panel-header-wrap">
             <div>
@@ -747,20 +742,6 @@
               <button type="button" id="btn-collapse-all-tree" class="btn btn-secondary btn-sm">全部收起</button>
               <button type="button" id="btn-create-root-dept" class="btn btn-secondary btn-sm is-hidden">+ 新建部门</button>
               <button type="button" id="btn-create-org-user" class="btn btn-primary btn-sm is-hidden">+ 新增成员</button>
-            </div>
-          </div>
-
-          <div id="org-ingest-box" class="ingest-key-box is-hidden">
-            <div class="ingest-key-meta">
-              <div class="ingest-key-label">企业上报密钥（Ingest Key）</div>
-              <div class="ingest-key-hint">员工执行 <code>agent-reporter init</code> 时填入 <code>--org</code> 与此 <code>--token</code>，事件将自动归属至本企业。</div>
-            </div>
-            <div class="ingest-key-controls">
-              <code id="org-ingest-key-value" class="ingest-key-code">mr_ing_••••••••••••</code>
-              <button type="button" id="btn-toggle-ingest-key" class="btn btn-secondary btn-sm">显示</button>
-              <button type="button" id="btn-copy-ingest-key" class="btn btn-secondary btn-sm">复制 Key</button>
-              <button type="button" id="btn-copy-ingest-cmd" class="btn btn-secondary btn-sm">复制 init 命令</button>
-              <button type="button" id="btn-rotate-ingest-key" class="btn btn-ghost btn-sm">轮换密钥</button>
             </div>
           </div>
         </section>
@@ -792,119 +773,95 @@
         </section>
       </div>
 
-      <!-- ==================== 视图三：登录后插件接入指南 (#view-guide) ==================== -->
+      <!-- ==================== 视图三：客户端下载 (#view-guide) ==================== -->
       <div id="view-guide" class="view-section is-hidden">
-        <section class="panel">
+        <section class="panel" aria-label="AgentReporter 客户端下载">
           <div class="panel-header panel-header-wrap">
             <div>
-              <h2 class="panel-title">agent-reporter 插件接入指南</h2>
-              <p class="panel-desc">首次接入只需执行下方一条命令；日常升级、排查与扩展操作可在下方 Addon 中按需展开</p>
-            </div>
-            <div class="segmented-control" role="tablist" aria-label="选择操作系统与架构">
-              <button type="button" class="seg-btn guide-os-btn is-active" role="tab" data-os="darwin-arm64">macOS (M 系列)</button>
-              <button type="button" class="seg-btn guide-os-btn" role="tab" data-os="darwin-amd64">macOS (Intel)</button>
-              <button type="button" class="seg-btn guide-os-btn" role="tab" data-os="linux-amd64">Linux (x64)</button>
-              <button type="button" class="seg-btn guide-os-btn" role="tab" data-os="windows">Windows</button>
+              <h2 class="panel-title">下载 AgentReporter 客户端</h2>
+              <p class="panel-desc">日常会话管理、本地工具 Switch 开关、项目弹窗授权与只读分享外链均在客户端内一站式完成</p>
             </div>
           </div>
 
-          <article class="guide-primary-card">
-            <div class="guide-primary-head">
-              <div class="guide-primary-title-row">
-                <span class="guide-primary-badge">首次接入</span>
-                <div>
-                  <h3>一条命令完成安装、Hook 注入与登录</h3>
-                  <p>自动下载插件、注入 Claude Code / Codex / Antigravity / WorkBuddy / Cursor Hook，并打开浏览器完成授权与近 30 天记录同步</p>
-                </div>
+          <div class="guide-downloads-grid">
+            <article class="guide-download-card guide-download-featured">
+              <div class="guide-download-head">
+                <span class="guide-primary-badge">macOS 桌面客户端（推荐）</span>
+                <span class="tag-pill">通用安装包</span>
               </div>
-              <button type="button" class="btn btn-primary btn-sm btn-copy-cmd" data-copy-target="guide-cmd-onboard">复制命令</button>
+              <h3>AgentReporter for macOS</h3>
+              <p class="guide-download-desc">包含图形化菜单栏控制台与内置同步引擎。拖拽安装后点击「浏览器一键登录」即可自动注入全部工具 Hook。</p>
+              <ul class="guide-download-list">
+                <li>支持 macOS 12+（Apple Silicon &amp; Intel）</li>
+                <li>自动配置 CLI 并开启 5 大 AI 工具开关</li>
+                <li>内置个人概览、远程会话删除与外链生成</li>
+              </ul>
+              <div class="guide-download-actions">
+                <a href="/downloads/AgentReporter-macos.dmg" download class="btn btn-primary">下载 AgentReporter-macos.dmg</a>
+              </div>
+            </article>
+
+            <article class="guide-download-card">
+              <div class="guide-download-head">
+                <span class="tag-pill">Windows 桌面端</span>
+                <span class="tag-pill">x64</span>
+              </div>
+              <h3>AgentReporter for Windows</h3>
+              <p class="guide-download-desc">独立桌面程序，双击运行并驻留系统托盘。自动扫描本机 Claude Code、Codex、Cursor、WorkBuddy 与 Antigravity 会话。</p>
+              <ul class="guide-download-list">
+                <li>支持 Windows 10 / Windows 11 (x64)</li>
+                <li>新项目目录提问自动弹窗授权</li>
+                <li>支持按目录批量补传历史会话</li>
+              </ul>
+              <div class="guide-download-actions">
+                <a href="/downloads/AgentReporter-windows-amd64.exe" download class="btn btn-primary">下载 AgentReporter-windows-amd64.exe</a>
+              </div>
+            </article>
+
+            <article class="guide-download-card">
+              <div class="guide-download-head">
+                <span class="tag-pill">Linux CLI</span>
+                <span class="tag-pill">x86_64</span>
+              </div>
+              <h3>Linux 命令行客户端</h3>
+              <p class="guide-download-desc">面向 Linux 工作站、远程开发机与无图形界面环境，提供完整本地同步、Hook 注入与外链管理命令。</p>
+              <pre class="code-block code-block-compact"><code id="guide-linux-cli-cmd">./agent-reporter-linux-amd64 --help</code></pre>
+              <div class="guide-download-actions">
+                <a href="/downloads/agent-reporter-linux-amd64" download class="btn btn-secondary">下载 agent-reporter-linux-amd64</a>
+                <button type="button" class="btn btn-ghost btn-sm btn-copy-cmd" data-copy-target="guide-linux-cli-cmd">复制命令</button>
+              </div>
+            </article>
+          </div>
+
+          <div class="guide-desktop-steps">
+            <div class="guide-desktop-step">
+              <span class="guide-step-num">1</span>
+              <div>
+                <strong>下载并启动客户端</strong>
+                <p>macOS 打开 <code>.dmg</code> 拖入「应用程序」；Windows 直接运行 <code>.exe</code>，首次启动将自动展开设置向导。</p>
+              </div>
             </div>
-            <pre class="code-block code-block-compact"><code id="guide-cmd-onboard"></code></pre>
-            <p id="guide-onboard-hint" class="guide-primary-hint"></p>
-          </article>
-
-          <div class="guide-addons" aria-label="扩展命令与排查 Addon">
-            <div class="guide-addons-header">
-              <h3>Addon · 扩展与排查</h3>
-              <span>按需展开使用，首次接入无需操作</span>
+            <div class="guide-desktop-step">
+              <span class="guide-step-num">2</span>
+              <div>
+                <strong>浏览器一键授权绑定账号</strong>
+                <p>在客户端内点击「登录」，跳转到本管理平台确认授权码后，企业身份与上报密钥会自动写回客户端。</p>
+              </div>
             </div>
-
-            <details class="guide-addon">
-              <summary>
-                <span class="guide-addon-title">插件升级</span>
-                <span class="guide-addon-tag">update · 校验并更新本地二进制</span>
-              </summary>
-              <div class="guide-addon-body">
-                <div class="guide-addon-bar">
-                  <p>一键检查服务器最新版本并自动替换本地 <code>agent-reporter</code> 可执行文件。</p>
-                  <button type="button" class="btn btn-secondary btn-sm btn-copy-cmd" data-copy-target="guide-cmd-addon-update">复制命令</button>
-                </div>
-                <pre class="code-block code-block-compact"><code id="guide-cmd-addon-update"></code></pre>
+            <div class="guide-desktop-step">
+              <span class="guide-step-num">3</span>
+              <div>
+                <strong>开启工具 Switch 与生成分享外链</strong>
+                <p>按需打开 Claude Code / Codex / Cursor 等工具开关，即刻开始安全上报并在客户端内生成免登录外链。</p>
               </div>
-            </details>
-
-            <details class="guide-addon">
-              <summary>
-                <span class="guide-addon-title">状态检查与故障排查</span>
-                <span class="guide-addon-tag">doctor / flush · 诊断 Hook 与补发缓存队列</span>
-              </summary>
-              <div class="guide-addon-body">
-                <div class="guide-addon-bar">
-                  <p>查看配置、Hook 注入状态与最近上报情况；若离线期间存在未发送记录，可执行 <code>flush</code> 立即补传。</p>
-                  <button type="button" class="btn btn-secondary btn-sm btn-copy-cmd" data-copy-target="guide-cmd-addon-doctor">复制命令</button>
-                </div>
-                <pre class="code-block code-block-compact"><code id="guide-cmd-addon-doctor"></code></pre>
-              </div>
-            </details>
-
-            <details class="guide-addon">
-              <summary>
-                <span class="guide-addon-title">补同步历史会话</span>
-                <span class="guide-addon-tag">sync · 重新扫描本地最近 N 天记录</span>
-              </summary>
-              <div class="guide-addon-body">
-                <div class="guide-addon-bar">
-                  <p>若接入后新增了历史记录或希望重扫本地 Session，可手动指定天数补同步（服务端会自动幂等去重）。</p>
-                  <button type="button" class="btn btn-secondary btn-sm btn-copy-cmd" data-copy-target="guide-cmd-addon-sync">复制命令</button>
-                </div>
-                <pre class="code-block code-block-compact"><code id="guide-cmd-addon-sync"></code></pre>
-              </div>
-            </details>
-
-            <details class="guide-addon">
-              <summary>
-                <span class="guide-addon-title">无浏览器环境 / 企业密钥手动初始化</span>
-                <span class="guide-addon-tag">init · 适用于远程 SSH / 容器 / CI 环境</span>
-              </summary>
-              <div class="guide-addon-body">
-                <div class="guide-addon-bar">
-                  <p>无法打开浏览器授权时，可直接使用当前账号与企业 <code>ingest_key</code> 初始化配置并注入 Hook。</p>
-                  <button type="button" class="btn btn-secondary btn-sm btn-copy-cmd" data-copy-target="guide-cmd-addon-init">复制命令</button>
-                </div>
-                <pre class="code-block code-block-compact"><code id="guide-cmd-addon-init"></code></pre>
-              </div>
-            </details>
-
-            <details class="guide-addon">
-              <summary>
-                <span class="guide-addon-title">按需增删 Hook 或卸载</span>
-                <span class="guide-addon-tag">install / uninstall · 单独开关智能体 Hook</span>
-              </summary>
-              <div class="guide-addon-body">
-                <div class="guide-addon-bar">
-                  <p>仅启用指定 AI 工具（<code>claude</code>, <code>codex</code>, <code>antigravity</code>, <code>workbuddy</code>, <code>cursor</code>），或清理已注入的全部 Hook。</p>
-                  <button type="button" class="btn btn-secondary btn-sm btn-copy-cmd" data-copy-target="guide-cmd-addon-manage">复制命令</button>
-                </div>
-                <pre class="code-block code-block-compact"><code id="guide-cmd-addon-manage"></code></pre>
-              </div>
-            </details>
+            </div>
           </div>
         </section>
       </div>
     </main>
 
     <footer class="footer">
-      <span>ModelReporter Dashboard · 多企业树形 RBAC · 纯原生离线构建</span>
+      <span>AgentReporter Dashboard · 多企业树形 RBAC · 纯原生离线构建</span>
       <span id="last-updated">上次更新：--</span>
     </footer>
   </div>
@@ -936,20 +893,27 @@
     <div class="modal-header">
       <div class="login-header">
         <div class="brand-logo" aria-hidden="true">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-            <rect x="2" y="2" width="20" height="20" rx="6" fill="url(#mr-login-grad)" />
-            <path d="M7 14.5L10.2 11.2L13 13.5L17 8.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-            <circle cx="17" cy="8.5" r="1.5" fill="#FFFFFF" />
+          <svg width="26" height="26" viewBox="0 0 64 64" fill="none">
             <defs>
-              <linearGradient id="mr-login-grad" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#2563EB" />
-                <stop offset="1" stop-color="#4F46E5" />
+              <linearGradient id="mr-login-grad" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0B132B" />
+                <stop offset="38%" stop-color="#1E3A8A" />
+                <stop offset="72%" stop-color="#2563EB" />
+                <stop offset="100%" stop-color="#06B6D4" />
               </linearGradient>
             </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#mr-login-grad)" />
+            <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5" />
+            <path d="M40 16.5 A17.5 17.5 0 1 0 48.5 26" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round" />
+            <circle cx="45" cy="20.5" r="3.4" fill="#67E8F9" />
+            <circle cx="45" cy="20.5" r="1.5" fill="#FFFFFF" />
+            <rect x="20.5" y="31" width="5.2" height="12.5" rx="2.6" fill="#FFFFFF" />
+            <rect x="29.4" y="25" width="5.2" height="18.5" rx="2.6" fill="#FFFFFF" />
+            <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF" />
           </svg>
         </div>
         <div>
-          <h2 id="login-modal-title" class="modal-title">登录 ModelReporter 看板</h2>
+          <h2 id="login-modal-title" class="modal-title">登录 AgentReporter 看板</h2>
           <p class="modal-subtitle">登录后将按您所属企业与组织树权限自动隔离展示数据</p>
         </div>
       </div>
@@ -963,14 +927,14 @@
 
     <div class="modal-body">
       <div id="cli-login-notice" class="cli-login-notice is-hidden">
-        正在为本地终端 <code>agent-reporter</code> 授权（确认码：<strong id="cli-login-notice-code">--</strong>），请先登录您的账号。
+        正在为 <code>AgentReporter 客户端</code> 授权（确认码：<strong id="cli-login-notice-code">--</strong>），请先登录您的账号。
       </div>
       <div id="login-error" class="login-error is-hidden" role="alert"></div>
 
       <form id="login-form" class="login-form">
         <div class="form-group">
-          <label class="field-label" for="login-username">用户名或邮箱</label>
-          <input type="text" id="login-username" class="text-input" placeholder="请输入用户名或企业邮箱" autocomplete="username" required />
+          <label class="field-label" for="login-username">登录邮箱 / 用户名</label>
+          <input type="text" id="login-username" class="text-input" placeholder="请输入企业邮箱或用户名" autocomplete="username" required />
         </div>
         <div class="form-group">
           <label class="field-label" for="login-password">登录密码</label>
@@ -985,82 +949,6 @@
           <input type="password" id="login-apikey-input" class="text-input" placeholder="输入 ADMIN_API_KEY..." autocomplete="off" />
           <button type="submit" class="btn btn-secondary">验证进入</button>
         </form>
-      </div>
-    </div>
-  </div>
-
-  <!-- ==================== MCP 接入指引弹窗 (#mcp-modal) ==================== -->
-  <div id="mcp-modal" class="modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="mcp-modal-title">
-    <div class="modal-header">
-      <div>
-        <h2 id="mcp-modal-title" class="modal-title">MCP 接入指引（按当前账号权限隔离）</h2>
-        <p class="modal-subtitle">在本地 AI 助手配置个人 MCP Token，即可用自然语言查询您权限范围内的研发进度与 Token 统计。</p>
-      </div>
-      <button type="button" id="btn-mcp-close" class="icon-btn" aria-label="关闭 MCP 接入弹窗">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
-      </button>
-    </div>
-
-    <div class="modal-body">
-      <!-- 个人 MCP Token 轮换区 -->
-      <div id="mcp-token-box" class="mcp-token-box">
-        <div class="mcp-token-info">
-          <div class="mcp-token-title">
-            <span>个人 MCP 访问令牌（<code>mr_pat_*</code>）</span>
-            <span id="mcp-scope-tag" class="tag-pill">当前权限范围</span>
-          </div>
-          <p class="mcp-token-desc">点击生成或轮换个人 Token 后，将自动填入下方客户端配置模板中，支持 12 个 MCP 工具（含会话分享接力与组织架构）。</p>
-        </div>
-        <div class="mcp-token-actions">
-          <button type="button" id="btn-rotate-mcp-token" class="btn btn-primary btn-sm">生成/轮换个人 MCP Token</button>
-        </div>
-        <div id="mcp-token-result" class="mcp-token-result is-hidden">
-          <div class="mcp-token-warn">请妥善保存，新 Token 仅本次明文显示（旧 Token 已自动失效），已同步注入下方模板：</div>
-          <div class="mcp-token-value-row">
-            <code id="mcp-generated-token" class="mcp-generated-token">--</code>
-            <button type="button" id="btn-copy-mcp-token" class="btn btn-secondary btn-sm">复制 Token</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="mcp-tabs" role="tablist" aria-label="选择客户端">
-        <button type="button" class="tab-btn is-active" role="tab" data-client="claude-code">Claude Code</button>
-        <button type="button" class="tab-btn" role="tab" data-client="antigravity">Antigravity</button>
-        <button type="button" class="tab-btn" role="tab" data-client="codex">Codex</button>
-        <button type="button" class="tab-btn" role="tab" data-client="cursor">Cursor</button>
-        <button type="button" class="tab-btn" role="tab" data-client="workbuddy">WorkBuddy</button>
-      </div>
-
-      <div class="mcp-toolbar">
-        <div id="mcp-client-hint" class="mcp-client-hint">推荐配置方式：Streamable HTTP 或本地 Stdio</div>
-        <div class="mcp-toolbar-actions">
-          <div id="mcp-transport-toggle" class="chart-mode-toggle is-hidden">
-            <button type="button" class="chip-btn is-active" data-transport="http">HTTP 远程接入</button>
-            <button type="button" class="chip-btn" data-transport="stdio">Stdio 本地接入</button>
-          </div>
-          <button type="button" id="btn-copy-mcp" class="btn btn-primary btn-sm">
-            <svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-            </svg>
-            <span>一键复制配置</span>
-          </button>
-        </div>
-      </div>
-
-      <pre id="mcp-config-code" class="code-block"><code>正在获取 MCP 配置模板...</code></pre>
-
-      <div class="mcp-prompts-box">
-        <h3>常用 MCP 提问示例（点击即可复制）</h3>
-        <div class="prompt-chips">
-          <button type="button" class="prompt-chip" data-copy="查看同事分享给我的会话，读取最新那条并总结关键结论形成记忆">“查看同事分享给我的会话，读取最新那条并总结关键结论形成记忆”</button>
-          <button type="button" class="prompt-chip" data-copy="把我最近在订单中心完成的会话分享给设计部同事，并附上交接说明">“把我最近在订单中心完成的会话分享给设计部同事，并附上交接说明”</button>
-          <button type="button" class="prompt-chip" data-copy="帮我查一下订单中心项目推进到哪一步了？">“帮我查一下订单中心项目推进到哪一步了？”</button>
-          <button type="button" class="prompt-chip" data-copy="张伟最近在干啥？">“张伟最近在干啥？”</button>
-        </div>
       </div>
     </div>
   </div>
@@ -1148,14 +1036,14 @@
     </form>
   </div>
 
-  <!-- ==================== CLI 网页授权确认弹窗 (#cli-auth-modal) ==================== -->
+  <!-- ==================== 客户端网页授权确认弹窗 (#cli-auth-modal) ==================== -->
   <div id="cli-auth-modal" class="modal modal-sm is-hidden" role="dialog" aria-modal="true" aria-labelledby="cli-auth-modal-title">
     <div class="modal-header">
       <div>
-        <h2 id="cli-auth-modal-title" class="modal-title">授权本地终端接入</h2>
-        <p class="modal-subtitle">确认后将签发个人上报 API Key 并自动同步到您的本地 <code>agent-reporter</code>。</p>
+        <h2 id="cli-auth-modal-title" class="modal-title">授权 AgentReporter 客户端接入</h2>
+        <p class="modal-subtitle">确认后将签发个人上报 API Key 并自动同步到您的 <code>AgentReporter 客户端</code>。</p>
       </div>
-      <button type="button" id="btn-cli-close" class="icon-btn" aria-label="关闭终端授权弹窗">
+      <button type="button" id="btn-cli-close" class="icon-btn" aria-label="关闭客户端授权弹窗">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1166,11 +1054,11 @@
       <div id="cli-auth-error" class="login-error is-hidden" role="alert"></div>
       <div id="cli-auth-pending-box">
         <div class="cli-code-card">
-          <span class="cli-code-label">终端确认码</span>
+          <span class="cli-code-label">客户端确认码</span>
           <strong id="cli-auth-code-display" class="cli-code-value">MR-XXXX</strong>
           <span id="cli-auth-user-info" class="cli-code-sub">当前登录账号：--</span>
         </div>
-        <p class="cli-auth-hint">请核对终端显示的 Confirm Code 是否一致。点击确认后，终端会自动完成配置导入并同步您近 30 天的本地会话。</p>
+        <p class="cli-auth-hint">请核对 AgentReporter 客户端显示的 Confirm Code 是否一致。点击确认后，客户端会自动完成配置导入并绑定您的组织权限。</p>
         <div class="auth-actions">
           <button type="button" id="btn-cli-cancel" class="btn btn-ghost">取消</button>
           <button type="button" id="btn-cli-approve" class="btn btn-primary">确认授权并导入 API Key</button>
@@ -1178,7 +1066,7 @@
       </div>
       <div id="cli-auth-success" class="cli-auth-success is-hidden">
         <div class="cli-success-badge">授权成功</div>
-        <p class="cli-auth-hint">已签发个人 API Key 并推送至本地终端！您现在可以回到终端查看近 30 天历史同步结果，或直接进入管理看板。</p>
+        <p class="cli-auth-hint">已签发个人 API Key 并推送至 AgentReporter 客户端！您现在可以回到客户端查看工具 Switch 状态与同步结果，或进入管理看板。</p>
         <div class="auth-actions">
           <button type="button" id="btn-cli-done" class="btn btn-primary">进入管理看板</button>
         </div>
@@ -1186,96 +1074,9 @@
     </div>
   </div>
 
-  <!-- ==================== 发起 / 编辑 / 接力会话分享弹窗 (#share-modal) ==================== -->
-  <div id="share-modal" class="modal modal-share is-hidden" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
-    <div class="modal-header">
-      <div>
-        <h2 id="share-modal-title" class="modal-title">分享会话给同组织同事</h2>
-        <p id="share-modal-subtitle" class="modal-subtitle">同事可在看板查看，或通过 MCP 读取并形成上下文记忆，实现跨角色无缝接力。</p>
-      </div>
-      <button type="button" id="btn-share-modal-close" class="icon-btn" aria-label="关闭分享弹窗">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
-      </button>
-    </div>
-
-    <form id="share-modal-form" class="modal-body">
-      <div id="share-modal-error" class="login-error is-hidden" role="alert"></div>
-
-      <div id="share-parent-banner" class="share-parent-banner is-hidden">
-        <span class="share-parent-tag">接力上游</span>
-        <span id="share-parent-text">--</span>
-      </div>
-
-      <div id="share-session-locked-card" class="share-session-locked is-hidden">
-        <div class="share-session-locked-meta">
-          <strong id="share-locked-title">--</strong>
-          <span id="share-locked-sub">--</span>
-        </div>
-        <button type="button" id="btn-share-change-session" class="btn btn-ghost btn-sm">更换会话</button>
-      </div>
-
-      <div id="share-session-picker-group" class="form-group">
-        <label class="field-label" for="share-session-select">选择要分享的 AI 会话（最近 30 天）</label>
-        <select id="share-session-select" class="select-input">
-          <option value="">正在加载可分享会话...</option>
-        </select>
-      </div>
-
-      <div class="form-group">
-        <span class="field-label">当前接力阶段</span>
-        <div id="share-stage-pills" class="share-stage-pills" role="group" aria-label="接力阶段">
-          <button type="button" class="chip-btn" data-stage="product">产品规划</button>
-          <button type="button" class="chip-btn" data-stage="design">设计出图</button>
-          <button type="button" class="chip-btn" data-stage="dev">开发实现</button>
-          <button type="button" class="chip-btn" data-stage="qa">测试验收</button>
-          <button type="button" class="chip-btn" data-stage="ops">发布运维</button>
-          <button type="button" class="chip-btn is-active" data-stage="general">通用协作</button>
-        </div>
-      </div>
-
-      <div class="form-group">
-        <label class="field-label" for="share-title-input">分享标题</label>
-        <input type="text" id="share-title-input" class="text-input" placeholder="例如：订单中心改版 PRD 与核心交互流程确认" maxlength="160" required />
-      </div>
-
-      <div class="form-group">
-        <label class="field-label" for="share-note-input">交接说明（可选，下游同事的 AI 会优先吸收此说明）</label>
-        <textarea id="share-note-input" class="text-input share-textarea" rows="3" placeholder="写明核心结论、约束条件、设计稿/分支位置及需要下游同事重点承接的任务..." maxlength="4000"></textarea>
-      </div>
-
-      <div class="form-group">
-        <div class="share-recipient-head">
-          <span class="field-label" style="margin:0">接收范围（同组织同事或部门，至少选一项）</span>
-          <input type="search" id="share-recipient-search" class="text-input share-recipient-search" placeholder="筛选部门或同事..." autocomplete="off" />
-        </div>
-        <div id="share-selected-chips" class="share-selected-chips">
-          <span class="share-empty-hint">尚未选择接收人或部门</span>
-        </div>
-        <div class="share-recipient-picker">
-          <div class="share-picker-col">
-            <div class="share-picker-col-title">按部门（自动覆盖下级子部门）</div>
-            <div id="share-dept-options" class="share-picker-list"></div>
-          </div>
-          <div class="share-picker-col">
-            <div class="share-picker-col-title">按同事</div>
-            <div id="share-user-options" class="share-picker-list"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="auth-actions">
-        <button type="button" id="btn-share-modal-cancel" class="btn btn-ghost">取消</button>
-        <button type="submit" id="btn-share-modal-submit" class="btn btn-primary">确认分享</button>
-      </div>
-    </form>
-  </div>
-
   <!-- 轻量 Toast 提示 -->
   <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js?v=20261202-1"></script>
+  <script type="module" src="/app.js?v=20261204-7"></script>
 </body>
 </html>

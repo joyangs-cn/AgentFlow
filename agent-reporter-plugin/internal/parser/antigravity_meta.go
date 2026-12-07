@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"modelreporter/agent-reporter/internal/model"
 	"modelreporter/agent-reporter/internal/project"
@@ -138,17 +140,12 @@ func LoadAntigravityProjects(userHome string) *AntigravityMetadata {
 	return meta
 }
 
-// LoadAntigravityMetadata loads ~/.gemini/config/projects/*.json and conversation_summaries.db
-// across Antigravity roots, resolving parent-child inheritance and project bindings.
+// LoadAntigravityMetadata loads ~/.gemini/config/projects/*.json, filesystem subagent descriptors,
+// and conversation_summaries.db across Antigravity roots, resolving parent-child inheritance and project bindings.
 func LoadAntigravityMetadata(userHome string) *AntigravityMetadata {
 	meta := LoadAntigravityProjects(userHome)
 	home := strings.TrimSpace(userHome)
 	if home == "" {
-		return meta
-	}
-
-	sqliteBin, err := exec.LookPath("sqlite3")
-	if err != nil {
 		return meta
 	}
 
@@ -158,13 +155,17 @@ func LoadAntigravityMetadata(userHome string) *AntigravityMetadata {
 		filepath.Join(home, ".gemini", "antigravity-ide"),
 	}
 
-	for _, root := range roots {
-		dbPath := filepath.Join(root, "conversation_summaries.db")
-		if _, statErr := os.Stat(dbPath); statErr != nil {
-			continue
+	loadAntigravitySubagentsFromFS(roots, meta)
+
+	if sqliteBin, err := exec.LookPath("sqlite3"); err == nil {
+		for _, root := range roots {
+			dbPath := filepath.Join(root, "conversation_summaries.db")
+			if _, statErr := os.Stat(dbPath); statErr != nil {
+				continue
+			}
+			loadSummariesFromSQLiteFiltered(sqliteBin, dbPath, "", meta)
+			loadParentsFromSQLiteFiltered(sqliteBin, dbPath, "", meta)
 		}
-		loadSummariesFromSQLiteFiltered(sqliteBin, dbPath, "", meta)
-		loadParentsFromSQLiteFiltered(sqliteBin, dbPath, "", meta)
 	}
 
 	resolveConversationInheritanceAndProjects(meta)
@@ -181,40 +182,151 @@ func LoadAntigravityConversationByID(userHome, conversationID string) *Antigravi
 		return meta
 	}
 
-	sqliteBin, err := exec.LookPath("sqlite3")
-	if err != nil {
-		return meta
-	}
-
-	var dbPaths []string
-	for _, root := range []string{
+	roots := []string{
 		filepath.Join(home, ".gemini", "antigravity"),
 		filepath.Join(home, ".gemini", "antigravity-cli"),
 		filepath.Join(home, ".gemini", "antigravity-ide"),
-	} {
-		dbPath := filepath.Join(root, "conversation_summaries.db")
-		if _, statErr := os.Stat(dbPath); statErr == nil {
-			dbPaths = append(dbPaths, dbPath)
-		}
 	}
-	if len(dbPaths) == 0 {
-		return meta
+
+	sqliteBin, sqlErr := exec.LookPath("sqlite3")
+	var dbPaths []string
+	if sqlErr == nil {
+		for _, root := range roots {
+			dbPath := filepath.Join(root, "conversation_summaries.db")
+			if _, statErr := os.Stat(dbPath); statErr == nil {
+				dbPaths = append(dbPaths, dbPath)
+			}
+		}
 	}
 
 	curID := cid
 	visited := make(map[string]bool)
 	for hop := 0; hop < 8 && curID != "" && !visited[curID]; hop++ {
 		visited[curID] = true
-		where := " WHERE conversation_id = '" + strings.ReplaceAll(curID, "'", "''") + "'"
-		for _, dbPath := range dbPaths {
-			loadSummariesFromSQLiteFiltered(sqliteBin, dbPath, where, meta)
-			loadParentsFromSQLiteFiltered(sqliteBin, dbPath, where, meta)
+		loadAntigravitySubagentByIDFromFS(roots, curID, meta)
+		if sqliteBin != "" && len(dbPaths) > 0 {
+			where := " WHERE conversation_id = '" + strings.ReplaceAll(curID, "'", "''") + "'"
+			for _, dbPath := range dbPaths {
+				loadSummariesFromSQLiteFiltered(sqliteBin, dbPath, where, meta)
+				loadParentsFromSQLiteFiltered(sqliteBin, dbPath, where, meta)
+			}
 		}
 		curID = meta.Conversations[curID].ParentConversationID
 	}
 
 	resolveConversationInheritanceAndProjects(meta)
 	return meta
+}
+
+type subagentDescriptorFile struct {
+	ConversationID     string `json:"conversationId"`
+	SubagentDescriptor struct {
+		TypeName string `json:"typeName"`
+		Role     string `json:"role"`
+	} `json:"subagentDescriptor"`
+	WorkspaceURIs []string `json:"workspaceUris"`
+}
+
+func mergeSubagentJSONFile(path, parentID, fallbackChildID string, meta *AntigravityMetadata) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var doc subagentDescriptorFile
+	if json.Unmarshal(StripBOM(raw), &doc) != nil {
+		return
+	}
+	cid := strings.TrimSpace(doc.ConversationID)
+	if cid == "" {
+		cid = strings.TrimSpace(fallbackChildID)
+	}
+	pid := strings.TrimSpace(parentID)
+	if cid == "" || pid == "" || cid == pid {
+		return
+	}
+
+	existing := meta.Conversations[cid]
+	existing.ConversationID = cid
+	if existing.ParentConversationID == "" {
+		existing.ParentConversationID = pid
+	}
+	if existing.NestingDepth == 0 {
+		existing.NestingDepth = 1
+	}
+	if role := strings.TrimSpace(doc.SubagentDescriptor.Role); existing.AgentName == "" && role != "" {
+		existing.AgentName = role
+	}
+	if existing.WorkspacePath == "" {
+		for _, rawURI := range doc.WorkspaceURIs {
+			if ws := DecodeFileURI(rawURI); ws != "" {
+				existing.WorkspacePath = ws
+				break
+			}
+		}
+	}
+	meta.Conversations[cid] = existing
+}
+
+func loadAntigravitySubagentsFromFS(roots []string, meta *AntigravityMetadata) {
+	for _, root := range roots {
+		brainDir := filepath.Join(root, "brain")
+		convEntries, err := os.ReadDir(brainDir)
+		if err != nil {
+			continue
+		}
+		for _, convEntry := range convEntries {
+			if !convEntry.IsDir() {
+				continue
+			}
+			parentID := convEntry.Name()
+			subDir := filepath.Join(brainDir, parentID, ".system_generated", "subagents")
+			subEntries, err := os.ReadDir(subDir)
+			if err != nil {
+				continue
+			}
+			for _, subEntry := range subEntries {
+				if subEntry.IsDir() || !strings.HasSuffix(subEntry.Name(), ".json") {
+					continue
+				}
+				childID := strings.TrimSuffix(subEntry.Name(), ".json")
+				mergeSubagentJSONFile(filepath.Join(subDir, subEntry.Name()), parentID, childID, meta)
+			}
+		}
+	}
+}
+
+func loadAntigravitySubagentByIDFromFS(roots []string, childID string, meta *AntigravityMetadata) {
+	for _, root := range roots {
+		pattern := filepath.Join(root, "brain", "*", ".system_generated", "subagents", childID+".json")
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			continue
+		}
+		for _, match := range matches {
+			// match is .../brain/<parentID>/.system_generated/subagents/<childID>.json
+			parentID := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(match))))
+			mergeSubagentJSONFile(match, parentID, childID, meta)
+		}
+	}
+}
+
+// ResolveRootConversationID walks ParentConversationID up to 8 hops with cycle protection
+// to find the root conversation ID.
+func (m *AntigravityMetadata) ResolveRootConversationID(conversationID string) string {
+	cur := strings.TrimSpace(conversationID)
+	if cur == "" || m == nil {
+		return cur
+	}
+	visited := map[string]bool{cur: true}
+	for hop := 0; hop < 8; hop++ {
+		parent := strings.TrimSpace(m.Conversations[cur].ParentConversationID)
+		if parent == "" || visited[parent] {
+			break
+		}
+		visited[parent] = true
+		cur = parent
+	}
+	return cur
 }
 
 func resolveConversationInheritanceAndProjects(meta *AntigravityMetadata) {
@@ -519,22 +631,37 @@ func DecodeFileURIList(raw string) string {
 	return DecodeFileURI(candidate)
 }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 // DecodeFileURI converts a file:// URI (including percent-encoded segments) or plain path into a clean path.
 func DecodeFileURI(raw string) string {
 	candidate := strings.TrimSpace(raw)
 	if candidate == "" {
 		return ""
 	}
-	if strings.HasPrefix(candidate, "file://") {
+	if strings.HasPrefix(strings.ToLower(candidate), "file://") {
 		u, err := url.Parse(candidate)
-		if err != nil || u.Path == "" {
+		if err != nil {
 			return ""
 		}
 		p := u.Path
-		if len(p) >= 3 && p[0] == '/' && p[2] == ':' {
-			p = p[1:]
+		if unescaped, uErr := url.PathUnescape(p); uErr == nil && unescaped != "" {
+			p = unescaped
 		}
-		return filepath.Clean(p)
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			p = "//" + u.Host + p
+		}
+		if p == "" {
+			return ""
+		}
+		candidate = p
+	}
+	if len(candidate) >= 3 && candidate[0] == '/' && isASCIIAlpha(candidate[1]) && candidate[2] == ':' {
+		candidate = candidate[1:]
+	} else if runtime.GOOS == "windows" && len(candidate) >= 3 && candidate[0] == '/' && isASCIIAlpha(candidate[1]) && candidate[2] == '/' {
+		candidate = string(unicode.ToUpper(rune(candidate[1]))) + ":" + candidate[2:]
 	}
 	return filepath.Clean(candidate)
 }

@@ -36,6 +36,11 @@ func parseClaude(opts Options, rawEvent string, payload map[string]any, now time
 	}
 
 	if hookEvent == model.EventPromptSubmit {
+		prompt = cleanClaudePrompt(prompt)
+		if strings.TrimSpace(prompt) == "" {
+			res.Emit = false
+			return nil
+		}
 		st.LastPromptUnixMs = now.UnixMilli()
 		st.TurnCount++
 	} else {

@@ -189,6 +189,9 @@ func finalizeEvent(
 	if emp.Org == "" && cfg.Org != "" {
 		emp.Org = cfg.Org
 	}
+	if strings.TrimSpace(workspacePath) != "" {
+		workspacePath = DecodeFileURI(workspacePath)
+	}
 
 	return &model.Event{
 		EventUID:        model.NewEventUID(),

@@ -15,6 +15,7 @@ import (
 
 	"modelreporter/agent-reporter/internal/config"
 	"modelreporter/agent-reporter/internal/model"
+	"modelreporter/agent-reporter/internal/policy"
 	"modelreporter/agent-reporter/internal/queue"
 )
 
@@ -248,5 +249,146 @@ func TestCLILoginAndAutoBackfillSync(t *testing.T) {
 	if len(uploaded) != 1 || uploaded[0].OrgSlug != "geekcloud" || authHeaders[0] != "Bearer mr_pat_cli_sync_key" {
 		t.Fatalf("expected 1 backfilled event uploaded with mr_pat_, got len=%d headers=%v events=%+v",
 			len(uploaded), authHeaders, uploaded)
+	}
+}
+
+func TestCLIHookPolicyGovernanceAndSelectiveSync(t *testing.T) {
+	dataDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+
+	pol, err := policy.EnsureFrontendInitialized(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol.CustomRedactTerms = []string{"corp-secret-codename"}
+	deniedDir := filepath.Join(userHome, "private-repo")
+	allowedDir := filepath.Join(userHome, "public-repo")
+	policy.UpsertProjectRule(&pol, policy.ProjectRule{
+		Path:     deniedDir,
+		Decision: policy.DecisionDeny,
+	})
+	policy.UpsertProjectRule(&pol, policy.ProjectRule{
+		Path:     allowedDir,
+		Decision: policy.DecisionAllow,
+	})
+	if err := policy.Save(dataDir, pol); err != nil {
+		t.Fatal(err)
+	}
+
+	var uploaded []model.Event
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/events/batch" {
+			var req model.BatchRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			uploaded = append(uploaded, req.Events...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(req.Events)})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	if err := config.Save(dataDir, config.Config{ServerURL: srv.URL, APIKey: "mr_pat_cli_gov"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var notified []string
+	var spawned atomic.Int32
+	deps := appDeps{
+		homeDir:  dataDir,
+		userHome: userHome,
+		now:      func() time.Time { return now },
+		spawnFlush: func(string) error {
+			spawned.Add(1)
+			return nil
+		},
+		notifyConsent: func(_ string, sessionKey, _, _ string) error {
+			notified = append(notified, sessionKey)
+			return nil
+		},
+	}
+
+	var out, errBuf bytes.Buffer
+	// 1. Unknown project in ModeAsk -> holds pending & calls notifyConsent, queue remains 0
+	askDir := filepath.Join(userHome, "unknown-repo")
+	code := run([]string{"hook", "--agent", "claude-code", "--event", "UserPromptSubmit"},
+		strings.NewReader(`{"session_id":"s-ask","prompt":"Analyze corp-secret-codename","cwd":"`+askDir+`"}`),
+		&out, &errBuf, deps)
+	if code != 0 || strings.TrimSpace(out.String()) != "{}" {
+		t.Fatalf("hook ask unexpected: code=%d out=%q", code, out.String())
+	}
+	if len(notified) != 1 || notified[0] != "claude-code:s-ask" {
+		t.Fatalf("expected notifyConsent for claude-code:s-ask, got %v", notified)
+	}
+	q, _ := queue.New(dataDir)
+	if cnt, _ := q.Count(); cnt != 0 {
+		t.Fatalf("expected queue=0 when held pending, got %d", cnt)
+	}
+
+	// 2. Denied project -> skipped fast without pending or queue
+	out.Reset()
+	code = run([]string{"hook", "--agent", "claude-code", "--event", "UserPromptSubmit"},
+		strings.NewReader(`{"session_id":"s-deny","prompt":"secret","cwd":"`+deniedDir+`"}`),
+		&out, &errBuf, deps)
+	if code != 0 {
+		t.Fatalf("hook deny failed: code=%d", code)
+	}
+	if cnt, _ := q.Count(); cnt != 0 {
+		t.Fatalf("expected queue=0 for denied project, got %d", cnt)
+	}
+
+	// 3. Allowed project -> enqueues with custom term redacted
+	out.Reset()
+	code = run([]string{"hook", "--agent", "claude-code", "--event", "UserPromptSubmit"},
+		strings.NewReader(`{"session_id":"s-allow","prompt":"Check corp-secret-codename now","cwd":"`+allowedDir+`"}`),
+		&out, &errBuf, deps)
+	if code != 0 || spawned.Load() != 1 {
+		t.Fatalf("hook allow unexpected: code=%d spawned=%d", code, spawned.Load())
+	}
+	items, _ := q.List()
+	if len(items) != 1 || strings.Contains(items[0].Event.Prompt, "corp-secret-codename") || !strings.Contains(items[0].Event.Prompt, "[REDACTED]") {
+		t.Fatalf("expected custom redacted queued event, got %+v", items)
+	}
+	_ = q.Remove([]string{items[0].Path})
+
+	// 4. Sync --list --json & selective --sessions
+	for _, s := range []string{"hist-1", "hist-2"} {
+		txPath := filepath.Join(userHome, ".claude", "projects", "demo", s+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(txPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tx := strings.Join([]string{
+			`{"type":"user","sessionId":"` + s + `","cwd":"` + allowedDir + `","timestamp":"2026-12-03T10:00:00Z","message":{"content":"Task ` + s + `"}}`,
+			`{"type":"assistant","timestamp":"2026-12-03T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"OK"}]}}`,
+		}, "\n") + "\n"
+		if err := os.WriteFile(txPath, []byte(tx), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out.Reset()
+	code = run([]string{"sync", "--since", "2026-12-01", "--until", "2026-12-04", "--list", "--json"}, bytes.NewReader(nil), &out, &errBuf, deps)
+	if code != 0 {
+		t.Fatalf("sync --list --json failed: code=%d err=%s", code, errBuf.String())
+	}
+	var scanOut struct {
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &scanOut); err != nil || scanOut.Total != 2 {
+		t.Fatalf("unexpected sync --list output: err=%v out=%s", err, out.String())
+	}
+
+	out.Reset()
+	code = run([]string{"sync", "--sessions", "claude-code:hist-1", "--json"}, bytes.NewReader(nil), &out, &errBuf, deps)
+	if code != 0 {
+		t.Fatalf("sync --sessions failed: code=%d err=%s", code, errBuf.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(uploaded) != 1 || uploaded[0].SessionID != "hist-1" {
+		t.Fatalf("expected ONLY claude-code:hist-1 uploaded, got %+v", uploaded)
 	}
 }

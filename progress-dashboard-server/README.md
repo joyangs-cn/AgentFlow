@@ -1,6 +1,6 @@
 # Progress Dashboard Server
 
-ModelReporter 团队级 AI 编程效能与项目进度分析服务端：集成 SQLite 事件存储、REST API、静态管理看板（`public/`）以及支持 Streamable HTTP 与 Stdio 的管理员 MCP Server。
+AgentReporter 团队级 AI 编程效能与项目进度分析服务端：集成 SQLite 事件存储、REST API、静态管理看板（`public/`）以及支持 Streamable HTTP 与 Stdio 的 MCP Server。
 
 - **运行环境**：Node.js >= 22.0.0（ESM + 内置 `node:sqlite` `DatabaseSync` WAL 模式）
 - **零外部依赖**：无需 `npm install`，开箱即用
@@ -54,6 +54,9 @@ npm test
 - `GET /api/v1/enterprises` / `POST /api/v1/enterprises` / `POST /api/v1/enterprises/:id/rotate-ingest-key`：多企业管理与企业上报密钥轮换
 - `GET /api/v1/org/tree?enterprise_id=` / `POST|PATCH|DELETE /api/v1/org/departments*`：树形组织架构查询与部门管理（支持防成环校验）
 - `GET|POST|PATCH|DELETE /api/v1/org/users*`：成员账号与四级角色（`super_admin | org_admin | dept_admin | employee`）管理
+- `GET /api/v1/sessions` / `GET|DELETE /api/v1/sessions/:sessionId` / `POST /api/v1/sessions/batch-delete`：云端会话列表、明细查看、单条及批量永久删除（同步撤销关联分享与外链）
+- `GET /api/v1/shares/colleagues` / `GET|POST /api/v1/shares` / `GET|PATCH|DELETE /api/v1/shares/:shareId` / `POST /api/v1/shares/:shareId/ack`：团队协作接力分享、确认接收与 MCP 接力提示词
+- `GET|POST /api/v1/shares/links` / `DELETE /api/v1/shares/links/:linkId` / `GET /api/public/shares/:token`：只读分享外链生成、撤销与免登录公开只读查看（`/?public_share=<token>`）
 - `GET /api/v1/mcp/config`：返回 5 大客户端可直接复制的 MCP 接入配置模板
 
 ## 管理员 MCP Server

@@ -1,6 +1,8 @@
 package parser
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,14 +12,23 @@ import (
 	"modelreporter/agent-reporter/internal/model"
 )
 
+func buildDeterministicEventUID(agent model.AgentType, hookEvent model.HookEvent, sessionID, turnID, timestamp, prompt, response string) string {
+	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s", agent, hookEvent, sessionID, turnID, timestamp, prompt, response)
+	sum := sha256.Sum256([]byte(raw))
+	return "evt_" + hex.EncodeToString(sum[:])[:24]
+}
+
 func parseAntigravity(opts Options, rawEvent string, payload map[string]any, now time.Time, res *ParseResult) error {
 	hookEvent := normalizeHookEvent(rawEvent)
 	sessionID := firstStr(payload, "conversationId", "conversation_id", "session_id", "sessionId")
 	transcriptPath := firstStr(payload, "transcriptPath", "transcript_path")
-	workspacePaths := firstSliceStr(payload, "workspacePaths", "workspace_paths", "workspaceRoots")
+	workspacePaths := firstSliceStr(payload, "workspacePaths", "workspace_paths", "workspaceRoots", "workspaceUris", "workspace_uris")
 	workspacePath := firstStr(payload, "cwd", "workspacePath", "workspace_path")
 	if workspacePath == "" && len(workspacePaths) > 0 {
 		workspacePath = workspacePaths[0]
+	}
+	if strings.HasPrefix(strings.TrimSpace(workspacePath), "file://") {
+		workspacePath = DecodeFileURI(workspacePath)
 	}
 
 	rawPrompt := firstStr(payload, "lastUserInput", "USER_INPUT", "userInput", "prompt")
@@ -43,6 +54,10 @@ func parseAntigravity(opts Options, rawEvent string, payload map[string]any, now
 	var filesTouched []string
 
 	if hookEvent == model.EventPromptSubmit {
+		if strings.TrimSpace(prompt) == "" {
+			res.Emit = false
+			return nil
+		}
 		// Emit prompt_submit only when invocationNum <= 1 or lastUserInput changed, and suppress
 		// immediate duplicate PreInvocation firings for the same prompt (e.g. Plan+Execute transitions).
 		changed := prompt != "" && prompt != st.LastUserInput
@@ -182,6 +197,31 @@ func parseAntigravity(opts Options, rawEvent string, payload map[string]any, now
 			}
 			if resolvedMeta.AgentName != "" {
 				ev.RawMeta["subagent_name"] = resolvedMeta.AgentName
+			}
+			if sessionID != "" {
+				rootID := agMeta.ResolveRootConversationID(sessionID)
+				if rootID != "" && rootID != sessionID {
+					ev.SessionID = rootID
+					ev.RawMeta["subagent_session_id"] = sessionID
+					if ev.Project.WorkspacePath == "" {
+						rootProj, rootMeta := agMeta.ResolveProject(rootID, "")
+						if rootProj.WorkspacePath != "" || rootProj.Key != "" {
+							ev.Project = rootProj
+						}
+						if rootMeta.Title != "" && ev.RawMeta["conversation_title"] == nil {
+							ev.RawMeta["conversation_title"] = rootMeta.Title
+						}
+					}
+					ev.EventUID = buildDeterministicEventUID(
+						ev.AgentType,
+						ev.HookEvent,
+						rootID,
+						"sub:"+sessionID+":"+turnID,
+						ev.Timestamp,
+						ev.Prompt,
+						ev.ResponseSummary,
+					)
+				}
 			}
 		}
 	}

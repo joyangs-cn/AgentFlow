@@ -1,6 +1,6 @@
 # WorkBuddy / CodeBuddy Adapter (`model-reporter`)
 
-Native plugin bundle and hook configuration for **WorkBuddy / CodeBuddy** integration with **ModelReporter**.
+Native plugin bundle and hook configuration for **WorkBuddy / CodeBuddy** integration with **AgentReporter**.
 
 ## Included Files
 

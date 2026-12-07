@@ -2,43 +2,42 @@ package main
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"modelreporter/agent-reporter/internal/authcli"
 	"modelreporter/agent-reporter/internal/config"
+	"modelreporter/agent-reporter/internal/gui"
 	"modelreporter/agent-reporter/internal/installer"
-	"modelreporter/agent-reporter/internal/model"
-	"modelreporter/agent-reporter/internal/parser"
 	"modelreporter/agent-reporter/internal/queue"
-	"modelreporter/agent-reporter/internal/state"
 	syncer "modelreporter/agent-reporter/internal/sync"
 	"modelreporter/agent-reporter/internal/updater"
 	"modelreporter/agent-reporter/internal/uploader"
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.1.0"
-
-const maxHookStdinBytes = 16 << 20
+var Version = "0.2.8"
 
 type appDeps struct {
-	spawnFlush  func(binaryPath string) error
-	openBrowser func(string) error
-	now         func() time.Time
-	homeDir     string // optional MODEL_REPORTER_HOME override for tests
-	userHome    string // optional user home override for installer/sync tests
+	spawnFlush    func(binaryPath string) error
+	openBrowser   func(string) error
+	notifyConsent func(homeDir, sessionKey, title, projectPath string) error
+	now           func() time.Time
+	homeDir       string // optional MODEL_REPORTER_HOME override for tests
+	userHome      string // optional user home override for installer/sync tests
 }
 
 func main() {
 	deps := appDeps{
-		spawnFlush: queue.SpawnFlush,
-		now:        func() time.Time { return time.Now().UTC() },
+		spawnFlush:    queue.SpawnFlush,
+		notifyConsent: gui.NotifyHookConsent,
+		now:           func() time.Time { return time.Now().UTC() },
 	}
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, deps))
 }
@@ -58,6 +57,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps appDeps)
 		return runLogin(args[1:], stdout, stderr, deps)
 	case "sync":
 		return runSync(args[1:], stdout, stderr, deps)
+	case "gui":
+		return runGUI(args[1:], stdout, stderr, deps)
+	case "prompt-session":
+		return runPromptSession(args[1:], stdout, stderr, deps)
 	case "init":
 		return runInit(args[1:], stdout, stderr, deps)
 	case "install":
@@ -81,107 +84,28 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps appDeps)
 	}
 }
 
+func (d appDeps) toCLIDeps() gui.CLIDeps {
+	return gui.CLIDeps{
+		HomeDir:       d.homeDir,
+		UserHome:      d.userHome,
+		SpawnFlush:    d.spawnFlush,
+		NotifyConsent: d.notifyConsent,
+		Now:           d.now,
+	}
+}
+
 func runHook(args []string, stdin io.Reader, stdout, stderr io.Writer, deps appDeps) int {
-	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	agentFlag := fs.String("agent", "", "agent type (claude-code|codex|antigravity|workbuddy|cursor)")
-	eventFlag := fs.String("event", "", "hook event name")
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintln(stdout, "{}")
-		return 0
-	}
-
-	agent := model.AgentType(strings.TrimSpace(*agentFlag))
-	rawEvent := strings.TrimSpace(*eventFlag)
-	fallbackStdout := parser.StdoutFor(agent, rawEvent)
-
-	stdinBytes, err := io.ReadAll(io.LimitReader(stdin, maxHookStdinBytes))
-	if err != nil {
-		fmt.Fprintln(stdout, fallbackStdout)
-		return 0
-	}
-
-	cfg, _ := config.LoadFrom(deps.homeDir)
-	stStore, _ := state.NewStore(deps.homeDir)
-
-	res, parseErr := parser.Parse(parser.Options{
-		Agent:      agent,
-		RawEvent:   rawEvent,
-		Stdin:      stdinBytes,
-		Config:     cfg,
-		StateStore: stStore,
-		Now:        deps.now,
-		UserHome:   deps.userHome,
-	})
-
-	outJSON := res.StdoutJSON
-	if outJSON == "" {
-		outJSON = fallbackStdout
-	}
-
-	if parseErr == nil && res.Emit && res.Event != nil {
-		if cfg.Org != "" {
-			res.Event.OrgSlug = cfg.Org
-			res.Event.Employee.Org = cfg.Org
-		}
-		if q, qErr := queue.New(deps.homeDir); qErr == nil {
-			if _, enqErr := q.Enqueue(*res.Event); enqErr == nil {
-				if deps.spawnFlush != nil {
-					_ = deps.spawnFlush("")
-				}
-			}
-		}
-	}
-
-	fmt.Fprintln(stdout, outJSON)
-	return 0
+	return gui.ExecuteHookCommand(args, stdin, stdout, stderr, deps.toCLIDeps())
 }
 
 func runFlush(args []string, stdout, stderr io.Writer, deps appDeps) int {
-	fs := flag.NewFlagSet("flush", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	_ = fs.Bool("once", true, "flush queued events once and exit")
-	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-
-	cfg, err := config.LoadFrom(deps.homeDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "load config failed: %v\n", err)
-		return 1
-	}
-	q, err := queue.New(deps.homeDir)
-	if err != nil {
-		fmt.Fprintf(stderr, "open queue failed: %v\n", err)
-		return 1
-	}
-
-	client := uploader.NewClient(cfg)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	res, err := uploader.FlushQueue(ctx, q, client)
-	if err != nil {
-		if errors.Is(err, uploader.ErrNoServerURL) {
-			fmt.Fprintf(stderr, "flush skipped: %v (run 'agent-reporter init --server <url>' first)\n", err)
-			return 1
-		}
-		fmt.Fprintf(stderr, "flush error (sent=%d, remaining=%d): %v\n", res.Sent, res.Remaining, err)
-		return 1
-	}
-
-	if res.LockedByOther {
-		fmt.Fprintln(stdout, "flush already in progress")
-		return 0
-	}
-	fmt.Fprintf(stdout, "flushed %d event(s), %d remaining\n", res.Sent, res.Remaining)
-	return 0
+	return gui.ExecuteFlushCommand(args, stdout, stderr, deps.toCLIDeps())
 }
 
 func runInit(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	serverURL := fs.String("server", "", "ModelReporter server URL (default: "+config.DefaultServerURL+")")
+	serverURL := fs.String("server", "", "AgentReporter server URL (default: "+config.DefaultServerURL+")")
 	token := fs.String("token", "", "API token for Bearer authentication")
 	org := fs.String("org", "", "organization slug (e.g. geekcloud)")
 	empID := fs.String("employee-id", "", "employee ID")
@@ -239,7 +163,7 @@ func runInit(args []string, stdout, stderr io.Writer, deps appDeps) int {
 func runLogin(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	fs := flag.NewFlagSet("login", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	serverFlag := fs.String("server", "", "ModelReporter server URL (default: "+config.DefaultServerURL+")")
+	serverFlag := fs.String("server", "", "AgentReporter server URL (default: "+config.DefaultServerURL+")")
 	noBrowser := fs.Bool("no-browser", false, "do not automatically open browser")
 	noSync := fs.Bool("no-sync", false, "skip automatic initial sync of recent sessions")
 	daysFlag := fs.Int("days", syncer.DefaultDays, "lookback days for initial historical session sync")
@@ -288,6 +212,11 @@ func runLogin(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		userHome, hErr := resolveUserHome(deps)
 		binPath, bErr := os.Executable()
 		if hErr == nil && bErr == nil {
+			if !isGoTestBinary(binPath) {
+				if stable, sErr := installer.EnsureStableBinary(userHome, deps.homeDir, binPath); sErr == nil && stable != "" {
+					binPath = stable
+				}
+			}
 			if results, iErr := installer.Install(installer.Options{
 				BinaryPath: binPath,
 				HomeDir:    userHome,
@@ -330,8 +259,13 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	daysFlag := fs.Int("days", syncer.DefaultDays, "lookback days of local session transcripts to sync")
+	sinceFlag := fs.String("since", "", "inclusive start date (YYYY-MM-DD)")
+	untilFlag := fs.String("until", "", "inclusive end date (YYYY-MM-DD)")
 	targetsFlag := fs.String("targets", "all", "comma-separated targets or 'all'")
 	dryRun := fs.Bool("dry-run", false, "scan and report counts without queueing or uploading")
+	listOnly := fs.Bool("list", false, "list matching local sessions without uploading")
+	jsonOut := fs.Bool("json", false, "output JSON")
+	sessionsFlag := fs.String("sessions", "", "comma-separated session keys (<agent>:<session_id>) to sync selectively")
 	if err := fs.Parse(args); err != nil {
 		return 1
 	}
@@ -348,11 +282,152 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		return 1
 	}
 
+	userHome, err := resolveUserHome(deps)
+	if err != nil {
+		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
+		return 1
+	}
+
+	scanOpts := syncer.ScanOptions{
+		HomeDir:   deps.homeDir,
+		UserHome:  userHome,
+		Config:    cfg,
+		Days:      *daysFlag,
+		StartDate: strings.TrimSpace(*sinceFlag),
+		EndDate:   strings.TrimSpace(*untilFlag),
+		Targets:   targets,
+		Now:       deps.now,
+	}
+
+	if *listOnly {
+		res, err := syncer.ScanLocalSessions(scanOpts)
+		if err != nil {
+			fmt.Fprintf(stderr, "scan failed: %v\n", err)
+			return 1
+		}
+		if *jsonOut {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		fmt.Fprintf(stdout, "local sessions (%s ~ %s): %d\n", res.StartDate, res.EndDate, res.Total)
+		for _, s := range res.Sessions {
+			fmt.Fprintf(stdout, "  %-12s %-10s %2d/%-2d %-24s %s\n",
+				s.AgentType, s.SyncStatus, s.SyncedTurns, s.TurnCount, s.SessionKey, s.Title)
+		}
+		return 0
+	}
+
+	selectedKeys := splitCSV(*sessionsFlag)
+	if len(selectedKeys) > 0 || scanOpts.StartDate != "" || scanOpts.EndDate != "" {
+		if len(selectedKeys) == 0 {
+			res, err := syncer.ScanLocalSessions(scanOpts)
+			if err != nil {
+				fmt.Fprintf(stderr, "scan failed: %v\n", err)
+				return 1
+			}
+			for _, s := range res.Sessions {
+				selectedKeys = append(selectedKeys, s.SessionKey)
+			}
+		}
+		if *dryRun {
+			if *jsonOut {
+				_ = json.NewEncoder(stdout).Encode(map[string]any{
+					"dry_run":      true,
+					"session_keys": selectedKeys,
+					"count":        len(selectedKeys),
+				})
+				return 0
+			}
+			fmt.Fprintf(stdout, "[dry-run] selected %d session(s) for sync\n", len(selectedKeys))
+			return 0
+		}
+
+		summary, err := syncer.SyncSelectedSessions(syncer.SyncSelectedOptions{
+			ScanOptions: scanOpts,
+			SessionKeys: selectedKeys,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "selective sync failed: %v\n", err)
+			return 1
+		}
+		var sentCount, remCount int
+		if summary.EventsQueued > 0 && strings.TrimSpace(cfg.ServerURL) != "" {
+			if q, qErr := queue.New(deps.homeDir); qErr == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				res, fErr := uploader.FlushQueue(ctx, q, uploader.NewClient(cfg))
+				cancel()
+				sentCount = res.Sent
+				remCount = res.Remaining
+				if fErr != nil {
+					fmt.Fprintf(stderr, "sync flush warning (sent=%d, remaining=%d): %v\n", sentCount, remCount, fErr)
+				}
+			}
+		}
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(map[string]any{
+				"sessions_synced": summary.SessionsScanned,
+				"turns_parsed":    summary.TurnsParsed,
+				"events_queued":   summary.EventsQueued,
+				"uploaded":        sentCount,
+				"remaining":       remCount,
+			})
+			return 0
+		}
+		fmt.Fprintf(stdout, "synced %d selected session(s), %d turn(s) (uploaded=%d, queued=%d)\n",
+			summary.SessionsScanned, summary.TurnsParsed, sentCount, remCount)
+		return 0
+	}
+
 	if err := performSyncAndMark(&cfg, *daysFlag, targets, *dryRun, stdout, stderr, deps); err != nil {
 		fmt.Fprintf(stderr, "sync failed: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func runGUI(args []string, stdout, stderr io.Writer, deps appDeps) int {
+	fs := flag.NewFlagSet("gui", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	portFlag := fs.Int("port", 0, "loopback HTTP port (default: ephemeral)")
+	headless := fs.Bool("headless", false, "run HTTP/SSE server without native tray UI")
+	silentFlag := fs.Bool("silent", false, "start minimized in system tray when already configured")
+	openFlag := fs.Bool("open", false, "open Control Center window on startup")
+	tabFlag := fs.String("tab", "", "initial tab when opening Control Center")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	userHome, _ := resolveUserHome(deps)
+	if err := gui.RunDesktop(context.Background(), gui.RunDesktopOptions{
+		HomeDir:     deps.homeDir,
+		UserHome:    userHome,
+		Port:        *portFlag,
+		Headless:    *headless,
+		Silent:      *silentFlag,
+		Open:        *openFlag,
+		Tab:         *tabFlag,
+		OpenBrowser: deps.openBrowser,
+		Out:         stdout,
+	}); err != nil {
+		fmt.Fprintf(stderr, "gui failed: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runPromptSession(args []string, stdout, stderr io.Writer, deps appDeps) int {
+	return gui.ExecutePromptSessionCommand(args, stderr, deps.toCLIDeps())
 }
 
 func performSyncAndMark(
@@ -424,154 +499,27 @@ func maskPrefix(s string, keep int) string {
 }
 
 func runInstall(args []string, stdout, stderr io.Writer, deps appDeps) int {
-	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	targetsFlag := fs.String("targets", "all", "comma-separated targets or 'all'")
-	binaryFlag := fs.String("binary", "", "path to agent-reporter binary")
-	dryRun := fs.Bool("dry-run", false, "preview changes without writing files")
-	noSync := fs.Bool("no-sync", false, "skip automatic initial sync of recent sessions")
-	daysFlag := fs.Int("days", syncer.DefaultDays, "lookback days for automatic initial sync")
-	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-
-	targets, err := installer.ParseTargets(*targetsFlag)
-	if err != nil {
-		fmt.Fprintf(stderr, "invalid targets: %v\n", err)
-		return 1
-	}
-	binPath := strings.TrimSpace(*binaryFlag)
-	if binPath == "" {
-		binPath, err = os.Executable()
-		if err != nil {
-			fmt.Fprintf(stderr, "resolve executable path failed: %v\n", err)
-			return 1
+	cliDeps := deps.toCLIDeps()
+	cliDeps.PostInstall = func(cfg config.Config, targets []installer.Target, days int) {
+		if err := performSyncAndMark(&cfg, days, targets, false, stdout, stderr, deps); err != nil {
+			fmt.Fprintf(stderr, "warning: initial history sync encountered an issue: %v\n", err)
 		}
 	}
-
-	homeDir, err := resolveUserHome(deps)
-	if err != nil {
-		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
-		return 1
-	}
-
-	results, err := installer.Install(installer.Options{
-		BinaryPath: binPath,
-		HomeDir:    homeDir,
-		Targets:    targets,
-		DryRun:     *dryRun,
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "install failed: %v\n", err)
-		return 1
-	}
-	for _, r := range results {
-		fmt.Fprintf(stdout, "[%s] %s (%s) %s\n", r.Status, r.Target, r.ConfigPath, r.Message)
-	}
-	if !*dryRun && !*noSync {
-		cfg, cfgErr := config.LoadFrom(deps.homeDir)
-		if cfgErr == nil && cfg.APIKey != "" && cfg.InitialSyncAt == "" {
-			if err := performSyncAndMark(&cfg, *daysFlag, targets, false, stdout, stderr, deps); err != nil {
-				fmt.Fprintf(stderr, "warning: initial history sync encountered an issue: %v\n", err)
-			}
-		}
-	}
-	return 0
+	return gui.ExecuteInstallCommand(args, stdout, stderr, cliDeps)
 }
 
 func runUninstall(args []string, stdout, stderr io.Writer, deps appDeps) int {
-	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	targetsFlag := fs.String("targets", "all", "comma-separated targets or 'all'")
-	dryRun := fs.Bool("dry-run", false, "preview changes without writing files")
-	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-
-	targets, err := installer.ParseTargets(*targetsFlag)
-	if err != nil {
-		fmt.Fprintf(stderr, "invalid targets: %v\n", err)
-		return 1
-	}
-	homeDir, err := resolveUserHome(deps)
-	if err != nil {
-		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
-		return 1
-	}
-
-	results, err := installer.Uninstall(installer.Options{
-		HomeDir: homeDir,
-		Targets: targets,
-		DryRun:  *dryRun,
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "uninstall failed: %v\n", err)
-		return 1
-	}
-	for _, r := range results {
-		fmt.Fprintf(stdout, "[%s] %s (%s) %s\n", r.Status, r.Target, r.ConfigPath, r.Message)
-	}
-	return 0
+	return gui.ExecuteUninstallCommand(args, stdout, stderr, deps.toCLIDeps())
 }
 
 func runDoctor(args []string, stdout, stderr io.Writer, deps appDeps) int {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	targetsFlag := fs.String("targets", "all", "comma-separated targets or 'all'")
-	if err := fs.Parse(args); err != nil {
-		return 1
-	}
-
-	targets, err := installer.ParseTargets(*targetsFlag)
-	if err != nil {
-		fmt.Fprintf(stderr, "invalid targets: %v\n", err)
-		return 1
-	}
-	homeDir, err := resolveUserHome(deps)
-	if err != nil {
-		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
-		return 1
-	}
-
-	cfg, cfgErr := config.LoadFrom(deps.homeDir)
-	cfgPath, _ := config.ConfigPath(deps.homeDir)
-	if cfgErr != nil {
-		fmt.Fprintf(stdout, "config: ERROR (%s: %v)\n", cfgPath, cfgErr)
-	} else if cfg.ServerURL == "" {
-		fmt.Fprintf(stdout, "config: NOT CONFIGURED (%s)\n", cfgPath)
-	} else if cfg.Org != "" {
-		fmt.Fprintf(stdout, "config: OK (%s, server=%s, org=%s, employee=%s)\n", cfgPath, cfg.ServerURL, cfg.Org, cfg.Employee.ID)
-	} else {
-		fmt.Fprintf(stdout, "config: OK (%s, server=%s, employee=%s)\n", cfgPath, cfg.ServerURL, cfg.Employee.ID)
-	}
-
-	if q, qErr := queue.New(deps.homeDir); qErr == nil {
-		cnt, _ := q.Count()
-		fmt.Fprintf(stdout, "queue: %d pending event(s) (%s)\n", cnt, q.Dir())
-	}
-
-	items, err := installer.Doctor(installer.Options{
-		HomeDir: homeDir,
-		Targets: targets,
-	})
-	if err != nil {
-		fmt.Fprintf(stderr, "doctor failed: %v\n", err)
-		return 1
-	}
-	for _, item := range items {
-		mark := "MISSING"
-		if item.Installed {
-			mark = "OK"
-		}
-		fmt.Fprintf(stdout, "hook[%s]: %s (%s) %s\n", item.Target, mark, item.ConfigPath, item.Detail)
-	}
-	return 0
+	return gui.ExecuteDoctorCommand(args, stdout, stderr, deps.toCLIDeps())
 }
 
 func runUpdate(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	serverFlag := fs.String("server", "", "ModelReporter server URL (default: configured server or "+config.DefaultServerURL+")")
+	serverFlag := fs.String("server", "", "AgentReporter server URL (default: configured server or "+config.DefaultServerURL+")")
 	checkOnly := fs.Bool("check", false, "check whether an update is available without downloading")
 	force := fs.Bool("force", false, "download and replace binary even if sha256 matches")
 	binaryFlag := fs.String("binary", "", "target binary path to update (default: current executable)")
@@ -629,6 +577,10 @@ func shortHash(h string) string {
 	return h
 }
 
+func isGoTestBinary(path string) bool {
+	return strings.HasSuffix(path, ".test") || strings.Contains(filepath.Base(path), ".test")
+}
+
 func resolveUserHome(deps appDeps) (string, error) {
 	if deps.userHome != "" {
 		return deps.userHome, nil
@@ -640,14 +592,16 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `Usage: agent-reporter <command> [options]
 
 Commands:
-  login      [--server <url>] [--no-browser] [--no-sync] [--days 30] [--install]
-  sync       [--days 30] [--targets all|...] [--dry-run]
-  install    [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
-  uninstall  [--targets all|...] [--dry-run]
-  doctor     [--targets all|...]
-  update     [--server <url>] [--check] [--force] [--binary <path>]
-  init       --server <url> [--token <t>] [--org <slug>] [--employee-id <id>] [--employee-name <name>] [--email <e>] [--department <d>]
-  hook       --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]
-  flush      [--once]
+  login          [--server <url>] [--no-browser] [--no-sync] [--days 30] [--install]
+  sync           [--days 30] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--targets all|...] [--list] [--json] [--sessions k1,k2] [--dry-run]
+  gui            [--port 0] [--headless] [--silent] [--open] [--tab overview|sync|remote|privacy|settings]
+  prompt-session --session-key <agent:session_id>
+  install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
+  uninstall      [--targets all|...] [--dry-run]
+  doctor         [--targets all|...]
+  update         [--server <url>] [--check] [--force] [--binary <path>]
+  init           --server <url> [--token <t>] [--org <slug>] [--employee-id <id>] [--employee-name <name>] [--email <e>] [--department <d>]
+  hook           --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]
+  flush          [--once]
   version`)
 }

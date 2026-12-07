@@ -32,7 +32,7 @@ type FlushResult struct {
 	LockedByOther bool
 }
 
-// Client uploads event batches to the ModelReporter backend.
+// Client uploads event batches to the AgentReporter backend.
 type Client struct {
 	ServerURL  string
 	APIKey     string

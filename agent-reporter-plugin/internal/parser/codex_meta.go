@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -372,14 +373,37 @@ func loadCodexSpawnEdgesFromSQLite(sqliteBin, dbPath string, meta *CodexMetadata
 	}
 }
 
+func hasSQLiteColumn(sqliteBin, dbPath, tableName, columnName string) bool {
+	out, err := runSQLiteQueryWithTimeout(sqliteBin, dbPath, fmt.Sprintf("PRAGMA table_info(%s)", tableName), true, 5*time.Second)
+	if err != nil {
+		return false
+	}
+	var cols []struct {
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(out), &cols) != nil {
+		return false
+	}
+	for _, c := range cols {
+		if strings.EqualFold(strings.TrimSpace(c.Name), columnName) {
+			return true
+		}
+	}
+	return false
+}
+
 func loadCodexThreadsFromSQLite(sqliteBin, dbPath string, meta *CodexMetadata) {
+	attachedCol := ""
+	if hasSQLiteColumn(sqliteBin, dbPath, "threads", "attached_thread_parent_id") {
+		attachedCol = ", ifnull(attached_thread_parent_id,'') AS attached_thread_parent_id"
+	}
 	q := `SELECT id, ifnull(rollout_path,'') AS rollout_path, ifnull(created_at,0) AS created_at,
 	             ifnull(updated_at,0) AS updated_at, ifnull(cwd,'') AS cwd, ifnull(name,'') AS name,
 	             ifnull(title,'') AS title, ifnull(first_user_message,'') AS first_user_message,
 	             ifnull(tokens_used,0) AS tokens_used, ifnull(model,'') AS model,
 	             ifnull(git_origin_url,'') AS git_origin_url, ifnull(git_branch,'') AS git_branch,
 	             ifnull(archived,0) AS archived, ifnull(project_id,'') AS project_id,
-	             ifnull(source,'') AS source, ifnull(thread_source,'') AS thread_source
+	             ifnull(source,'') AS source, ifnull(thread_source,'') AS thread_source` + attachedCol + `
 	      FROM threads`
 	out, err := runSQLiteQueryWithTimeout(sqliteBin, dbPath, q, true, 5*time.Second)
 	if err != nil {
@@ -390,22 +414,23 @@ func loadCodexThreadsFromSQLite(sqliteBin, dbPath string, meta *CodexMetadata) {
 		return
 	}
 	var rows []struct {
-		ID               string `json:"id"`
-		RolloutPath      string `json:"rollout_path"`
-		CreatedAt        int64  `json:"created_at"`
-		UpdatedAt        int64  `json:"updated_at"`
-		CWD              string `json:"cwd"`
-		Name             string `json:"name"`
-		Title            string `json:"title"`
-		FirstUserMessage string `json:"first_user_message"`
-		TokensUsed       int64  `json:"tokens_used"`
-		Model            string `json:"model"`
-		GitOriginURL     string `json:"git_origin_url"`
-		GitBranch        string `json:"git_branch"`
-		Archived         int    `json:"archived"`
-		ProjectID        string `json:"project_id"`
-		Source           string `json:"source"`
-		ThreadSource     string `json:"thread_source"`
+		ID                     string `json:"id"`
+		RolloutPath            string `json:"rollout_path"`
+		CreatedAt              int64  `json:"created_at"`
+		UpdatedAt              int64  `json:"updated_at"`
+		CWD                    string `json:"cwd"`
+		Name                   string `json:"name"`
+		Title                  string `json:"title"`
+		FirstUserMessage       string `json:"first_user_message"`
+		TokensUsed             int64  `json:"tokens_used"`
+		Model                  string `json:"model"`
+		GitOriginURL           string `json:"git_origin_url"`
+		GitBranch              string `json:"git_branch"`
+		Archived               int    `json:"archived"`
+		ProjectID              string `json:"project_id"`
+		Source                 string `json:"source"`
+		ThreadSource           string `json:"thread_source"`
+		AttachedThreadParentID string `json:"attached_thread_parent_id"`
 	}
 	if json.Unmarshal(trimmed, &rows) != nil {
 		return
@@ -421,10 +446,13 @@ func loadCodexThreadsFromSQLite(sqliteBin, dbPath string, meta *CodexMetadata) {
 		}
 		parentID := meta.ParentByChild[id]
 		if parentID == "" {
+			parentID = strings.TrimSpace(r.AttachedThreadParentID)
+		}
+		if parentID == "" {
 			parentID = extractCodexParentFromSource(r.Source)
-			if parentID != "" {
-				meta.ParentByChild[id] = parentID
-			}
+		}
+		if parentID != "" && parentID != id && meta.ParentByChild[id] == "" {
+			meta.ParentByChild[id] = parentID
 		}
 		pid := strings.TrimSpace(r.ProjectID)
 		if pid == "" {
@@ -451,6 +479,47 @@ func loadCodexThreadsFromSQLite(sqliteBin, dbPath string, meta *CodexMetadata) {
 			IsProjectless:    meta.ProjectlessIDs[id],
 		}
 	}
+}
+
+// ExtractCodexParentThreadID extracts parent_thread_id from a Codex session_meta source field
+// (either JSON string or map) or direct parent_thread_id field.
+func ExtractCodexParentThreadID(v any) string {
+	switch val := v.(type) {
+	case string:
+		return extractCodexParentFromSource(val)
+	case map[string]any:
+		if sub := mapVal(val, "subagent"); sub != nil {
+			if ts := mapVal(sub, "thread_spawn"); ts != nil {
+				if pid := firstStr(ts, "parent_thread_id", "parentThreadId"); pid != "" {
+					return pid
+				}
+			}
+		}
+		return firstStr(val, "parent_thread_id", "parentThreadId")
+	default:
+		return ""
+	}
+}
+
+// ResolveRootThreadID walks ParentThreadID / ParentByChild up to 8 hops with cycle protection.
+func (m *CodexMetadata) ResolveRootThreadID(threadID string) string {
+	cur := strings.TrimSpace(threadID)
+	if cur == "" || m == nil {
+		return cur
+	}
+	visited := map[string]bool{cur: true}
+	for hop := 0; hop < 8; hop++ {
+		parent := strings.TrimSpace(m.Threads[cur].ParentThreadID)
+		if parent == "" {
+			parent = strings.TrimSpace(m.ParentByChild[cur])
+		}
+		if parent == "" || visited[parent] {
+			break
+		}
+		visited[parent] = true
+		cur = parent
+	}
+	return cur
 }
 
 func extractCodexParentFromSource(source string) string {

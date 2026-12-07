@@ -14,10 +14,14 @@
   - **Cursor**: Strips UTF-8 BOM, supports direct payload or transcript usage, and returns `{"continue":true}` on `beforeSubmitPrompt`.
 - **Automatic Secret Redaction**: Masks API keys (`sk-`, `sk-ant-`, `AIza`, `ghp_`, `xoxb-`), `Bearer` tokens, PEM private keys, and `password`/`secret`/`token` pairs before queuing.
 - **Safe Lossless Installer**: Backs up existing configs to `<path>.bak`, preserves all existing settings and third-party hooks, is idempotent on repeat runs, and cleanly removes only `agent-reporter` entries on `uninstall`.
+- **Lightweight Desktop Control Center & Consent Popup**:
+  - **macOS (`AgentReporter.app`)**: Native Swift Cocoa menu bar app (`LSUIElement=true`, Dock icon hidden) with `WKWebView` Control Center (`1120x760`) and topmost floating `NSPanel` (`470x370`) for real-time hook consent.
+  - **Windows (`AgentReporter-windows-amd64.exe`)**: Pure Go Win32 `Shell_NotifyIconW` system tray app (`-H=windowsgui`) with native popup menu, balloon alerts, chromeless Edge/Chrome `--app=` windows, and built-in `hook`/`flush`/`doctor` CLI subcommands.
+  - **Privacy & Governance (`~/.model-reporter/policy.json`)**: Supports `ask` / `auto` / `manual` modes, 1-hour pause, per-project allow/ask/deny rules, custom literal & `re:` redaction terms, selective local history scan & sync, remote session deletion, team relay handoff shares, and read-only share links.
 
 ## Build
 
-Cross-compile for `darwin/arm64`, `darwin/amd64`, `linux/amd64`, `windows/amd64`, plus the current host binary (`dist/agent-reporter`):
+Build the 3 release deliverables (`dist/AgentReporter-macos.dmg`, `dist/AgentReporter-windows-amd64.exe`, `dist/agent-reporter-linux-amd64`), plus local `dist/AgentReporter.app` and `dist/agent-reporter`:
 
 ```bash
 ./scripts/build-all.sh
@@ -27,6 +31,22 @@ Or build directly for your current platform:
 
 ```bash
 go build -o dist/agent-reporter ./cmd/agent-reporter
+```
+
+## Desktop Control Center & Selective Sync
+
+```bash
+# Launch Desktop Control Center + Menu Bar / System Tray
+./dist/agent-reporter gui --open
+
+# Run headless loopback GUI server only
+./dist/agent-reporter gui --headless --port 0
+
+# List local multi-agent sessions without uploading
+./dist/agent-reporter sync --since 2026-12-01 --until 2026-12-04 --list --json
+
+# Selectively sync only specific session keys
+./dist/agent-reporter sync --sessions "claude-code:sess-1,codex:sess-2"
 ```
 
 ## Quick Start

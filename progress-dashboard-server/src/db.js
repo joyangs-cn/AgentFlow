@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { generateSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth.js';
@@ -224,6 +225,56 @@ CREATE TABLE IF NOT EXISTS session_share_receipts (
 
 CREATE INDEX IF NOT EXISTS idx_share_receipts_share ON session_share_receipts(share_id);
 CREATE INDEX IF NOT EXISTS idx_share_receipts_user ON session_share_receipts(user_id, last_viewed_at DESC);
+
+CREATE TABLE IF NOT EXISTS session_share_links (
+  id TEXT PRIMARY KEY,
+  token TEXT UNIQUE NOT NULL,
+  enterprise_id TEXT NOT NULL DEFAULT 'ent-default',
+  session_id TEXT NOT NULL,
+  project_key TEXT NOT NULL DEFAULT '',
+  project_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_by_user_id INTEGER DEFAULT NULL,
+  created_by_username TEXT NOT NULL DEFAULT '',
+  created_by_name TEXT NOT NULL DEFAULT '',
+  expires_at TEXT DEFAULT NULL,
+  view_count INTEGER NOT NULL DEFAULT 0,
+  last_viewed_at TEXT DEFAULT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_share_links_ent_sess ON session_share_links(enterprise_id, session_id);
+CREATE INDEX IF NOT EXISTS idx_share_links_creator ON session_share_links(created_by_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS session_share_artifacts (
+  id TEXT PRIMARY KEY,
+  enterprise_id TEXT NOT NULL DEFAULT 'ent-default',
+  share_id TEXT DEFAULT NULL,
+  root_share_id TEXT DEFAULT NULL,
+  link_id TEXT DEFAULT NULL,
+  session_id TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT 'general',
+  round_number INTEGER NOT NULL DEFAULT 1,
+  file_name TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  file_size INTEGER NOT NULL DEFAULT 0,
+  sha256 TEXT NOT NULL DEFAULT '',
+  storage_rel_path TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  uploaded_by_user_id INTEGER DEFAULT NULL,
+  uploaded_by_username TEXT NOT NULL DEFAULT '',
+  uploaded_by_name TEXT NOT NULL DEFAULT '',
+  uploaded_by_department TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_share_artifacts_share ON session_share_artifacts(share_id, status);
+CREATE INDEX IF NOT EXISTS idx_share_artifacts_root ON session_share_artifacts(root_share_id, status);
+CREATE INDEX IF NOT EXISTS idx_share_artifacts_link ON session_share_artifacts(link_id, status);
 `;
 
 const USER_SELECT_SQL = `
@@ -772,6 +823,14 @@ function runMigrations(db) {
 
   db.exec(POST_MIGRATION_INDEX_SQL);
 
+  ensureColumn(db, 'session_shares', 'share_scope', "TEXT NOT NULL DEFAULT 'session'");
+  ensureColumn(db, 'session_shares', 'session_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'session_shares', 'agent_types_json', "TEXT NOT NULL DEFAULT '[]'");
+
+  ensureColumn(db, 'session_share_links', 'share_scope', "TEXT NOT NULL DEFAULT 'session'");
+  ensureColumn(db, 'session_share_links', 'session_ids_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'session_share_links', 'agent_types_json', "TEXT NOT NULL DEFAULT '[]'");
+
   const existingDefault = db.prepare("SELECT id FROM enterprises WHERE id = 'ent-default'").get();
   if (!existingDefault) {
     const now = new Date().toISOString();
@@ -879,10 +938,22 @@ function sanitizeEnterprise(row, { includeIngestKey = false } = {}) {
 /**
  * Open SQLite database in WAL mode and expose repository query and org/RBAC functions.
  */
-export function openDatabase(dbPath) {
+export function openDatabase(dbPath, options = {}) {
   if (dbPath !== ':memory:' && !dbPath.startsWith('file:')) {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   }
+
+  let autoCreatedArtifactsDir = '';
+  let artifactsDir = String(options?.artifactsDir ?? '').trim();
+  if (artifactsDir) {
+    artifactsDir = path.resolve(artifactsDir);
+  } else if (dbPath === ':memory:' || String(dbPath || '').startsWith('file:')) {
+    autoCreatedArtifactsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-share-artifacts-'));
+    artifactsDir = autoCreatedArtifactsDir;
+  } else {
+    artifactsDir = path.join(path.dirname(path.resolve(dbPath)), 'share-artifacts');
+  }
+  fs.mkdirSync(artifactsDir, { recursive: true });
 
   const db = new DatabaseSync(dbPath);
   if (dbPath !== ':memory:') {
@@ -1039,13 +1110,53 @@ export function openDatabase(dbPath) {
     };
   }
 
+  function buildViewerInfo(scope, user) {
+    const viewerRole = scope?.role || (user ? normalizeRole(user.role) : 'employee');
+    return {
+      role: viewerRole,
+      is_admin: ['super_admin', 'org_admin', 'dept_admin'].includes(viewerRole),
+      employee_id: user?.employee_id || '',
+      username: user?.username || '',
+      display_name: user?.display_name || '',
+      email: user?.email || ''
+    };
+  }
+
+  function resolveLocalDayAwareWindow({
+    days,
+    defaultDays = 7,
+    startDate = '',
+    endDate = '',
+    tzOffsetMin = 0
+  } = {}) {
+    const hasRange = Boolean(parseYmdDate(startDate) || parseYmdDate(endDate));
+    const requestedDays = clampInt(days, defaultDays, 1, 365);
+    let effectiveStartDate = startDate;
+    let effectiveEndDate = endDate;
+    if (!hasRange && requestedDays === 1) {
+      const safeOffset = clampInt(tzOffsetMin, 0, -840, 840);
+      const localNow = new Date(Date.now() - safeOffset * 60_000);
+      const todayYmd = localNow.toISOString().slice(0, 10);
+      effectiveStartDate = todayYmd;
+      effectiveEndDate = todayYmd;
+    }
+    return resolveDateWindow({
+      days: hasRange ? days : requestedDays,
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
+      tzOffsetMin
+    });
+  }
+
   function buildAnalyticsFilterClause({
     scope,
     department = '',
     departmentId = '',
     employeeId = '',
     model = '',
-    agent = ''
+    agent = '',
+    mineOnly = false,
+    user = null
   } = {}) {
     const sc = buildScopeClause(scope);
     const clauses = [sc.sql];
@@ -1115,6 +1226,36 @@ export function openDatabase(dbPath) {
     if (agentTrim) {
       clauses.push('agent_type = ?');
       params.push(agentTrim);
+    }
+
+    if (mineOnly && user) {
+      const ownerParts = [];
+      const uEmpId = String(user.employee_id || '').trim();
+      const uEmail = String(user.email || '').trim().toLowerCase();
+      const uUsername = String(user.username || '').trim().toLowerCase();
+      const uDisplay = String(user.display_name || '').trim();
+
+      if (uEmpId) {
+        ownerParts.push('employee_id = ?');
+        params.push(uEmpId);
+      }
+      if (uEmail) {
+        ownerParts.push("employee_email != '' AND lower(employee_email) = ?");
+        params.push(uEmail);
+      }
+      if (uUsername) {
+        ownerParts.push("employee_id != '' AND lower(employee_id) = ?");
+        params.push(uUsername);
+      }
+      if (uDisplay) {
+        ownerParts.push("(employee_id = '' AND employee_name = ?)");
+        params.push(uDisplay);
+      }
+      if (ownerParts.length === 0) {
+        clauses.push('1 = 0');
+      } else {
+        clauses.push(`(${ownerParts.join(' OR ')})`);
+      }
     }
 
     return {
@@ -1374,12 +1515,38 @@ export function openDatabase(dbPath) {
     employeeId = '',
     model = '',
     agent = '',
-    scope
+    mineOnly = false,
+    scope,
+    user = null
   } = {}) {
-    const win = resolveDateWindow({ days, startDate, endDate, tzOffsetMin });
+    const win = resolveLocalDayAwareWindow({
+      days,
+      defaultDays: 7,
+      startDate,
+      endDate,
+      tzOffsetMin
+    });
     const tc = buildTimeClause(win);
-    const fc = buildAnalyticsFilterClause({ scope, department, departmentId, employeeId, model, agent });
-    const deptFc = buildAnalyticsFilterClause({ scope, department, departmentId, employeeId, model: '', agent });
+    const fc = buildAnalyticsFilterClause({
+      scope,
+      department,
+      departmentId,
+      employeeId,
+      model,
+      agent,
+      mineOnly,
+      user
+    });
+    const deptFc = buildAnalyticsFilterClause({
+      scope,
+      department,
+      departmentId,
+      employeeId,
+      model: '',
+      agent,
+      mineOnly,
+      user
+    });
 
     const summaryRow = db
       .prepare(
@@ -1541,6 +1708,7 @@ export function openDatabase(dbPath) {
       department_id: fc.departmentId,
       employee_id: fc.employeeId,
       model: fc.model,
+      viewer: buildViewerInfo(scope, user),
       available_departments,
       available_models,
       summary: {
@@ -3376,6 +3544,32 @@ export function openDatabase(dbPath) {
     return rows.map(enrichUserRecord);
   }
 
+  function generateNextEmployeeId(enterpriseId) {
+    const entId = String(enterpriseId || '').trim();
+    const rows = entId
+      ? db.prepare("SELECT employee_id FROM admin_users WHERE enterprise_id = ? AND employee_id != ''").all(entId)
+      : db.prepare("SELECT employee_id FROM admin_users WHERE employee_id != ''").all();
+    const used = new Set(rows.map((r) => String(r.employee_id || '').trim().toLowerCase()).filter(Boolean));
+    let maxNum = 0;
+    for (const id of used) {
+      const m = id.match(/^emp-(\d+)$/i);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > maxNum) {
+          maxNum = n;
+        }
+      }
+    }
+    let nextNum = maxNum + 1;
+    while (true) {
+      const candidate = `emp-${String(nextNum).padStart(3, '0')}`;
+      if (!used.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+      nextNum += 1;
+    }
+  }
+
   function createOrgUser({
     username,
     password,
@@ -3383,16 +3577,17 @@ export function openDatabase(dbPath) {
     role = 'employee',
     enterprise_id = null,
     department_id = null,
-    employee_id = '',
+    employee_id = undefined,
     email = '',
     must_change_password = false
   } = {}) {
-    const cleanUsername = String(username || '').trim();
+    const cleanEmail = String(email || '').trim();
+    const cleanUsername = String(username || '').trim() || cleanEmail.toLowerCase();
     const pwd = String(password || '');
     const normalizedRole = String(role || 'employee').trim();
 
     if (!cleanUsername) {
-      const err = new Error('用户名不能为空');
+      const err = new Error('登录邮箱或用户名不能为空');
       err.statusCode = 400;
       throw err;
     }
@@ -3407,9 +3602,9 @@ export function openDatabase(dbPath) {
       throw err;
     }
 
-    const dup = db.prepare('SELECT id FROM admin_users WHERE username = ? LIMIT 1').get(cleanUsername);
+    const dup = db.prepare('SELECT id FROM admin_users WHERE lower(username) = lower(?) LIMIT 1').get(cleanUsername);
     if (dup) {
-      const err = new Error(`用户名已存在: ${cleanUsername}`);
+      const err = new Error(`用户名或登录邮箱已存在: ${cleanUsername}`);
       err.statusCode = 409;
       throw err;
     }
@@ -3443,8 +3638,10 @@ export function openDatabase(dbPath) {
     const now = new Date().toISOString();
     const passwordHash = hashPassword(pwd);
     const cleanDisplayName = String(display_name || cleanUsername).trim() || cleanUsername;
-    const cleanEmpId = String(employee_id || '').trim();
-    const cleanEmail = String(email || '').trim();
+    let cleanEmpId = employee_id === undefined ? '' : String(employee_id || '').trim();
+    if (employee_id === undefined && normalizedRole !== 'super_admin') {
+      cleanEmpId = generateNextEmployeeId(entId);
+    }
 
     if (cleanEmail) {
       const emailDup = db
@@ -3546,6 +3743,26 @@ export function openDatabase(dbPath) {
         throw err;
       }
     }
+
+    let nextUsername = existing.username;
+    if (
+      existing.email &&
+      existing.username.toLowerCase() === existing.email.toLowerCase() &&
+      nextEmail &&
+      nextEmail.toLowerCase() !== existing.email.toLowerCase()
+    ) {
+      const candidateUsername = nextEmail.toLowerCase();
+      const userDup = db
+        .prepare('SELECT id FROM admin_users WHERE lower(username) = lower(?) AND id != ? LIMIT 1')
+        .get(candidateUsername, existing.id);
+      if (userDup) {
+        const err = new Error(`邮箱/登录账号已被使用: ${nextEmail}`);
+        err.statusCode = 409;
+        throw err;
+      }
+      nextUsername = candidateUsername;
+    }
+
     const nextMustChange =
       patch.must_change_password !== undefined
         ? patch.must_change_password
@@ -3568,11 +3785,12 @@ export function openDatabase(dbPath) {
       db.prepare(
         `
         UPDATE admin_users
-        SET display_name = ?, role = ?, enterprise_id = ?, department_id = ?,
+        SET username = ?, display_name = ?, role = ?, enterprise_id = ?, department_id = ?,
             employee_id = ?, email = ?, must_change_password = ?, password_hash = ?, updated_at = ?
         WHERE id = ?
       `
       ).run(
+        nextUsername,
         nextDisplayName,
         nextRole,
         nextEntId,
@@ -3588,11 +3806,12 @@ export function openDatabase(dbPath) {
       db.prepare(
         `
         UPDATE admin_users
-        SET display_name = ?, role = ?, enterprise_id = ?, department_id = ?,
+        SET username = ?, display_name = ?, role = ?, enterprise_id = ?, department_id = ?,
             employee_id = ?, email = ?, must_change_password = ?, updated_at = ?
         WHERE id = ?
       `
       ).run(
+        nextUsername,
         nextDisplayName,
         nextRole,
         nextEntId,
@@ -3897,12 +4116,284 @@ export function openDatabase(dbPath) {
     return resolved;
   }
 
-  function buildMcpHandoffPrompt(share) {
-    const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
-    return `请调用 ModelReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
+  function resolveShareSessionIds(row) {
+    const parsed = safeJsonParse(row?.session_ids_json, []);
+    const list = Array.isArray(parsed)
+      ? Array.from(new Set(parsed.map((id) => String(id || '').trim()).filter(Boolean)))
+      : [];
+    if (list.length > 0) {
+      return list;
+    }
+    const fallback = String(row?.session_id || '').trim();
+    return fallback ? [fallback] : [];
   }
 
-  function buildMemoryBrief({ share, session, events, filesTouched, relayChain }) {
+  function resolveShareAgentTypes(row) {
+    const parsed = safeJsonParse(row?.agent_types_json, []);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.map((a) => String(a || '').trim()).filter(Boolean))
+    ).sort();
+  }
+
+  function resolveTargetSessionBundle(
+    {
+      session_id = '',
+      session_ids = [],
+      share_scope = '',
+      project_key = '',
+      project_name = '',
+      agent_types = []
+    } = {},
+    {
+      effectiveScope = null,
+      user = null,
+      notFoundMsg = '未找到会话或无权分享此会话',
+      allowedParentSessionIds = null,
+      allowedParentEnterpriseId = ''
+    } = {}
+  ) {
+    const cleanSessionId = String(session_id || '').trim();
+    const rawSessionIds = Array.isArray(session_ids)
+      ? Array.from(new Set(session_ids.map((id) => String(id || '').trim()).filter(Boolean)))
+      : [];
+    const cleanProjectKey = String(project_key || '').trim();
+    const reqScope = String(share_scope || '').trim().toLowerCase();
+    const rawAgents = Array.isArray(agent_types)
+      ? Array.from(new Set(agent_types.map((a) => String(a || '').trim().toLowerCase()).filter(Boolean)))
+      : [];
+    const agentFilterSet = new Set(rawAgents);
+
+    let bundles = [];
+
+    if (rawSessionIds.length > 0 || cleanSessionId) {
+      const targetIds = rawSessionIds.length > 0 ? rawSessionIds : [cleanSessionId];
+      if (targetIds.length > 200) {
+        throw createHttpError('单次最多组合分享 200 个会话', 400);
+      }
+      for (const sid of targetIds) {
+        let rows = collectSessionEventRows({ sessionId: sid, scope: effectiveScope });
+        if (rows.length === 0 && allowedParentSessionIds?.has(sid) && allowedParentEnterpriseId) {
+          rows = collectSessionEventRows({
+            enterpriseId: allowedParentEnterpriseId,
+            sessionId: sid,
+            scope: null
+          });
+        }
+        if (rows.length === 0) {
+          throw createHttpError(notFoundMsg, 404);
+        }
+        if (agentFilterSet.size > 0) {
+          const matchesAgent = rows.some(
+            (r) => r.agent_type && agentFilterSet.has(String(r.agent_type).trim().toLowerCase())
+          );
+          if (!matchesAgent) {
+            continue;
+          }
+        }
+        bundles.push({ sessionId: sid, eventRows: rows });
+      }
+      if (bundles.length === 0) {
+        throw createHttpError(notFoundMsg, 404);
+      }
+    } else if (reqScope === 'project' && cleanProjectKey) {
+      const whereParts = ['project_key = ?'];
+      const params = [cleanProjectKey];
+      if (effectiveScope) {
+        const sc = buildScopeClause(effectiveScope);
+        whereParts.push(sc.sql);
+        params.push(...sc.params);
+      }
+      const projRows = db
+        .prepare(
+          `
+        SELECT session_id, enterprise_id, agent_type, timestamp, raw_meta_json
+        FROM events
+        WHERE ${whereParts.join(' AND ')}
+        ORDER BY timestamp ASC, event_uid ASC
+      `
+        )
+        .all(...params);
+
+      if (projRows.length === 0) {
+        throw createHttpError(notFoundMsg, 404);
+      }
+
+      const parentMap = buildParentSessionMap(projRows);
+      const sessionMetaMap = new Map();
+      for (const r of projRows) {
+        const rawSid = String(r.session_id || '').trim();
+        const effSid = resolveEffectiveSessionId(rawSid, parentMap);
+        if (!effSid) continue;
+        if (!sessionMetaMap.has(effSid)) {
+          sessionMetaMap.set(effSid, {
+            sessionId: effSid,
+            enterpriseId: r.enterprise_id || 'ent-default',
+            agents: new Set(),
+            lastTs: r.timestamp || ''
+          });
+        }
+        const m = sessionMetaMap.get(effSid);
+        if (r.agent_type) m.agents.add(String(r.agent_type).trim().toLowerCase());
+        if (r.timestamp && r.timestamp > m.lastTs) m.lastTs = r.timestamp;
+      }
+
+      const candidates = Array.from(sessionMetaMap.values())
+        .filter((m) => {
+          if (agentFilterSet.size === 0) return true;
+          for (const a of m.agents) {
+            if (agentFilterSet.has(a)) return true;
+          }
+          return false;
+        })
+        .sort((a, b) => String(b.lastTs).localeCompare(String(a.lastTs)))
+        .slice(0, 200);
+
+      for (const c of candidates) {
+        const rows = collectSessionEventRows({
+          enterpriseId: c.enterpriseId,
+          sessionId: c.sessionId,
+          scope: effectiveScope
+        });
+        if (rows.length > 0) {
+          bundles.push({ sessionId: c.sessionId, eventRows: rows });
+        }
+      }
+
+      if (bundles.length === 0) {
+        throw createHttpError(notFoundMsg, 404);
+      }
+    } else {
+      throw createHttpError('session_id 不能为空', 400);
+    }
+
+    const enterpriseIds = Array.from(
+      new Set(bundles.map((b) => b.eventRows[0]?.enterprise_id || user?.enterprise_id || 'ent-default'))
+    );
+    if (enterpriseIds.length > 1) {
+      throw createHttpError('不可跨企业组合分享会话', 403);
+    }
+
+    const enterpriseId = enterpriseIds[0] || user?.enterprise_id || 'ent-default';
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    if (role !== 'super_admin' && user?.enterprise_id && user.enterprise_id !== enterpriseId) {
+      throw createHttpError('无权跨企业分享会话', 403);
+    }
+
+    const resolvedSessionIds = bundles.map((b) => b.sessionId);
+    const primarySessionId = resolvedSessionIds[0];
+    const primaryRows = bundles[0].eventRows;
+    const allBundleRows = bundles.flatMap((b) => b.eventRows);
+
+    const agentsSet = new Set();
+    for (const b of bundles) {
+      const rootRows = b.eventRows.filter((r) => String(r.session_id || '').trim() === b.sessionId);
+      const ref = rootRows.length > 0 ? rootRows : b.eventRows;
+      for (const r of ref) {
+        if (r.agent_type) agentsSet.add(String(r.agent_type).trim());
+      }
+    }
+    const resolvedAgentTypes = Array.from(agentsSet).sort();
+
+    const finalScope = reqScope === 'project' || resolvedSessionIds.length > 1 ? 'project' : 'session';
+    const resolveAlias = loadProjectAliasLookup({ enterpriseId });
+    const rawProjectKey = cleanProjectKey || String(primaryRows[0]?.project_key || '').trim();
+    const rawProjectName = primaryRows[0]?.project_name || rawProjectKey;
+    const resolvedProjectName =
+      String(project_name || '').trim() || resolveAlias(rawProjectKey, enterpriseId, rawProjectName);
+
+    const derivedTitle =
+      finalScope === 'project'
+        ? `${resolvedProjectName || rawProjectKey || '项目会话'}（${resolvedAgentTypes.join(' / ') || 'AI'} · ${resolvedSessionIds.length} 个会话）`
+        : deriveSessionTitle([...primaryRows].reverse(), primarySessionId);
+
+    return {
+      enterpriseId,
+      bundles,
+      primaryRows,
+      allBundleRows,
+      primarySessionId,
+      resolvedSessionIds,
+      resolvedAgentTypes,
+      finalScope,
+      rawProjectKey,
+      resolvedProjectName,
+      derivedTitle
+    };
+  }
+
+  function buildBundledDetailData({ enterpriseId, row, limit = 300, resolveAlias }) {
+    const safeLimit = clampInt(limit, 300, 1, 1000);
+    const sids = resolveShareSessionIds(row);
+    const sessions = [];
+    const allRawRows = [];
+    const allTurns = [];
+
+    for (const sid of sids) {
+      const evRows = collectSessionEventRows({ enterpriseId, sessionId: sid });
+      if (evRows.length === 0) continue;
+      allRawRows.push(...evRows);
+
+      const summary = buildSessionDetailSummary(sid, evRows, resolveAlias);
+      const allEvents = evRows.map((r) => {
+        const ev = deserializeEventRow(r);
+        ev.project_name = resolveAlias(ev.project_key, r.enterprise_id, ev.project_name);
+        return ev;
+      });
+      const consolidated = consolidateSessionEvents(allEvents, sid);
+      summary.turn_count = consolidated.turns.length;
+
+      const filesTouched = buildFilesTouchedFromRows(evRows);
+      sessions.push({
+        session: summary,
+        events: consolidated.turns.slice(-safeLimit),
+        total_events: consolidated.turns.length,
+        raw_event_count: consolidated.raw_event_count,
+        subagent_summaries: consolidated.subagent_summaries,
+        files_touched: filesTouched
+      });
+      allTurns.push(...consolidated.turns);
+    }
+
+    allTurns.sort(
+      (a, b) =>
+        String(a.timestamp || '').localeCompare(String(b.timestamp || '')) ||
+        String(a.event_uid || '').localeCompare(String(b.event_uid || ''))
+    );
+
+    const files_touched = buildFilesTouchedFromRows(allRawRows);
+    const subagent_summaries = sessions.flatMap((s) => s.subagent_summaries || []);
+    const raw_event_count = sessions.reduce((sum, s) => sum + Number(s.raw_event_count || 0), 0);
+
+    return {
+      sessions,
+      allRawRows,
+      events: allTurns.slice(-safeLimit),
+      total_events: allTurns.length,
+      raw_event_count,
+      subagent_summaries,
+      files_touched
+    };
+  }
+
+  function buildMcpHandoffPrompt(share, { mcpUrl = '', apiKey = '' } = {}) {
+    const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
+    const sids = resolveShareSessionIds(share);
+    const scopeHint =
+      sids.length > 1 || share.share_scope === 'project' ? `（项目范围，共 ${sids.length} 个会话）` : '';
+    const endpoint = String(mcpUrl || '').trim() || '<AgentReporter 服务地址>/mcp';
+    const token = String(apiKey || '').trim() || '<你的个人 API Key (mr_pat_...)>';
+    const header = [
+      '【AgentReporter MCP 调用配置】',
+      `- MCP 地址（Streamable HTTP）：${endpoint}`,
+      `- 认证请求头：Authorization: Bearer ${token}`,
+      `- 调用方式：优先使用已配置的 agent-reporter MCP 工具；若未配置，请直接向上述 MCP 地址发送 POST 请求（JSON-RPC 2.0 tools/call，携带 Authorization: Bearer ${token} 与 Content-Type: application/json），或在 MCP 配置中添加该 serverUrl 与认证头。`
+    ].join('\n');
+    const body = `请调用 AgentReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
+    return `${header}\n\n${body}`;
+  }
+
+  function buildMemoryBrief({ share, session, events, filesTouched, relayChain, chainArtifacts = [] }) {
     const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
     const lines = [
       `# 协作接力会话简报：${share.title}`,
@@ -3929,6 +4420,20 @@ export function openDatabase(dbPath) {
           `${idx + 1}. **${stepLabel}** · ${step.shared_by_name || '同事'}：${step.title}${marker}${step.handoff_note ? ` — ${step.handoff_note}` : ''}`
         );
       });
+      lines.push('');
+    }
+
+    if (Array.isArray(chainArtifacts) && chainArtifacts.length > 0) {
+      lines.push(`## 协作交付物与附件（共 ${chainArtifacts.length} 个）`);
+      for (const art of chainArtifacts.slice(0, 30)) {
+        lines.push(
+          `- **Round ${art.round_number} · ${art.stage_label || art.stage}** \`${art.file_name}\` (${art.file_size} bytes, ${art.mime_type}) — 上传人：${art.uploaded_by_name || art.uploaded_by_username || '同事'}${art.note ? `；说明：${art.note}` : ''} · 下载：\`${art.download_path || ''}\``
+        );
+        if (art.text_preview) {
+          const snippet = String(art.text_preview).slice(0, 1200).trim();
+          lines.push('  ```', snippet, '  ```');
+        }
+      }
       lines.push('');
     }
 
@@ -4052,17 +4557,64 @@ export function openDatabase(dbPath) {
       }
     }
 
-    const sessionStatStmt = db.prepare(`
-      SELECT
-        COUNT(*) AS total_events,
-        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-        MAX(agent_type) AS agent_type,
-        MAX(model) AS model,
-        MIN(timestamp) AS first_activity_at,
-        MAX(timestamp) AS last_activity_at
-      FROM events
-      WHERE enterprise_id = ? AND session_id = ?
-    `);
+    const getBundleStats = (entId, sids) => {
+      if (!sids.length) return {};
+      const ph = sids.map(() => '?').join(', ');
+      return (
+        db
+          .prepare(
+            `
+          SELECT
+            COUNT(*) AS total_events,
+            COALESCE(SUM(total_tokens), 0) AS total_tokens,
+            MAX(agent_type) AS agent_type,
+            MAX(model) AS model,
+            MIN(timestamp) AS first_activity_at,
+            MAX(timestamp) AS last_activity_at
+          FROM events
+          WHERE enterprise_id = ? AND session_id IN (${ph})
+        `
+          )
+          .get(entId, ...sids) || {}
+      );
+    };
+
+    const artifactsByShare = new Map();
+    const chainArtifactsByRoot = new Map();
+    if (rootIds.length > 0) {
+      const rootPh = rootIds.map(() => '?').join(', ');
+      const artRows = db
+        .prepare(
+          `
+        SELECT *
+        FROM session_share_artifacts
+        WHERE status = 'active' AND (root_share_id IN (${rootPh}) OR share_id IN (${idPlaceholders}))
+        ORDER BY round_number ASC, created_at ASC, id ASC
+      `
+        )
+        .all(...rootIds, ...shareIds);
+      const entByShareId = new Map(shareRows.map((sr) => [sr.id, { entId: sr.enterprise_id, owner: sr.shared_by_user_id }]));
+      for (const ar of artRows) {
+        const ownerInfo = entByShareId.get(ar.share_id) || { entId: ar.enterprise_id, owner: null };
+        const hydrated = hydrateArtifactRow(ar, {
+          user,
+          parentOwnerUserId: ownerInfo.owner,
+          entId: ownerInfo.entId,
+          includePreview: false,
+          downloadPath: ar.share_id
+            ? `/api/v1/shares/${encodeURIComponent(ar.share_id)}/artifacts/${encodeURIComponent(ar.id)}/download`
+            : ''
+        });
+        if (ar.share_id) {
+          if (!artifactsByShare.has(ar.share_id)) artifactsByShare.set(ar.share_id, []);
+          artifactsByShare.get(ar.share_id).push(hydrated);
+        }
+        const rk = ar.root_share_id || ar.share_id;
+        if (rk) {
+          chainArtifactsByRoot.set(rk, (chainArtifactsByRoot.get(rk) || 0) + 1);
+        }
+      }
+    }
 
     const viewerId = user?.id ? Number(user.id) : null;
     const role = user ? normalizeRole(user.role) : 'super_admin';
@@ -4072,18 +4624,28 @@ export function openDatabase(dbPath) {
       const receipts = receiptsByShare.get(row.id) || [];
       const authz = isUserAuthorizedForShare(row, user, targets);
       const myReceipt = viewerId ? receipts.find((r) => r.user_id === viewerId) || null : null;
-      const stat = sessionStatStmt.get(row.enterprise_id, row.session_id) || {};
+      const sids = resolveShareSessionIds(row);
+      const stat = getBundleStats(row.enterprise_id, sids);
+      const storedAgents = resolveShareAgentTypes(row);
+      const agentTypes =
+        storedAgents.length > 0 ? storedAgents : stat.agent_type ? [stat.agent_type] : [];
+      const shareScope = row.share_scope || (sids.length > 1 ? 'project' : 'session');
       const stageMeta = SHARE_STAGES[row.stage] || SHARE_STAGES.general;
       const rootId = row.root_share_id || row.id;
       const canManage =
         role === 'super_admin' ||
         (role === 'org_admin' && user?.enterprise_id === row.enterprise_id) ||
         authz.isSharer;
+      const shareArts = artifactsByShare.get(row.id) || [];
 
       return {
         id: row.id,
         enterprise_id: row.enterprise_id,
         session_id: row.session_id,
+        session_ids: sids,
+        session_count: sids.length,
+        share_scope: shareScope,
+        agent_types: agentTypes,
         project_key: row.project_key,
         project_name: row.project_name || row.project_key,
         title: row.title,
@@ -4110,11 +4672,14 @@ export function openDatabase(dbPath) {
         is_sharer: authz.isSharer,
         is_recipient: authz.isRecipient,
         can_manage: canManage,
+        artifact_count: shareArts.length,
+        chain_artifact_count: chainArtifactsByRoot.get(rootId) || shareArts.length,
+        artifacts: shareArts,
         mcp_prompt: buildMcpHandoffPrompt(row),
         session_stats: {
           total_events: Number(stat.total_events || 0),
           total_tokens: Number(stat.total_tokens || 0),
-          agent_type: stat.agent_type || '',
+          agent_type: agentTypes[0] || stat.agent_type || '',
           model: stat.model || '',
           first_activity_at: stat.first_activity_at || null,
           last_activity_at: stat.last_activity_at || null
@@ -4302,8 +4867,12 @@ export function openDatabase(dbPath) {
 
   function createSessionShare(
     {
-      session_id,
+      session_id = '',
+      session_ids = [],
+      share_scope = '',
       project_key = '',
+      project_name = '',
+      agent_types = [],
       title = '',
       stage = 'general',
       handoff_note = '',
@@ -4315,31 +4884,19 @@ export function openDatabase(dbPath) {
     } = {},
     { user = null, scope = null } = {}
   ) {
-    const cleanSessionId = String(session_id || '').trim();
-    if (!cleanSessionId) {
-      throw createHttpError('session_id 不能为空', 400);
-    }
-
     const effectiveScope = scope || (user ? resolveUserScope(user) : null);
-    const eventRows = collectSessionEventRows({ sessionId: cleanSessionId, scope: effectiveScope });
-    if (eventRows.length === 0) {
-      throw createHttpError('未找到该会话或无权分享此会话', 404);
-    }
-
-    const enterpriseId = eventRows[0].enterprise_id || user?.enterprise_id || 'ent-default';
     const role = user ? normalizeRole(user.role) : 'super_admin';
-    if (role !== 'super_admin' && user?.enterprise_id && user.enterprise_id !== enterpriseId) {
-      throw createHttpError('无权跨企业分享会话', 403);
-    }
 
     let parentRow = null;
+    let allowedParentSessionIds = null;
+    let allowedParentEnterpriseId = '';
     const cleanParentId = String(parent_share_id || '').trim();
     if (cleanParentId) {
       parentRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanParentId);
       if (!parentRow || parentRow.status !== 'active') {
         throw createHttpError('上级接力分享不存在或已撤销', 404);
       }
-      if (parentRow.enterprise_id !== enterpriseId) {
+      if (role !== 'super_admin' && user?.enterprise_id && user.enterprise_id !== parentRow.enterprise_id) {
         throw createHttpError('不可跨企业建立接力分享', 403);
       }
       const parentTargets = db
@@ -4349,6 +4906,54 @@ export function openDatabase(dbPath) {
       if (!parentAuthz.allowed) {
         throw createHttpError('无权基于该分享发起接力', 403);
       }
+      allowedParentEnterpriseId = parentRow.enterprise_id;
+      allowedParentSessionIds = new Set(resolveShareSessionIds(parentRow));
+    }
+
+    const hasExplicitTarget = Boolean(
+      String(session_id || '').trim() || (Array.isArray(session_ids) && session_ids.length > 0)
+    );
+    const parentFallbackSids =
+      !hasExplicitTarget && allowedParentSessionIds && allowedParentSessionIds.size > 0
+        ? Array.from(allowedParentSessionIds)
+        : session_ids;
+
+    const bundle = resolveTargetSessionBundle(
+      {
+        session_id,
+        session_ids: parentFallbackSids,
+        share_scope: share_scope || (!hasExplicitTarget ? parentRow?.share_scope || '' : ''),
+        project_key: project_key || (!hasExplicitTarget ? parentRow?.project_key || '' : ''),
+        project_name: project_name || (!hasExplicitTarget ? parentRow?.project_name || '' : ''),
+        agent_types:
+          Array.isArray(agent_types) && agent_types.length > 0
+            ? agent_types
+            : !hasExplicitTarget && parentRow
+              ? resolveShareAgentTypes(parentRow)
+              : []
+      },
+      {
+        effectiveScope,
+        user,
+        notFoundMsg: '未找到该会话或无权分享此会话',
+        allowedParentSessionIds,
+        allowedParentEnterpriseId
+      }
+    );
+    const {
+      enterpriseId,
+      primaryRows,
+      primarySessionId,
+      resolvedSessionIds,
+      resolvedAgentTypes,
+      finalScope,
+      rawProjectKey,
+      resolvedProjectName,
+      derivedTitle
+    } = bundle;
+
+    if (parentRow && parentRow.enterprise_id !== enterpriseId) {
+      throw createHttpError('不可跨企业建立接力分享', 403);
     }
 
     const targets = resolveShareTargets(enterpriseId, {
@@ -4358,11 +4963,6 @@ export function openDatabase(dbPath) {
       departments
     });
 
-    const resolveAlias = loadProjectAliasLookup({ enterpriseId });
-    const rawProjectKey = String(project_key || eventRows[0].project_key || '').trim();
-    const rawProjectName = eventRows[0].project_name || rawProjectKey;
-    const resolvedProjectName = resolveAlias(rawProjectKey, enterpriseId, rawProjectName);
-    const derivedTitle = deriveSessionTitle([...eventRows].reverse(), cleanSessionId);
     const cleanTitle = String(title || '').trim().slice(0, 160) || derivedTitle;
     const cleanStage = normalizeShareStage(stage);
     const cleanNote = String(handoff_note ?? '').trim().slice(0, 4000);
@@ -4372,16 +4972,17 @@ export function openDatabase(dbPath) {
 
     const sharedByUserId = user?.id ? Number(user.id) : null;
     const sharedByUsername = user?.username || '';
-    const sharedByName = user?.display_name || user?.username || eventRows[0].employee_name || '团队成员';
-    const sharedByDept = user?.department_name || eventRows[0].department || '';
+    const sharedByName = user?.display_name || user?.username || primaryRows[0].employee_name || '团队成员';
+    const sharedByDept = user?.department_name || primaryRows[0].department || '';
 
     const insertShareStmt = db.prepare(`
       INSERT INTO session_shares (
-        id, enterprise_id, session_id, project_key, project_name, title, stage, handoff_note,
+        id, enterprise_id, session_id, share_scope, session_ids_json, agent_types_json,
+        project_key, project_name, title, stage, handoff_note,
         parent_share_id, root_share_id,
         shared_by_user_id, shared_by_username, shared_by_name, shared_by_department,
         status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
     `);
 
     const insertTargetStmt = db.prepare(`
@@ -4395,7 +4996,10 @@ export function openDatabase(dbPath) {
       insertShareStmt.run(
         shareId,
         enterpriseId,
-        cleanSessionId,
+        primarySessionId,
+        finalScope,
+        JSON.stringify(resolvedSessionIds),
+        JSON.stringify(resolvedAgentTypes),
         rawProjectKey,
         resolvedProjectName,
         cleanTitle,
@@ -4546,6 +5150,208 @@ export function openDatabase(dbPath) {
     };
   }
 
+  function firstNonEmptyLine(text) {
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const t = line.trim();
+      if (t) return t;
+    }
+    return '';
+  }
+
+  function isPlaceholderSummary(ws, prompt = '') {
+    const s = String(ws || '').trim();
+    if (!s) return true;
+    if (
+      s === 'Submitted prompt' ||
+      s === 'Completed agent turn' ||
+      s === 'Session ended' ||
+      s.startsWith('Used tools:')
+    ) {
+      return true;
+    }
+    const p = String(prompt || '').trim();
+    if (p && s === firstNonEmptyLine(p)) {
+      return true;
+    }
+    return false;
+  }
+
+  function consolidateTurnEvents(evList) {
+    const turns = [];
+    let cur = null;
+
+    const mergeTokensAndMeta = (target, ev) => {
+      const isSync = String(ev.event_uid || '').startsWith('sync_');
+      if (isSync) {
+        target.input_tokens = Number(ev.input_tokens || 0);
+        target.output_tokens = Number(ev.output_tokens || 0);
+        target.cache_read_tokens = Number(ev.cache_read_tokens || 0);
+        target.cache_creation_tokens = Number(ev.cache_creation_tokens || 0);
+        target.reasoning_tokens = Number(ev.reasoning_tokens || 0);
+        target.total_tokens = Number(ev.total_tokens || 0);
+        target.estimated_cost_usd = roundUsd(ev.estimated_cost_usd || 0);
+        target._hasSync = true;
+      } else if (!target._hasSync) {
+        target.input_tokens = Number(target.input_tokens || 0) + Number(ev.input_tokens || 0);
+        target.output_tokens = Number(target.output_tokens || 0) + Number(ev.output_tokens || 0);
+        target.cache_read_tokens = Number(target.cache_read_tokens || 0) + Number(ev.cache_read_tokens || 0);
+        target.cache_creation_tokens =
+          Number(target.cache_creation_tokens || 0) + Number(ev.cache_creation_tokens || 0);
+        target.reasoning_tokens = Number(target.reasoning_tokens || 0) + Number(ev.reasoning_tokens || 0);
+        target.total_tokens = Number(target.total_tokens || 0) + Number(ev.total_tokens || 0);
+        target.estimated_cost_usd = roundUsd(
+          Number(target.estimated_cost_usd || 0) + Number(ev.estimated_cost_usd || 0)
+        );
+      }
+      target.tools_used = Array.from(
+        new Set([...(Array.isArray(target.tools_used) ? target.tools_used : []), ...(ev.tools_used || [])])
+      );
+      target.files_touched = Array.from(
+        new Set([
+          ...(Array.isArray(target.files_touched) ? target.files_touched : []),
+          ...(ev.files_touched || [])
+        ])
+      );
+      if (ev.timestamp) target.timestamp = ev.timestamp;
+      if (ev.model) target.model = ev.model;
+    };
+
+    for (const ev of evList) {
+      const prompt = String(ev.prompt || '').trim();
+      const resp = String(ev.response_summary || '').trim();
+      const cleanWork = isPlaceholderSummary(ev.work_summary, prompt)
+        ? ''
+        : String(ev.work_summary || '').trim();
+      const reply = resp || cleanWork;
+      const isSync = String(ev.event_uid || '').startsWith('sync_');
+
+      if (!prompt && !reply) {
+        if (cur) {
+          mergeTokensAndMeta(cur, ev);
+        }
+        continue;
+      }
+
+      if (cur && prompt && cur.prompt === prompt) {
+        if (ev.hook_event && ev.hook_event !== 'prompt_submit') {
+          cur.hook_event = ev.hook_event;
+        }
+        if (reply) {
+          cur.response_summary = reply;
+          cur.work_summary = firstNonEmptyLine(reply);
+        }
+        mergeTokensAndMeta(cur, ev);
+      } else if (cur && !prompt && reply && !cur.response_summary) {
+        cur.response_summary = reply;
+        cur.work_summary = firstNonEmptyLine(reply);
+        if (ev.hook_event && ev.hook_event !== 'prompt_submit') {
+          cur.hook_event = ev.hook_event;
+        }
+        mergeTokensAndMeta(cur, ev);
+      } else {
+        cur = {
+          ...ev,
+          prompt,
+          response_summary: reply,
+          work_summary: reply ? firstNonEmptyLine(reply) : '',
+          hook_event: reply ? 'turn_complete' : ev.hook_event || 'turn_complete',
+          tools_used: Array.from(new Set(ev.tools_used || [])),
+          files_touched: Array.from(new Set(ev.files_touched || [])),
+          _hasSync: isSync
+        };
+        turns.push(cur);
+      }
+    }
+
+    return turns.map(({ _hasSync, ...rest }) => rest);
+  }
+
+  function consolidateSessionEvents(allEvents, cleanSessionId = '') {
+    const list = Array.isArray(allEvents) ? allEvents : [];
+    const rootEvents = [];
+    const subagentEvents = [];
+
+    const isSubagent = (ev) => {
+      const rm = ev?.raw_meta || {};
+      return Boolean(
+        (ev.session_id && cleanSessionId && ev.session_id !== cleanSessionId) ||
+          rm.subagent_name ||
+          rm.subagent_session_id ||
+          rm.parent_conversation_id ||
+          rm.parent_thread_id
+      );
+    };
+
+    for (const ev of list) {
+      if (isSubagent(ev)) {
+        subagentEvents.push(ev);
+      } else {
+        rootEvents.push(ev);
+      }
+    }
+
+    const subMap = new Map();
+    for (const ev of subagentEvents) {
+      const rm = ev?.raw_meta || {};
+      const subKey = String(rm.subagent_session_id || rm.subagent_name || ev.session_id || 'subagent').trim();
+      const subName = String(rm.subagent_name || rm.subagent_session_id || ev.session_id || '子代理').trim();
+      if (!subMap.has(subKey)) {
+        subMap.set(subKey, {
+          subagent_key: subKey,
+          subagent_name: subName,
+          model: ev.model || '',
+          event_count: 0,
+          total_tokens: 0,
+          tools_used: new Set(),
+          latest_summary: '',
+          last_activity_at: ev.timestamp || ''
+        });
+      }
+      const entry = subMap.get(subKey);
+      entry.event_count += 1;
+      entry.total_tokens += Number(ev.total_tokens || 0);
+      if (ev.model) entry.model = ev.model;
+      for (const t of ev.tools_used || []) {
+        if (t) entry.tools_used.add(t);
+      }
+      const resp = String(ev.response_summary || '').trim();
+      const cleanWork = isPlaceholderSummary(ev.work_summary, ev.prompt)
+        ? ''
+        : String(ev.work_summary || '').trim();
+      const candidateSummary = resp || cleanWork;
+      if (candidateSummary) {
+        entry.latest_summary = firstNonEmptyLine(candidateSummary);
+      }
+      if (ev.timestamp && (!entry.last_activity_at || ev.timestamp > entry.last_activity_at)) {
+        entry.last_activity_at = ev.timestamp;
+      }
+    }
+
+    const subagent_summaries = Array.from(subMap.values()).map((s) => ({
+      ...s,
+      tools_used: Array.from(s.tools_used)
+    }));
+
+    let turns = consolidateTurnEvents(rootEvents);
+    if (turns.length === 0 && subagentEvents.length > 0) {
+      const nonEmptySub = subagentEvents.filter((ev) => {
+        const prompt = String(ev.prompt || '').trim();
+        const resp = String(ev.response_summary || '').trim();
+        const cleanWork = isPlaceholderSummary(ev.work_summary, prompt)
+          ? ''
+          : String(ev.work_summary || '').trim();
+        return Boolean(prompt || resp || cleanWork);
+      });
+      turns = consolidateTurnEvents(nonEmptySub);
+    }
+
+    return {
+      turns,
+      raw_event_count: list.length,
+      subagent_summaries
+    };
+  }
+
   function getSharedSession(
     shareId,
     { limit = 200, include_events = true, record_view = true } = {},
@@ -4598,15 +5404,17 @@ export function openDatabase(dbPath) {
     }
 
     const share = hydrateShares([row], user)[0];
-    const eventRows = collectSessionEventRows({
-      enterpriseId: row.enterprise_id,
-      sessionId: row.session_id
-    });
     const resolveAlias = loadProjectAliasLookup({ enterpriseId: row.enterprise_id });
-
     const safeLimit = clampInt(limit, 200, 1, 500);
+    const bundled = buildBundledDetailData({
+      enterpriseId: row.enterprise_id,
+      row,
+      limit: safeLimit,
+      resolveAlias
+    });
+    const eventRows = bundled.allRawRows;
+
     const contributorMap = new Map();
-    const fileMap = new Map();
     let totalTokens = 0;
     let totalCost = 0;
     let primaryModel = '';
@@ -4636,42 +5444,13 @@ export function openDatabase(dbPath) {
       c.total_tokens += Number(evRow.total_tokens || 0);
       c.estimated_cost_usd = roundUsd(c.estimated_cost_usd + Number(evRow.estimated_cost_usd || 0));
       if (evRow.agent_type) c.agents_used.add(evRow.agent_type);
-
-      const files = safeJsonParse(evRow.files_touched_json, []);
-      for (const filePath of files) {
-        if (!fileMap.has(filePath)) {
-          fileMap.set(filePath, {
-            path: filePath,
-            touch_count: 0,
-            last_touched_at: evRow.timestamp,
-            contributors: new Set()
-          });
-        }
-        const f = fileMap.get(filePath);
-        f.touch_count += 1;
-        if (evRow.timestamp > f.last_touched_at) f.last_touched_at = evRow.timestamp;
-        if (evRow.employee_name) f.contributors.add(evRow.employee_name);
-      }
     }
 
     const contributors = Array.from(contributorMap.values()).map((c) => ({
       ...c,
       agents_used: Array.from(c.agents_used).sort()
     }));
-    const files_touched = Array.from(fileMap.values())
-      .map((f) => ({
-        path: f.path,
-        touch_count: f.touch_count,
-        last_touched_at: f.last_touched_at,
-        contributors: Array.from(f.contributors)
-      }))
-      .sort((a, b) => b.touch_count - a.touch_count || b.last_touched_at.localeCompare(a.last_touched_at));
-
-    const allEvents = eventRows.map((r) => {
-      const ev = deserializeEventRow(r);
-      ev.project_name = resolveAlias(ev.project_key, r.enterprise_id, ev.project_name);
-      return ev;
-    });
+    const files_touched = bundled.files_touched;
 
     const rootId = row.root_share_id || row.id;
     const chainRows = db
@@ -4685,12 +5464,18 @@ export function openDatabase(dbPath) {
       )
       .all(rootId);
 
+    const chainMetaById = new Map();
     const relayChain = chainRows.map((cr) => {
       const cTargets = db
         .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
         .all(cr.id);
       const cAuthz = isUserAuthorizedForShare(cr, user, cTargets);
       const stageMeta = SHARE_STAGES[cr.stage] || SHARE_STAGES.general;
+      chainMetaById.set(cr.id, {
+        title: cr.title,
+        stage_label: stageMeta.label,
+        shared_by_user_id: cr.shared_by_user_id
+      });
       return {
         id: cr.id,
         parent_share_id: cr.parent_share_id || null,
@@ -4705,21 +5490,61 @@ export function openDatabase(dbPath) {
         session_id: cr.session_id,
         created_at: cr.created_at,
         is_current: cr.id === row.id,
-        can_view_detail: cAuthz.allowed
+        can_view_detail: cAuthz.allowed,
+        artifacts: []
       };
     });
 
+    const rawChainArtRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM session_share_artifacts
+      WHERE status = 'active' AND (root_share_id = ? OR share_id = ?)
+      ORDER BY round_number ASC, created_at ASC, id ASC
+    `
+      )
+      .all(rootId, row.id);
+
+    const chain_artifacts = rawChainArtRows.map((ar) => {
+      const stepInfo = chainMetaById.get(ar.share_id) || {};
+      return hydrateArtifactRow(ar, {
+        user,
+        parentOwnerUserId: stepInfo.shared_by_user_id ?? row.shared_by_user_id,
+        entId: row.enterprise_id,
+        shareTitle: stepInfo.title || row.title || '',
+        includePreview: true,
+        downloadPath: `/api/v1/shares/${encodeURIComponent(row.id)}/artifacts/${encodeURIComponent(ar.id)}/download`
+      });
+    });
+
+    const chainArtsByShareId = new Map();
+    for (const art of chain_artifacts) {
+      if (!art.share_id) continue;
+      if (!chainArtsByShareId.has(art.share_id)) chainArtsByShareId.set(art.share_id, []);
+      chainArtsByShareId.get(art.share_id).push(art);
+    }
+    for (const step of relayChain) {
+      step.artifacts = chainArtsByShareId.get(step.id) || [];
+    }
+    const artifacts = chain_artifacts.filter((a) => a.share_id === row.id);
+
     const sessionMeta = {
       session_id: row.session_id,
+      session_ids: share.session_ids,
+      session_count: share.session_count,
+      share_scope: share.share_scope,
       project_key: row.project_key,
       project_name: share.project_name,
       git_repo: eventRows[0]?.git_repo || '',
       git_branch: eventRows[0]?.git_branch || '',
       workspace_path: eventRows[0]?.workspace_path || '',
-      agent_type: eventRows[0]?.agent_type || '',
-      agents_used: Array.from(agentsUsed).sort(),
+      agent_type: share.agent_types?.[0] || eventRows[0]?.agent_type || '',
+      agents_used:
+        share.agent_types?.length > 0 ? share.agent_types : Array.from(agentsUsed).sort(),
       model: primaryModel,
-      total_events: allEvents.length,
+      total_events: bundled.raw_event_count,
+      turn_count: bundled.total_events,
       total_tokens: totalTokens,
       estimated_cost_usd: totalCost,
       first_activity_at: eventRows[0]?.timestamp || null,
@@ -4729,19 +5554,27 @@ export function openDatabase(dbPath) {
     const memory_brief = buildMemoryBrief({
       share,
       session: sessionMeta,
-      events: allEvents,
+      events: bundled.events,
       filesTouched: files_touched,
-      relayChain
+      relayChain,
+      chainArtifacts: chain_artifacts
     });
 
     return {
       share,
       session: sessionMeta,
-      events: include_events ? allEvents.slice(-safeLimit) : [],
-      total_events_in_session: allEvents.length,
+      sessions: include_events
+        ? bundled.sessions
+        : bundled.sessions.map((s) => ({ ...s, events: [] })),
+      events: include_events ? bundled.events : [],
+      total_events_in_session: bundled.total_events,
+      raw_event_count: bundled.raw_event_count,
+      subagent_summaries: bundled.subagent_summaries,
       files_touched,
       contributors,
       relay_chain: relayChain,
+      artifacts,
+      chain_artifacts,
       receipts: share.receipts,
       memory_brief,
       mcp_prompt: share.mcp_prompt
@@ -4920,8 +5753,1535 @@ export function openDatabase(dbPath) {
     };
   }
 
+  // ---- Remote Session Management & Public Share Links ----
+
+  function buildParentSessionMap(rows) {
+    const parentMap = new Map();
+    for (const r of rows) {
+      const sid = String(r.session_id || '').trim();
+      if (!sid || parentMap.has(sid)) continue;
+      const meta = safeJsonParse(r.raw_meta_json, {});
+      const pid = String(meta?.parent_conversation_id || meta?.parent_thread_id || '').trim();
+      if (pid && pid !== sid) {
+        parentMap.set(sid, pid);
+      }
+    }
+    return parentMap;
+  }
+
+  function buildFilesTouchedFromRows(eventRows) {
+    const fileMap = new Map();
+    for (const evRow of eventRows) {
+      const files = safeJsonParse(evRow.files_touched_json, []);
+      for (const filePath of files) {
+        if (!fileMap.has(filePath)) {
+          fileMap.set(filePath, {
+            path: filePath,
+            touch_count: 0,
+            last_touched_at: evRow.timestamp,
+            contributors: new Set()
+          });
+        }
+        const f = fileMap.get(filePath);
+        f.touch_count += 1;
+        if (evRow.timestamp > f.last_touched_at) f.last_touched_at = evRow.timestamp;
+        if (evRow.employee_name) f.contributors.add(evRow.employee_name);
+      }
+    }
+    return Array.from(fileMap.values())
+      .map((f) => ({
+        path: f.path,
+        touch_count: f.touch_count,
+        last_touched_at: f.last_touched_at,
+        contributors: Array.from(f.contributors)
+      }))
+      .sort((a, b) => b.touch_count - a.touch_count || b.last_touched_at.localeCompare(a.last_touched_at));
+  }
+
+  function loadSessionActiveShareCounts() {
+    const now = new Date().toISOString();
+    const shareCounts = new Map();
+    const linkCounts = new Map();
+
+    const sRows = db
+      .prepare(
+        `
+      SELECT enterprise_id, session_id, session_ids_json
+      FROM session_shares
+      WHERE status = 'active'
+    `
+      )
+      .all();
+    for (const r of sRows) {
+      for (const sid of resolveShareSessionIds(r)) {
+        const key = `${r.enterprise_id}\0${sid}`;
+        shareCounts.set(key, (shareCounts.get(key) || 0) + 1);
+      }
+    }
+
+    const lRows = db
+      .prepare(
+        `
+      SELECT enterprise_id, session_id, session_ids_json
+      FROM session_share_links
+      WHERE status = 'active' AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
+    `
+      )
+      .all(now);
+    for (const r of lRows) {
+      for (const sid of resolveShareSessionIds(r)) {
+        const key = `${r.enterprise_id}\0${sid}`;
+        linkCounts.set(key, (linkCounts.get(key) || 0) + 1);
+      }
+    }
+
+    return { shareCounts, linkCounts };
+  }
+
+  function hydrateShareLink(
+    row,
+    { user = null, baseUrl = '', includeToken = true, includeArtifacts = true } = {}
+  ) {
+    if (!row) return null;
+    const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+    const now = new Date().toISOString();
+    const isExpired = Boolean(row.expires_at && row.expires_at <= now);
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    const isCreator = Boolean(
+      user?.id && row.created_by_user_id && Number(user.id) === Number(row.created_by_user_id)
+    );
+    const isAdmin =
+      role === 'super_admin' ||
+      (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === row.enterprise_id);
+    const sids = resolveShareSessionIds(row);
+    const agentTypes = resolveShareAgentTypes(row);
+    const shareScope = row.share_scope || (sids.length > 1 ? 'project' : 'session');
+
+    let linkArtifacts = [];
+    if (includeArtifacts) {
+      const artRows = db
+        .prepare(
+          `
+        SELECT *
+        FROM session_share_artifacts
+        WHERE link_id = ? AND status = 'active'
+        ORDER BY round_number ASC, created_at ASC, id ASC
+      `
+        )
+        .all(row.id);
+      linkArtifacts = artRows.map((ar) =>
+        hydrateArtifactRow(ar, {
+          user,
+          parentOwnerUserId: row.created_by_user_id,
+          entId: row.enterprise_id,
+          includePreview: false,
+          downloadUrl: `/api/public/shares/${encodeURIComponent(row.token)}/artifacts/${encodeURIComponent(ar.id)}/download`
+        })
+      );
+    }
+
+    const out = {
+      id: row.id,
+      enterprise_id: row.enterprise_id,
+      session_id: row.session_id,
+      session_ids: sids,
+      session_count: sids.length,
+      share_scope: shareScope,
+      agent_types: agentTypes,
+      project_key: row.project_key,
+      project_name: row.project_name || row.project_key,
+      title: row.title,
+      note: row.note || '',
+      created_by_user_id: row.created_by_user_id ? Number(row.created_by_user_id) : null,
+      created_by_username: row.created_by_username || '',
+      created_by_name: row.created_by_name || '',
+      expires_at: row.expires_at || null,
+      is_expired: isExpired,
+      view_count: Number(row.view_count || 0),
+      last_viewed_at: row.last_viewed_at || null,
+      status: row.status,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      can_manage: isCreator || isAdmin,
+      artifact_count: linkArtifacts.length,
+      artifacts: linkArtifacts
+    };
+    if (includeToken) {
+      out.token = row.token;
+      out.share_url = `${cleanBase}/?public_share=${encodeURIComponent(row.token)}`;
+    }
+    return out;
+  }
+
+  function isSessionOwnedByUser(session, user) {
+    if (!user || !session) return false;
+    const uEmpId = String(user.employee_id || '').trim();
+    const sEmpId = String(session.employee_id || '').trim();
+    if (uEmpId && sEmpId && uEmpId === sEmpId) {
+      return true;
+    }
+
+    const uEmail = String(user.email || '').trim().toLowerCase();
+    const sEmail = String(session.employee_email || '').trim().toLowerCase();
+    if (uEmail && sEmail && uEmail === sEmail) {
+      return true;
+    }
+
+    const uUsername = String(user.username || '').trim().toLowerCase();
+    if (uUsername && sEmpId && uUsername === sEmpId.toLowerCase()) {
+      return true;
+    }
+
+    if (!sEmpId) {
+      const uDisplay = String(user.display_name || '').trim();
+      const sDisplay = String(session.employee_name || '').trim();
+      if (uDisplay && sDisplay && uDisplay === sDisplay) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function listRemoteSessions(
+    {
+      days = 30,
+      startDate = '',
+      endDate = '',
+      tzOffsetMin = 0,
+      agent = '',
+      project = '',
+      q = '',
+      limit = 200,
+      mineOnly = false,
+      employeeId = '',
+      scope,
+      user = null
+    } = {}
+  ) {
+    const win = resolveLocalDayAwareWindow({
+      days,
+      defaultDays: 30,
+      startDate,
+      endDate,
+      tzOffsetMin
+    });
+    const tc = buildTimeClause(win);
+    const sc = buildScopeClause(scope);
+    const safeLimit = clampInt(limit, 200, 1, 1000);
+    const resolveAlias = loadProjectAliasLookup(scope);
+
+    const rows = db
+      .prepare(
+        `
+      SELECT event_uid, enterprise_id, session_id, agent_type, model,
+             employee_id, employee_name, employee_email, department,
+             project_key, project_name, workspace_path, git_repo, git_branch,
+             prompt, response_summary, work_summary,
+             input_tokens, output_tokens, total_tokens, estimated_cost_usd,
+             timestamp, raw_meta_json
+      FROM events
+      WHERE ${tc.sql} AND ${sc.sql} AND session_id != ''
+      ORDER BY timestamp DESC, event_uid DESC
+    `
+      )
+      .all(...tc.params, ...sc.params);
+
+    const parentMap = buildParentSessionMap(rows);
+    const { shareCounts, linkCounts } = loadSessionActiveShareCounts();
+
+    const buckets = new Map();
+    for (const r of rows) {
+      const rawSid = String(r.session_id || '').trim();
+      const sid = resolveEffectiveSessionId(rawSid, parentMap);
+      if (!sid) continue;
+      let b = buckets.get(sid);
+      if (!b) {
+        const entId = r.enterprise_id || 'ent-default';
+        b = {
+          session_id: sid,
+          enterprise_id: entId,
+          project_key: r.project_key,
+          project_name: resolveAlias(r.project_key, entId, r.project_name),
+          workspace_path: r.workspace_path || '',
+          git_repo: r.git_repo || '',
+          git_branch: r.git_branch || '',
+          agent_type: r.agent_type || 'unknown',
+          agents_used: new Set(),
+          model: r.model || '',
+          employee_id: r.employee_id || '',
+          employee_name: r.employee_name || r.employee_id || '',
+          employee_email: r.employee_email || '',
+          department: r.department || '',
+          total_events: 0,
+          input_tokens: 0,
+          output_tokens: 0,
+          total_tokens: 0,
+          estimated_cost_usd: 0,
+          first_activity_at: r.timestamp,
+          last_activity_at: r.timestamp,
+          latest_summary: '',
+          rows: [],
+          rootRows: []
+        };
+        buckets.set(sid, b);
+      }
+
+      if (rawSid === sid && b.rootRows.length === 0) {
+        const entId = r.enterprise_id || b.enterprise_id;
+        b.enterprise_id = entId;
+        if (r.project_key) {
+          b.project_key = r.project_key;
+          b.project_name = resolveAlias(r.project_key, entId, r.project_name);
+        }
+        if (r.agent_type) b.agent_type = r.agent_type;
+        if (r.workspace_path) b.workspace_path = r.workspace_path;
+        if (r.git_repo) b.git_repo = r.git_repo;
+        if (r.git_branch) b.git_branch = r.git_branch;
+        if (r.employee_id) b.employee_id = r.employee_id;
+        if (r.employee_name) b.employee_name = r.employee_name;
+        if (r.employee_email) b.employee_email = r.employee_email;
+        if (r.department) b.department = r.department;
+      }
+
+      b.total_events += 1;
+      b.input_tokens += Number(r.input_tokens || 0);
+      b.output_tokens += Number(r.output_tokens || 0);
+      b.total_tokens += Number(r.total_tokens || 0);
+      b.estimated_cost_usd = roundUsd(b.estimated_cost_usd + Number(r.estimated_cost_usd || 0));
+      if (r.agent_type) b.agents_used.add(r.agent_type);
+      if (!b.model && r.model) b.model = r.model;
+      if (!b.workspace_path && r.workspace_path) b.workspace_path = r.workspace_path;
+      if (!b.git_repo && r.git_repo) b.git_repo = r.git_repo;
+      if (!b.git_branch && r.git_branch) b.git_branch = r.git_branch;
+      if (!b.employee_email && r.employee_email) b.employee_email = r.employee_email;
+      if (r.timestamp && r.timestamp < b.first_activity_at) {
+        b.first_activity_at = r.timestamp;
+      }
+      if (rawSid === sid || !b.latest_summary) {
+        const s = deriveWorkSummary(r.work_summary, r.prompt, r.response_summary);
+        if (s && (!b.latest_summary || rawSid === sid)) {
+          b.latest_summary = s;
+        }
+      }
+      b.rows.push(r);
+      if (rawSid === sid) {
+        b.rootRows.push(r);
+      }
+    }
+
+    let list = Array.from(buckets.values()).map(({ rows: sbRows, rootRows, agents_used, ...rest }) => {
+      const countKey = `${rest.enterprise_id}\0${rest.session_id}`;
+      const sessionObj = {
+        ...rest,
+        agents_used: Array.from(agents_used).sort(),
+        title: deriveSessionTitle(rootRows.length > 0 ? rootRows : sbRows, rest.session_id),
+        active_share_count: shareCounts.get(countKey) || 0,
+        active_link_count: linkCounts.get(countKey) || 0
+      };
+      sessionObj.is_mine = isSessionOwnedByUser(sessionObj, user);
+      return sessionObj;
+    });
+
+    if (mineOnly && user) {
+      list = list.filter((s) => s.is_mine);
+    }
+
+    const cleanEmployeeId = String(employeeId || '').trim().toLowerCase();
+    if (cleanEmployeeId) {
+      list = list.filter((s) => String(s.employee_id || '').trim().toLowerCase() === cleanEmployeeId);
+    }
+
+    const agentFilter = String(agent || '').trim().toLowerCase();
+    if (agentFilter) {
+      list = list.filter(
+        (s) =>
+          s.agent_type.toLowerCase() === agentFilter ||
+          s.agents_used.some((a) => a.toLowerCase() === agentFilter)
+      );
+    }
+
+    const projFilter = String(project || '').trim().toLowerCase();
+    if (projFilter) {
+      list = list.filter(
+        (s) =>
+          String(s.project_key || '').toLowerCase().includes(projFilter) ||
+          String(s.project_name || '').toLowerCase().includes(projFilter)
+      );
+    }
+
+    const needle = String(q || '').trim().toLowerCase();
+    if (needle) {
+      list = list.filter((s) =>
+        [
+          s.title,
+          s.project_name,
+          s.project_key,
+          s.session_id,
+          s.latest_summary,
+          s.employee_name,
+          s.workspace_path,
+          s.git_repo,
+          s.model
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(needle)
+      );
+    }
+
+    list.sort(
+      (a, b) =>
+        String(b.last_activity_at || '').localeCompare(String(a.last_activity_at || '')) ||
+        b.total_tokens - a.total_tokens
+    );
+
+    return {
+      days: win.days,
+      start_date: win.startDate,
+      end_date: win.endDate,
+      total: list.length,
+      viewer: buildViewerInfo(scope, user),
+      sessions: list.slice(0, safeLimit)
+    };
+  }
+
+  function buildSessionDetailSummary(cleanSessionId, eventRows, resolveAlias) {
+    const newestFirst = [...eventRows].reverse();
+    const rootNewestFirst = newestFirst.filter((r) => String(r.session_id || '').trim() === cleanSessionId);
+    const refRows = rootNewestFirst.length > 0 ? rootNewestFirst : newestFirst;
+    const primaryRow = refRows[0] || newestFirst[0];
+    const enterpriseId = primaryRow.enterprise_id || 'ent-default';
+    const projectKey = primaryRow.project_key || '';
+    const projectName = resolveAlias(projectKey, enterpriseId, primaryRow.project_name || projectKey);
+
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let totalTokens = 0;
+    let totalCost = 0;
+    let primaryModel = '';
+    let workspacePath = primaryRow.workspace_path || '';
+    let gitRepo = primaryRow.git_repo || '';
+    let gitBranch = primaryRow.git_branch || '';
+    let latestSummary = '';
+    const agentsUsed = new Set();
+
+    for (const r of newestFirst) {
+      inputTokens += Number(r.input_tokens || 0);
+      outputTokens += Number(r.output_tokens || 0);
+      totalTokens += Number(r.total_tokens || 0);
+      totalCost = roundUsd(totalCost + Number(r.estimated_cost_usd || 0));
+      if (r.agent_type) agentsUsed.add(r.agent_type);
+      if (!primaryModel && r.model) primaryModel = r.model;
+      if (!workspacePath && r.workspace_path) workspacePath = r.workspace_path;
+      if (!gitRepo && r.git_repo) gitRepo = r.git_repo;
+      if (!gitBranch && r.git_branch) gitBranch = r.git_branch;
+      if (String(r.session_id || '').trim() === cleanSessionId || !latestSummary) {
+        const s = deriveWorkSummary(r.work_summary, r.prompt, r.response_summary);
+        if (s && (!latestSummary || String(r.session_id || '').trim() === cleanSessionId)) {
+          latestSummary = s;
+        }
+      }
+    }
+
+    const { shareCounts, linkCounts } = loadSessionActiveShareCounts();
+    const countKey = `${enterpriseId}\0${cleanSessionId}`;
+
+    return {
+      session_id: cleanSessionId,
+      enterprise_id: enterpriseId,
+      project_key: projectKey,
+      project_name: projectName,
+      workspace_path: workspacePath,
+      git_repo: gitRepo,
+      git_branch: gitBranch,
+      agent_type: primaryRow.agent_type || 'unknown',
+      agents_used: Array.from(agentsUsed).sort(),
+      model: primaryModel,
+      employee_id: primaryRow.employee_id || '',
+      employee_name: primaryRow.employee_name || primaryRow.employee_id || '',
+      department: primaryRow.department || '',
+      title: deriveSessionTitle(refRows, cleanSessionId),
+      latest_summary: latestSummary,
+      total_events: eventRows.length,
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      total_tokens: totalTokens,
+      estimated_cost_usd: totalCost,
+      first_activity_at: eventRows[0]?.timestamp || null,
+      last_activity_at: eventRows[eventRows.length - 1]?.timestamp || null,
+      active_share_count: shareCounts.get(countKey) || 0,
+      active_link_count: linkCounts.get(countKey) || 0
+    };
+  }
+
+  function getRemoteSessionDetail(
+    sessionId,
+    { limit = 300, scope = null, user = null, baseUrl = '' } = {}
+  ) {
+    const cleanSessionId = String(sessionId || '').trim();
+    if (!cleanSessionId) {
+      throw createHttpError('session_id 不能为空', 400);
+    }
+
+    const effectiveScope = scope || (user ? resolveUserScope(user) : null);
+    const eventRows = collectSessionEventRows({ sessionId: cleanSessionId, scope: effectiveScope });
+    if (eventRows.length === 0) {
+      throw createHttpError(`未找到会话: ${cleanSessionId}`, 404);
+    }
+
+    const enterpriseId = eventRows[0].enterprise_id || user?.enterprise_id || 'ent-default';
+    const resolveAlias = loadProjectAliasLookup({ enterpriseId });
+    const session = buildSessionDetailSummary(cleanSessionId, eventRows, resolveAlias);
+    const files_touched = buildFilesTouchedFromRows(eventRows);
+    const safeLimit = clampInt(limit, 300, 1, 1000);
+
+    const allEvents = eventRows.map((r) => {
+      const ev = deserializeEventRow(r);
+      ev.project_name = resolveAlias(ev.project_key, r.enterprise_id, ev.project_name);
+      return ev;
+    });
+
+    const shareRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM session_shares
+      WHERE enterprise_id = ? AND status = 'active'
+      ORDER BY created_at DESC
+    `
+      )
+      .all(enterpriseId)
+      .filter((row) => resolveShareSessionIds(row).includes(cleanSessionId));
+
+    const hydratedShares = hydrateShares(shareRows, user).filter((sh) => {
+      if (!user) return true;
+      const role = normalizeRole(user.role);
+      if (role === 'super_admin' || (role === 'org_admin' && user.enterprise_id === enterpriseId)) {
+        return true;
+      }
+      return sh.is_sharer || sh.is_recipient;
+    });
+
+    const linksResult = listSessionShareLinks(
+      { session_id: cleanSessionId, enterpriseId },
+      { user, baseUrl }
+    );
+
+    const consolidated = consolidateSessionEvents(allEvents, cleanSessionId);
+    session.turn_count = consolidated.turns.length;
+
+    return {
+      session,
+      events: consolidated.turns.slice(-safeLimit),
+      total_events: consolidated.turns.length,
+      raw_event_count: consolidated.raw_event_count,
+      subagent_summaries: consolidated.subagent_summaries,
+      files_touched,
+      shares: hydratedShares,
+      share_links: linksResult.links
+    };
+  }
+
+  function deleteRemoteSession(sessionId, { scope = null, user = null } = {}) {
+    const cleanSessionId = String(sessionId || '').trim();
+    if (!cleanSessionId) {
+      throw createHttpError('session_id 不能为空', 400);
+    }
+
+    const effectiveScope = scope || (user ? resolveUserScope(user) : null);
+    const eventRows = collectSessionEventRows({ sessionId: cleanSessionId, scope: effectiveScope });
+    if (eventRows.length === 0) {
+      throw createHttpError(`未找到会话或无权删除: ${cleanSessionId}`, 404);
+    }
+
+    const uids = Array.from(new Set(eventRows.map((r) => r.event_uid).filter(Boolean)));
+    const sessionsByEnt = new Map();
+    for (const r of eventRows) {
+      const entId = r.enterprise_id || 'ent-default';
+      if (!sessionsByEnt.has(entId)) {
+        sessionsByEnt.set(entId, new Set([cleanSessionId]));
+      }
+      const sid = String(r.session_id || '').trim();
+      if (sid) {
+        sessionsByEnt.get(entId).add(sid);
+      }
+    }
+
+    const now = new Date().toISOString();
+    let deleted_events = 0;
+    let revoked_shares = 0;
+    let revoked_links = 0;
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < uids.length; i += CHUNK_SIZE) {
+        const chunk = uids.slice(i, i + CHUNK_SIZE);
+        const ph = chunk.map(() => '?').join(', ');
+        const delRes = db.prepare(`DELETE FROM events WHERE event_uid IN (${ph})`).run(...chunk);
+        deleted_events += Number(delRes.changes || 0);
+      }
+
+      const pruneOrRevokeTable = (tableName) => {
+        let revokedCount = 0;
+        const findAgentsForSids = (entId, sids) => {
+          if (!sids.length) return [];
+          const ph = sids.map(() => '?').join(', ');
+          return db
+            .prepare(
+              `SELECT DISTINCT agent_type FROM events WHERE enterprise_id = ? AND session_id IN (${ph}) AND agent_type != ''`
+            )
+            .all(entId, ...sids)
+            .map((r) => String(r.agent_type || '').trim())
+            .filter(Boolean)
+            .sort();
+        };
+
+        for (const [entId, sidSet] of sessionsByEnt.entries()) {
+          const activeRows = db
+            .prepare(`SELECT id, session_id, session_ids_json FROM ${tableName} WHERE status = 'active' AND enterprise_id = ?`)
+            .all(entId);
+          for (const r of activeRows) {
+            const currentSids = resolveShareSessionIds(r);
+            if (!currentSids.some((s) => sidSet.has(s))) {
+              continue;
+            }
+            const remaining = currentSids.filter((s) => !sidSet.has(s));
+            if (remaining.length === 0) {
+              const res = db
+                .prepare(`UPDATE ${tableName} SET status = 'revoked', updated_at = ? WHERE id = ?`)
+                .run(now, r.id);
+              revokedCount += Number(res.changes || 0);
+            } else {
+              const nextAgents = findAgentsForSids(entId, remaining);
+              db.prepare(
+                `UPDATE ${tableName}
+                 SET session_id = ?, session_ids_json = ?, agent_types_json = ?, updated_at = ?
+                 WHERE id = ?`
+              ).run(
+                remaining[0],
+                JSON.stringify(remaining),
+                JSON.stringify(nextAgents),
+                now,
+                r.id
+              );
+            }
+          }
+        }
+        return revokedCount;
+      };
+
+      revoked_shares += pruneOrRevokeTable('session_shares');
+      revoked_links += pruneOrRevokeTable('session_share_links');
+
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+
+    return {
+      ok: true,
+      session_id: cleanSessionId,
+      deleted_events,
+      revoked_shares,
+      revoked_links
+    };
+  }
+
+  function batchDeleteRemoteSessions(sessionIds = [], { scope = null, user = null } = {}) {
+    if (!Array.isArray(sessionIds) || sessionIds.length === 0) {
+      throw createHttpError('session_ids 必须为非空数组', 400);
+    }
+    if (sessionIds.length > 200) {
+      throw createHttpError('单次最多批量删除 200 个会话', 400);
+    }
+
+    const uniqueIds = Array.from(
+      new Set(sessionIds.map((id) => String(id || '').trim()).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) {
+      throw createHttpError('请至少提供一个有效的 session_id', 400);
+    }
+    if (uniqueIds.length > 200) {
+      throw createHttpError('单次最多批量删除 200 个会话', 400);
+    }
+
+    let deleted_sessions = 0;
+    let deleted_events = 0;
+    const results = [];
+
+    for (const sid of uniqueIds) {
+      try {
+        const res = deleteRemoteSession(sid, { scope, user });
+        deleted_sessions += 1;
+        deleted_events += res.deleted_events;
+        results.push(res);
+      } catch (err) {
+        results.push({
+          ok: false,
+          session_id: sid,
+          error: err?.message || '删除失败',
+          status: err?.statusCode || 400
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      deleted_sessions,
+      deleted_events,
+      results
+    };
+  }
+
+  function createSessionShareLink(
+    {
+      session_id = '',
+      session_ids = [],
+      share_scope = '',
+      project_key = '',
+      project_name = '',
+      agent_types = [],
+      title = '',
+      note = '',
+      expires_in_hours = 168
+    } = {},
+    { user = null, scope = null, baseUrl = '' } = {}
+  ) {
+    const effectiveScope = scope || (user ? resolveUserScope(user) : null);
+    const bundle = resolveTargetSessionBundle(
+      { session_id, session_ids, share_scope, project_key, project_name, agent_types },
+      { effectiveScope, user, notFoundMsg: '未找到该会话或无权为此会话生成只读外链' }
+    );
+    const {
+      enterpriseId,
+      primaryRows,
+      primarySessionId,
+      resolvedSessionIds,
+      resolvedAgentTypes,
+      finalScope,
+      rawProjectKey,
+      resolvedProjectName,
+      derivedTitle
+    } = bundle;
+
+    let expiresAt = null;
+    if (expires_in_hours !== null && expires_in_hours !== '') {
+      const hoursNum = Number(expires_in_hours);
+      if (!Number.isFinite(hoursNum)) {
+        throw createHttpError('expires_in_hours 必须为有效数字', 400);
+      }
+      if (hoursNum > 0) {
+        const clampedHours = Math.min(hoursNum, 24 * 365 * 10);
+        expiresAt = new Date(Date.now() + clampedHours * 3_600_000).toISOString();
+      }
+    }
+
+    const cleanTitle = String(title || '').trim().slice(0, 160) || derivedTitle;
+    const cleanNote = String(note ?? '').trim().slice(0, 4000);
+
+    const linkId = `slk_${crypto.randomBytes(8).toString('hex')}`;
+    const token = crypto.randomBytes(24).toString('base64url');
+    const now = new Date().toISOString();
+
+    const createdByUserId = user?.id ? Number(user.id) : null;
+    const createdByUsername = user?.username || '';
+    const createdByName =
+      user?.display_name || user?.username || primaryRows[0].employee_name || '团队成员';
+
+    db.prepare(
+      `
+      INSERT INTO session_share_links (
+        id, token, enterprise_id, session_id, share_scope, session_ids_json, agent_types_json,
+        project_key, project_name, title, note,
+        created_by_user_id, created_by_username, created_by_name,
+        expires_at, view_count, last_viewed_at, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 'active', ?, ?)
+    `
+    ).run(
+      linkId,
+      token,
+      enterpriseId,
+      primarySessionId,
+      finalScope,
+      JSON.stringify(resolvedSessionIds),
+      JSON.stringify(resolvedAgentTypes),
+      rawProjectKey,
+      resolvedProjectName,
+      cleanTitle,
+      cleanNote,
+      createdByUserId,
+      createdByUsername,
+      createdByName,
+      expiresAt,
+      now,
+      now
+    );
+
+    const createdRow = db.prepare('SELECT * FROM session_share_links WHERE id = ?').get(linkId);
+    return hydrateShareLink(createdRow, { user, baseUrl });
+  }
+
+  function listSessionShareLinks(
+    { session_id = '', include_revoked = false, enterpriseId = '' } = {},
+    { user = null, baseUrl = '' } = {}
+  ) {
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    let entFilter = '';
+    if (role === 'super_admin') {
+      const reqEnt = String(enterpriseId || '').trim();
+      if (reqEnt) {
+        const matched = db
+          .prepare('SELECT id FROM enterprises WHERE id = ? OR slug = ? LIMIT 1')
+          .get(reqEnt, reqEnt);
+        entFilter = matched?.id || reqEnt;
+      }
+    } else {
+      entFilter = String(user?.enterprise_id || '').trim() || 'ent-default';
+    }
+
+    const whereParts = [];
+    const params = [];
+    if (entFilter) {
+      whereParts.push('enterprise_id = ?');
+      params.push(entFilter);
+    }
+    const cleanSessionId = String(session_id || '').trim();
+    if (!include_revoked) {
+      whereParts.push("status = 'active'");
+    }
+
+    const whereSql = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
+    let candidateRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM session_share_links
+      ${whereSql}
+      ORDER BY created_at DESC
+    `
+      )
+      .all(...params);
+
+    if (cleanSessionId) {
+      candidateRows = candidateRows.filter((row) => resolveShareSessionIds(row).includes(cleanSessionId));
+    }
+
+    const userScope = user && (role === 'dept_admin' || role === 'employee') ? resolveUserScope(user) : null;
+    const sessionInScopeCache = new Map();
+
+    const visibleRows = candidateRows.filter((row) => {
+      if (role === 'super_admin') return true;
+      if (role === 'org_admin') return Boolean(user?.enterprise_id && user.enterprise_id === row.enterprise_id);
+      if (user?.id && row.created_by_user_id && Number(user.id) === Number(row.created_by_user_id)) {
+        return true;
+      }
+      if (role === 'dept_admin' && userScope) {
+        for (const sid of resolveShareSessionIds(row)) {
+          if (!sessionInScopeCache.has(sid)) {
+            const matched = collectSessionEventRows({ sessionId: sid, scope: userScope });
+            sessionInScopeCache.set(sid, matched.length > 0);
+          }
+          if (sessionInScopeCache.get(sid)) return true;
+        }
+        return false;
+      }
+      return false;
+    });
+
+    const links = visibleRows.map((row) => hydrateShareLink(row, { user, baseUrl }));
+    return {
+      total: links.length,
+      links
+    };
+  }
+
+  function revokeSessionShareLink(linkId, { user = null } = {}) {
+    const cleanId = String(linkId || '').trim();
+    if (!cleanId) {
+      throw createHttpError('link_id 不能为空', 400);
+    }
+
+    const row = db.prepare('SELECT * FROM session_share_links WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row) {
+      throw createHttpError(`未找到会话外链: ${cleanId}`, 404);
+    }
+
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    const isCreator = Boolean(
+      user?.id && row.created_by_user_id && Number(user.id) === Number(row.created_by_user_id)
+    );
+    const isAdmin =
+      role === 'super_admin' ||
+      (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === row.enterprise_id);
+
+    if (!isCreator && !isAdmin) {
+      throw createHttpError('Forbidden: 仅外链创建人或企业管理员可撤销该外链', 403);
+    }
+
+    const now = new Date().toISOString();
+    db.prepare("UPDATE session_share_links SET status = 'revoked', updated_at = ? WHERE id = ?").run(
+      now,
+      cleanId
+    );
+    return { ok: true, id: cleanId, status: 'revoked', updated_at: now };
+  }
+
+  function getPublicSharedSessionByToken(token, { limit = 300, record_view = true, baseUrl = '' } = {}) {
+    const cleanToken = String(token || '').trim();
+    if (!cleanToken) {
+      throw createHttpError('分享外链不存在', 404);
+    }
+
+    const row = db.prepare('SELECT * FROM session_share_links WHERE token = ? LIMIT 1').get(cleanToken);
+    if (!row || row.status !== 'active') {
+      throw createHttpError('该分享外链不存在或已被撤销', 404);
+    }
+
+    const now = new Date().toISOString();
+    if (row.expires_at && row.expires_at <= now) {
+      throw createHttpError('该分享外链已过期', 410);
+    }
+
+    const resolveAlias = loadProjectAliasLookup({ enterpriseId: row.enterprise_id });
+    const safeLimit = clampInt(limit, 300, 1, 1000);
+    const bundled = buildBundledDetailData({
+      enterpriseId: row.enterprise_id,
+      row,
+      limit: safeLimit,
+      resolveAlias
+    });
+    if (bundled.sessions.length === 0) {
+      throw createHttpError('该会话记录已被删除或不存在', 404);
+    }
+
+    let finalRow = row;
+    if (record_view) {
+      db.prepare(
+        `
+        UPDATE session_share_links
+        SET view_count = view_count + 1, last_viewed_at = ?, updated_at = ?
+        WHERE id = ?
+      `
+      ).run(now, now, row.id);
+      finalRow = db.prepare('SELECT * FROM session_share_links WHERE id = ?').get(row.id) || row;
+    }
+
+    const hydratedLink = hydrateShareLink(finalRow, {
+      user: null,
+      baseUrl,
+      includeToken: false,
+      includeArtifacts: false
+    });
+    const publicArtRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM session_share_artifacts
+      WHERE link_id = ? AND status = 'active'
+      ORDER BY round_number ASC, created_at ASC, id ASC
+    `
+      )
+      .all(finalRow.id);
+    const publicArtifacts = publicArtRows.map((ar) =>
+      hydrateArtifactRow(ar, {
+        user: null,
+        parentOwnerUserId: finalRow.created_by_user_id,
+        entId: finalRow.enterprise_id,
+        includePreview: true,
+        downloadUrl: `/api/public/shares/${encodeURIComponent(finalRow.token)}/artifacts/${encodeURIComponent(ar.id)}/download`
+      })
+    );
+    hydratedLink.artifact_count = publicArtifacts.length;
+    hydratedLink.artifacts = publicArtifacts;
+
+    let session;
+    if (bundled.sessions.length === 1 && hydratedLink.share_scope !== 'project') {
+      session = bundled.sessions[0].session;
+    } else {
+      const aggregated = buildSessionDetailSummary(row.session_id, bundled.allRawRows, resolveAlias);
+      aggregated.title = finalRow.title || aggregated.title;
+      aggregated.turn_count = bundled.total_events;
+      aggregated.session_count = bundled.sessions.length;
+      aggregated.session_ids = hydratedLink.session_ids;
+      aggregated.share_scope = hydratedLink.share_scope;
+      aggregated.agents_used =
+        hydratedLink.agent_types?.length > 0 ? hydratedLink.agent_types : aggregated.agents_used;
+      session = aggregated;
+    }
+
+    return {
+      link: hydratedLink,
+      session,
+      sessions: bundled.sessions,
+      events: bundled.events,
+      total_events: bundled.total_events,
+      raw_event_count: bundled.raw_event_count,
+      subagent_summaries: bundled.subagent_summaries,
+      files_touched: bundled.files_touched,
+      artifact_count: publicArtifacts.length,
+      artifacts: publicArtifacts
+    };
+  }
+
+  // ---- Share & Public Link Deliverable Artifacts ----
+
+  const PREVIEWABLE_TEXT_EXTS = new Set([
+    '.txt', '.md', '.markdown', '.json', '.yaml', '.yml', '.csv', '.sql', '.log',
+    '.xml', '.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
+    '.py', '.go', '.rs', '.java', '.sh', '.zsh', '.bash', '.toml', '.ini', '.conf', '.env'
+  ]);
+  const MAX_TEXT_PREVIEW_BYTES = 32 * 1024;
+  const MAX_TEXT_PREVIEW_CHARS = 8000;
+
+  function sanitizeArtifactFileName(rawName) {
+    const base = path.basename(String(rawName || '').replace(/\\/g, '/').trim());
+    const cleaned = base
+      .replace(/[\x00-\x1f\x7f<>:"/\\|?*]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned || cleaned === '.' || cleaned === '..') {
+      return 'artifact.bin';
+    }
+    if (cleaned.length <= 180) {
+      return cleaned;
+    }
+    const ext = path.extname(cleaned).slice(0, 24);
+    const stem = cleaned.slice(0, Math.max(1, 180 - ext.length));
+    return `${stem}${ext}`;
+  }
+
+  function resolveArtifactDiskPath(storageRelPath) {
+    const rel = String(storageRelPath || '').replace(/^\/+/, '');
+    if (!rel) {
+      throw createHttpError('无效的附件存储路径', 404);
+    }
+    const baseResolved = path.resolve(artifactsDir);
+    const full = path.resolve(baseResolved, rel);
+    if (full !== baseResolved && !full.startsWith(baseResolved + path.sep)) {
+      throw createHttpError('Forbidden', 403);
+    }
+    return full;
+  }
+
+  function readArtifactTextPreview(row) {
+    const fileSize = Number(row?.file_size || 0);
+    if (fileSize <= 0 || fileSize > MAX_TEXT_PREVIEW_BYTES) {
+      return null;
+    }
+    const mime = String(row?.mime_type || '').split(';')[0].trim().toLowerCase();
+    const ext = path.extname(String(row?.file_name || '')).toLowerCase();
+    const isTextLike =
+      PREVIEWABLE_TEXT_EXTS.has(ext) ||
+      mime.startsWith('text/') ||
+      mime === 'application/json' ||
+      mime === 'application/yaml' ||
+      mime === 'application/xml';
+    if (!isTextLike) {
+      return null;
+    }
+    try {
+      const diskPath = resolveArtifactDiskPath(row.storage_rel_path);
+      const buf = fs.readFileSync(diskPath);
+      if (buf.includes(0)) {
+        return null;
+      }
+      const text = buf.toString('utf8');
+      return text.length > MAX_TEXT_PREVIEW_CHARS ? `${text.slice(0, MAX_TEXT_PREVIEW_CHARS)}\n...(truncated)` : text;
+    } catch {
+      return null;
+    }
+  }
+
+  function canDeleteArtifact(artRow, parentOwnerUserId, entId, user) {
+    if (!user) return true;
+    const role = normalizeRole(user.role);
+    if (role === 'super_admin') return true;
+    if (role === 'org_admin' && user.enterprise_id && user.enterprise_id === entId) return true;
+    if (user.id && artRow?.uploaded_by_user_id && Number(user.id) === Number(artRow.uploaded_by_user_id)) {
+      return true;
+    }
+    if (user.id && parentOwnerUserId && Number(user.id) === Number(parentOwnerUserId)) {
+      return true;
+    }
+    return false;
+  }
+
+  function hydrateArtifactRow(
+    row,
+    {
+      user = null,
+      parentOwnerUserId = null,
+      entId = '',
+      shareTitle = '',
+      includePreview = false,
+      downloadPath = '',
+      downloadUrl = ''
+    } = {}
+  ) {
+    if (!row) return null;
+    const stageMeta = SHARE_STAGES[row.stage] || SHARE_STAGES.general;
+    const out = {
+      id: row.id,
+      enterprise_id: row.enterprise_id,
+      share_id: row.share_id || null,
+      root_share_id: row.root_share_id || null,
+      link_id: row.link_id || null,
+      session_id: row.session_id || '',
+      stage: stageMeta.key,
+      stage_label: stageMeta.label,
+      round_number: Number(row.round_number || 1),
+      file_name: row.file_name,
+      mime_type: row.mime_type || 'application/octet-stream',
+      file_size: Number(row.file_size || 0),
+      sha256: row.sha256 || '',
+      note: row.note || '',
+      uploaded_by_user_id: row.uploaded_by_user_id ? Number(row.uploaded_by_user_id) : null,
+      uploaded_by_username: row.uploaded_by_username || '',
+      uploaded_by_name: row.uploaded_by_name || '',
+      uploaded_by_department: row.uploaded_by_department || '',
+      status: row.status,
+      created_at: row.created_at,
+      can_delete: canDeleteArtifact(row, parentOwnerUserId, entId || row.enterprise_id, user)
+    };
+    if (shareTitle) {
+      out.share_title = shareTitle;
+    }
+    if (downloadPath) {
+      out.download_path = downloadPath;
+    }
+    if (downloadUrl) {
+      out.download_url = downloadUrl;
+    }
+    if (includePreview) {
+      const preview = readArtifactTextPreview(row);
+      if (preview !== null) {
+        out.text_preview = preview;
+      }
+    }
+    return out;
+  }
+
+  function storeArtifactPayload({ subDir, artId, safeFileName, temp_file_path = '', data_buffer = null, file_size = 0, sha256 = '' }) {
+    const relPath = path.posix.join(subDir, `${artId}-${safeFileName}`);
+    const destPath = resolveArtifactDiskPath(relPath);
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+
+    let finalSize = Number(file_size || 0);
+    let finalSha = String(sha256 || '').trim().toLowerCase();
+
+    if (temp_file_path) {
+      const srcStat = fs.statSync(temp_file_path);
+      finalSize = srcStat.size;
+      if (!finalSha) {
+        finalSha = crypto.createHash('sha256').update(fs.readFileSync(temp_file_path)).digest('hex');
+      }
+      try {
+        fs.renameSync(temp_file_path, destPath);
+      } catch (err) {
+        if (err?.code === 'EXDEV') {
+          fs.copyFileSync(temp_file_path, destPath);
+          fs.unlinkSync(temp_file_path);
+        } else {
+          throw err;
+        }
+      }
+    } else if (Buffer.isBuffer(data_buffer)) {
+      finalSize = data_buffer.length;
+      if (!finalSha) {
+        finalSha = crypto.createHash('sha256').update(data_buffer).digest('hex');
+      }
+      fs.writeFileSync(destPath, data_buffer);
+    } else {
+      throw createHttpError('缺少附件文件内容', 400);
+    }
+
+    if (finalSize <= 0) {
+      try {
+        fs.unlinkSync(destPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw createHttpError('附件内容不能为空', 400);
+    }
+
+    return { relPath, destPath, finalSize, finalSha };
+  }
+
+  function createShareArtifact(
+    shareId,
+    {
+      file_name = '',
+      mime_type = 'application/octet-stream',
+      file_size = 0,
+      sha256 = '',
+      temp_file_path = '',
+      data_buffer = null,
+      stage = '',
+      note = '',
+      round_number = null
+    } = {},
+    { user = null } = {}
+  ) {
+    const cleanId = String(shareId || '').trim();
+    if (!cleanId) {
+      throw createHttpError('share_id 不能为空', 400);
+    }
+    const shareRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
+    if (!shareRow || shareRow.status !== 'active') {
+      throw createHttpError(`未找到会话分享或已撤销: ${cleanId}`, 404);
+    }
+    const targets = db
+      .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+      .all(cleanId);
+    const authz = isUserAuthorizedForShare(shareRow, user, targets);
+    if (!authz.allowed) {
+      throw createHttpError('无权向该会话分享上传交付物附件', 403);
+    }
+
+    const rootShareId = shareRow.root_share_id || shareRow.id;
+    let resolvedRound = Number(round_number);
+    if (!Number.isFinite(resolvedRound) || resolvedRound < 1) {
+      const chainSteps = db
+        .prepare(
+          `SELECT id FROM session_shares WHERE root_share_id = ? AND status = 'active' ORDER BY created_at ASC, id ASC`
+        )
+        .all(rootShareId);
+      const idx = chainSteps.findIndex((s) => s.id === shareRow.id);
+      resolvedRound = idx >= 0 ? idx + 1 : 1;
+    } else {
+      resolvedRound = Math.floor(resolvedRound);
+    }
+
+    const artId = `art_${crypto.randomBytes(8).toString('hex')}`;
+    const safeName = sanitizeArtifactFileName(file_name);
+    const cleanMime = String(mime_type || 'application/octet-stream').trim().slice(0, 128) || 'application/octet-stream';
+    const cleanStage = normalizeShareStage(stage || shareRow.stage);
+    const cleanNote = String(note ?? '').trim().slice(0, 2000);
+    const now = new Date().toISOString();
+
+    const stored = storeArtifactPayload({
+      subDir: path.posix.join('shares', shareRow.id),
+      artId,
+      safeFileName: safeName,
+      temp_file_path,
+      data_buffer,
+      file_size,
+      sha256
+    });
+
+    try {
+      db.prepare(
+        `
+        INSERT INTO session_share_artifacts (
+          id, enterprise_id, share_id, root_share_id, link_id, session_id,
+          stage, round_number, file_name, mime_type, file_size, sha256,
+          storage_rel_path, note, uploaded_by_user_id, uploaded_by_username,
+          uploaded_by_name, uploaded_by_department, status, created_at
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+      `
+      ).run(
+        artId,
+        shareRow.enterprise_id,
+        shareRow.id,
+        rootShareId,
+        shareRow.session_id || '',
+        cleanStage,
+        resolvedRound,
+        safeName,
+        cleanMime,
+        stored.finalSize,
+        stored.finalSha,
+        stored.relPath,
+        cleanNote,
+        user?.id ? Number(user.id) : null,
+        user?.username || '',
+        user?.display_name || user?.username || '团队成员',
+        user?.department_name || '',
+        now
+      );
+    } catch (err) {
+      try {
+        fs.unlinkSync(stored.destPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+
+    const created = db.prepare('SELECT * FROM session_share_artifacts WHERE id = ?').get(artId);
+    return hydrateArtifactRow(created, {
+      user,
+      parentOwnerUserId: shareRow.shared_by_user_id,
+      entId: shareRow.enterprise_id,
+      shareTitle: shareRow.title || '',
+      includePreview: true,
+      downloadPath: `/api/v1/shares/${encodeURIComponent(shareRow.id)}/artifacts/${encodeURIComponent(artId)}/download`
+    });
+  }
+
+  function getShareArtifactForDownload(shareId, artifactId, { user = null } = {}) {
+    const cleanShareId = String(shareId || '').trim();
+    const cleanArtId = String(artifactId || '').trim();
+    const shareRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanShareId);
+    if (!shareRow) {
+      throw createHttpError(`未找到会话分享: ${cleanShareId}`, 404);
+    }
+    const targets = db
+      .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+      .all(cleanShareId);
+    const authz = isUserAuthorizedForShare(shareRow, user, targets);
+    if (shareRow.status !== 'active' && !authz.isSharer && !authz.isAdmin) {
+      throw createHttpError(`该会话分享已被撤销: ${cleanShareId}`, 404);
+    }
+    if (!authz.allowed) {
+      throw createHttpError('无权下载该分享附件', 403);
+    }
+
+    const artRow = db
+      .prepare("SELECT * FROM session_share_artifacts WHERE id = ? AND status = 'active' LIMIT 1")
+      .get(cleanArtId);
+    const rootId = shareRow.root_share_id || shareRow.id;
+    const belongsToChain =
+      artRow &&
+      (artRow.share_id === shareRow.id || (artRow.root_share_id && artRow.root_share_id === rootId));
+    if (!belongsToChain) {
+      throw createHttpError(`未找到附件: ${cleanArtId}`, 404);
+    }
+
+    const diskPath = resolveArtifactDiskPath(artRow.storage_rel_path);
+    if (!fs.existsSync(diskPath)) {
+      throw createHttpError('附件文件不存在或已被清理', 404);
+    }
+
+    return {
+      artifact: hydrateArtifactRow(artRow, {
+        user,
+        parentOwnerUserId: shareRow.shared_by_user_id,
+        entId: shareRow.enterprise_id,
+        includePreview: false
+      }),
+      file_path: diskPath
+    };
+  }
+
+  function deleteShareArtifact(shareId, artifactId, { user = null } = {}) {
+    const cleanShareId = String(shareId || '').trim();
+    const cleanArtId = String(artifactId || '').trim();
+    const shareRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanShareId);
+    if (!shareRow) {
+      throw createHttpError(`未找到会话分享: ${cleanShareId}`, 404);
+    }
+    const artRow = db
+      .prepare("SELECT * FROM session_share_artifacts WHERE id = ? AND status = 'active' LIMIT 1")
+      .get(cleanArtId);
+    const rootId = shareRow.root_share_id || shareRow.id;
+    const belongsToChain =
+      artRow &&
+      (artRow.share_id === shareRow.id || (artRow.root_share_id && artRow.root_share_id === rootId));
+    if (!belongsToChain) {
+      throw createHttpError(`未找到附件: ${cleanArtId}`, 404);
+    }
+
+    if (!canDeleteArtifact(artRow, shareRow.shared_by_user_id, shareRow.enterprise_id, user)) {
+      throw createHttpError('Forbidden: 仅上传人、分享发起人或管理员可删除该附件', 403);
+    }
+
+    db.prepare("UPDATE session_share_artifacts SET status = 'deleted' WHERE id = ?").run(cleanArtId);
+    try {
+      const diskPath = resolveArtifactDiskPath(artRow.storage_rel_path);
+      if (fs.existsSync(diskPath)) {
+        fs.unlinkSync(diskPath);
+      }
+    } catch {
+      // Best-effort file unlink
+    }
+
+    return { ok: true, id: cleanArtId, status: 'deleted' };
+  }
+
+  function createShareLinkArtifact(
+    linkId,
+    {
+      file_name = '',
+      mime_type = 'application/octet-stream',
+      file_size = 0,
+      sha256 = '',
+      temp_file_path = '',
+      data_buffer = null,
+      stage = 'general',
+      note = '',
+      round_number = 1
+    } = {},
+    { user = null } = {}
+  ) {
+    const cleanLinkId = String(linkId || '').trim();
+    const linkRow = db.prepare('SELECT * FROM session_share_links WHERE id = ? LIMIT 1').get(cleanLinkId);
+    if (!linkRow || linkRow.status !== 'active') {
+      throw createHttpError(`未找到外链或已撤销: ${cleanLinkId}`, 404);
+    }
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    const isCreator = Boolean(
+      user?.id && linkRow.created_by_user_id && Number(user.id) === Number(linkRow.created_by_user_id)
+    );
+    const isAdmin =
+      role === 'super_admin' ||
+      (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === linkRow.enterprise_id);
+    if (!isCreator && !isAdmin) {
+      throw createHttpError('Forbidden: 仅外链创建人或企业管理员可上传外链附件', 403);
+    }
+
+    const artId = `art_${crypto.randomBytes(8).toString('hex')}`;
+    const safeName = sanitizeArtifactFileName(file_name);
+    const cleanMime = String(mime_type || 'application/octet-stream').trim().slice(0, 128) || 'application/octet-stream';
+    const cleanStage = normalizeShareStage(stage || 'general');
+    const cleanNote = String(note ?? '').trim().slice(0, 2000);
+    const resolvedRound = Number.isFinite(Number(round_number)) && Number(round_number) >= 1
+      ? Math.floor(Number(round_number))
+      : 1;
+    const now = new Date().toISOString();
+
+    const stored = storeArtifactPayload({
+      subDir: path.posix.join('links', linkRow.id),
+      artId,
+      safeFileName: safeName,
+      temp_file_path,
+      data_buffer,
+      file_size,
+      sha256
+    });
+
+    try {
+      db.prepare(
+        `
+        INSERT INTO session_share_artifacts (
+          id, enterprise_id, share_id, root_share_id, link_id, session_id,
+          stage, round_number, file_name, mime_type, file_size, sha256,
+          storage_rel_path, note, uploaded_by_user_id, uploaded_by_username,
+          uploaded_by_name, uploaded_by_department, status, created_at
+        ) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+      `
+      ).run(
+        artId,
+        linkRow.enterprise_id,
+        linkRow.id,
+        linkRow.session_id || '',
+        cleanStage,
+        resolvedRound,
+        safeName,
+        cleanMime,
+        stored.finalSize,
+        stored.finalSha,
+        stored.relPath,
+        cleanNote,
+        user?.id ? Number(user.id) : null,
+        user?.username || '',
+        user?.display_name || user?.username || '团队成员',
+        user?.department_name || '',
+        now
+      );
+    } catch (err) {
+      try {
+        fs.unlinkSync(stored.destPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+      throw err;
+    }
+
+    const created = db.prepare('SELECT * FROM session_share_artifacts WHERE id = ?').get(artId);
+    return hydrateArtifactRow(created, {
+      user,
+      parentOwnerUserId: linkRow.created_by_user_id,
+      entId: linkRow.enterprise_id,
+      includePreview: true,
+      downloadUrl: `/api/public/shares/${encodeURIComponent(linkRow.token)}/artifacts/${encodeURIComponent(artId)}/download`
+    });
+  }
+
+  function getPublicShareLinkArtifactForDownload(token, artifactId) {
+    const cleanToken = String(token || '').trim();
+    const cleanArtId = String(artifactId || '').trim();
+    if (!cleanToken || !cleanArtId) {
+      throw createHttpError('分享外链或附件不存在', 404);
+    }
+
+    const linkRow = db.prepare('SELECT * FROM session_share_links WHERE token = ? LIMIT 1').get(cleanToken);
+    if (!linkRow || linkRow.status !== 'active') {
+      throw createHttpError('该分享外链不存在或已被撤销', 404);
+    }
+    const now = new Date().toISOString();
+    if (linkRow.expires_at && linkRow.expires_at <= now) {
+      throw createHttpError('该分享外链已过期', 410);
+    }
+
+    const artRow = db
+      .prepare("SELECT * FROM session_share_artifacts WHERE id = ? AND link_id = ? AND status = 'active' LIMIT 1")
+      .get(cleanArtId, linkRow.id);
+    if (!artRow) {
+      throw createHttpError(`未找到外链附件: ${cleanArtId}`, 404);
+    }
+
+    const diskPath = resolveArtifactDiskPath(artRow.storage_rel_path);
+    if (!fs.existsSync(diskPath)) {
+      throw createHttpError('附件文件不存在或已被清理', 404);
+    }
+
+    return {
+      artifact: hydrateArtifactRow(artRow, {
+        user: null,
+        parentOwnerUserId: linkRow.created_by_user_id,
+        entId: linkRow.enterprise_id,
+        includePreview: false
+      }),
+      file_path: diskPath
+    };
+  }
+
+  function deleteShareLinkArtifact(linkId, artifactId, { user = null } = {}) {
+    const cleanLinkId = String(linkId || '').trim();
+    const cleanArtId = String(artifactId || '').trim();
+    const linkRow = db.prepare('SELECT * FROM session_share_links WHERE id = ? LIMIT 1').get(cleanLinkId);
+    if (!linkRow) {
+      throw createHttpError(`未找到外链: ${cleanLinkId}`, 404);
+    }
+    const artRow = db
+      .prepare("SELECT * FROM session_share_artifacts WHERE id = ? AND link_id = ? AND status = 'active' LIMIT 1")
+      .get(cleanArtId, linkRow.id);
+    if (!artRow) {
+      throw createHttpError(`未找到外链附件: ${cleanArtId}`, 404);
+    }
+
+    if (!canDeleteArtifact(artRow, linkRow.created_by_user_id, linkRow.enterprise_id, user)) {
+      throw createHttpError('Forbidden: 仅上传人、外链创建人或企业管理员可删除该附件', 403);
+    }
+
+    db.prepare("UPDATE session_share_artifacts SET status = 'deleted' WHERE id = ?").run(cleanArtId);
+    try {
+      const diskPath = resolveArtifactDiskPath(artRow.storage_rel_path);
+      if (fs.existsSync(diskPath)) {
+        fs.unlinkSync(diskPath);
+      }
+    } catch {
+      // Best-effort unlink
+    }
+    return { ok: true, id: cleanArtId, status: 'deleted' };
+  }
+
   function close() {
     db.close();
+    if (autoCreatedArtifactsDir) {
+      try {
+        fs.rmSync(autoCreatedArtifactsDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temp artifacts cleanup error
+      }
+    }
   }
 
   return {
@@ -4976,6 +7336,20 @@ export function openDatabase(dbPath) {
     getSharedSession,
     updateSessionShare,
     revokeSessionShare,
-    acknowledgeSharedSession
+    acknowledgeSharedSession,
+    listRemoteSessions,
+    getRemoteSessionDetail,
+    deleteRemoteSession,
+    batchDeleteRemoteSessions,
+    createSessionShareLink,
+    listSessionShareLinks,
+    revokeSessionShareLink,
+    getPublicSharedSessionByToken,
+    createShareArtifact,
+    getShareArtifactForDownload,
+    deleteShareArtifact,
+    createShareLinkArtifact,
+    getPublicShareLinkArtifactForDownload,
+    deleteShareLinkArtifact
   };
 }

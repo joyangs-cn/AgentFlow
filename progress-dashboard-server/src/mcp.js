@@ -544,7 +544,7 @@ export function createMcpHandler(service) {
           tools: { listChanged: false }
         },
         serverInfo: {
-          name: 'model-reporter-mcp',
+          name: 'agent-reporter-mcp',
           version: VERSION
         }
       });

@@ -82,3 +82,36 @@ func Text(s string) string {
 
 	return out
 }
+
+// TextWithTerms runs Text(s) first and then redacts each trimmed non-empty custom term.
+// Terms prefixed with "re:" are compiled as regular expressions; all other terms are
+// replaced using case-insensitive literal matching. Invalid regex patterns are skipped.
+func TextWithTerms(s string, customTerms []string) string {
+	out := Text(s)
+	if out == "" || len(customTerms) == 0 {
+		return out
+	}
+
+	for _, rawTerm := range customTerms {
+		term := strings.TrimSpace(rawTerm)
+		if term == "" {
+			continue
+		}
+		if strings.HasPrefix(term, "re:") {
+			pattern := strings.TrimSpace(strings.TrimPrefix(term, "re:"))
+			if pattern == "" {
+				continue
+			}
+			re, err := regexp.Compile(pattern)
+			if err != nil {
+				continue
+			}
+			out = re.ReplaceAllLiteralString(out, RedactedPlaceholder)
+			continue
+		}
+		re := regexp.MustCompile("(?i)" + regexp.QuoteMeta(term))
+		out = re.ReplaceAllLiteralString(out, RedactedPlaceholder)
+	}
+
+	return out
+}

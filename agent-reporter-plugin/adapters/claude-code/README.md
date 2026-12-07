@@ -1,6 +1,6 @@
 # Claude Code Adapter (`model-reporter`)
 
-Native Claude Code plugin bundle and hook configuration for **ModelReporter**.
+Native Claude Code plugin bundle and hook configuration for **AgentReporter**.
 
 ## Included Files
 

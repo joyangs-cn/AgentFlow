@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -266,6 +267,27 @@ func configPathFor(homeDir string, spec targetSpec) string {
 	return filepath.Join(parts...)
 }
 
+func secondaryConfigPathFor(homeDir string, spec targetSpec) string {
+	if spec.target == TargetWorkBuddy {
+		return filepath.Join(homeDir, ".codebuddy", "settings.json")
+	}
+	return ""
+}
+
+func shouldSyncSecondaryConfig(homeDir string, spec targetSpec) bool {
+	secPath := secondaryConfigPathFor(homeDir, spec)
+	if secPath == "" {
+		return false
+	}
+	if _, err := os.Stat(secPath); err == nil {
+		return true
+	}
+	if info, err := os.Stat(filepath.Dir(secPath)); err == nil && info.IsDir() {
+		return true
+	}
+	return false
+}
+
 func installTarget(spec targetSpec, homeDir, binaryPath string, dryRun bool) (ActionResult, error) {
 	cfgPath := configPathFor(homeDir, spec)
 	res := ActionResult{
@@ -287,7 +309,30 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, dryRun bool) (Ac
 		return res, err
 	}
 
+	syncSecondary := shouldSyncSecondaryConfig(homeDir, spec)
+	var secStatus string
+	if !dryRun && syncSecondary {
+		secPath := secondaryConfigPathFor(homeDir, spec)
+		secRoot, secRaw, secExisted, secErr := readConfigObject(secPath)
+		if secErr == nil {
+			if secChanged, secApplyErr := applyInstall(spec, secRoot, binaryPath); secApplyErr == nil && secChanged {
+				if _, wErr := writeConfigObject(secPath, secRoot, secRaw, secExisted); wErr == nil {
+					if secExisted {
+						secStatus = "updated"
+					} else {
+						secStatus = "installed"
+					}
+				}
+			}
+		}
+	}
+
 	if !changed {
+		if secStatus != "" {
+			res.Status = secStatus
+			res.Message = "synced secondary config hooks"
+			return res, nil
+		}
 		res.Status = "unchanged"
 		res.Message = "already installed"
 		return res, nil
@@ -321,6 +366,22 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, dryRun bool) (Ac
 	return res, nil
 }
 
+func uninstallSingleConfig(spec targetSpec, cfgPath string, dryRun bool) (changed bool, backupPath string, existed bool, err error) {
+	if _, statErr := os.Stat(cfgPath); errors.Is(statErr, os.ErrNotExist) {
+		return false, "", false, nil
+	}
+	root, rawExisting, fileExisted, err := readConfigObject(cfgPath)
+	if err != nil {
+		return false, "", fileExisted, err
+	}
+	changed, err = applyUninstall(spec, root)
+	if err != nil || !changed || dryRun {
+		return changed, "", fileExisted, err
+	}
+	backupPath, err = writeConfigObject(cfgPath, root, rawExisting, fileExisted)
+	return changed, backupPath, fileExisted, err
+}
+
 func uninstallTarget(spec targetSpec, homeDir string, dryRun bool) (ActionResult, error) {
 	cfgPath := configPathFor(homeDir, spec)
 	res := ActionResult{
@@ -328,53 +389,53 @@ func uninstallTarget(spec targetSpec, homeDir string, dryRun bool) (ActionResult
 		ConfigPath: cfgPath,
 	}
 
-	if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
-		res.Status = "not_installed"
-		res.Message = "config file does not exist"
-		return res, nil
-	}
-
-	root, rawExisting, existed, err := readConfigObject(cfgPath)
+	changed, backupPath, existed, err := uninstallSingleConfig(spec, cfgPath, dryRun)
 	if err != nil {
 		res.Status = "error"
 		res.Message = err.Error()
 		return res, err
 	}
 
-	changed, err := applyUninstall(spec, root)
-	if err != nil {
-		res.Status = "error"
-		res.Message = err.Error()
-		return res, err
+	secChanged := false
+	var secBackup string
+	if secPath := secondaryConfigPathFor(homeDir, spec); secPath != "" {
+		sc, sb, _, secErr := uninstallSingleConfig(spec, secPath, dryRun)
+		if secErr == nil && sc {
+			secChanged = true
+			secBackup = sb
+			if !changed {
+				res.ConfigPath = secPath
+			}
+		}
 	}
 
-	if !changed {
+	if !changed && !secChanged {
 		res.Status = "not_installed"
-		res.Message = "no agent-reporter hooks found"
+		if !existed {
+			res.Message = "config file does not exist"
+		} else {
+			res.Message = "no agent-reporter hooks found"
+		}
 		return res, nil
 	}
 
 	if dryRun {
 		res.Status = "dry-run"
-		res.Message = fmt.Sprintf("would remove agent-reporter hooks from %s (backup at %s.bak)", cfgPath, cfgPath)
+		res.Message = fmt.Sprintf("would remove agent-reporter hooks from %s (backup at %s.bak)", res.ConfigPath, res.ConfigPath)
 		return res, nil
 	}
 
-	backupPath, err := writeConfigObject(cfgPath, root, rawExisting, existed)
-	if err != nil {
-		res.Status = "error"
-		res.Message = err.Error()
-		return res, err
-	}
-
 	res.Status = "uninstalled"
-	res.BackupPath = backupPath
+	if backupPath != "" {
+		res.BackupPath = backupPath
+	} else {
+		res.BackupPath = secBackup
+	}
 	res.Message = "removed agent-reporter hooks"
 	return res, nil
 }
 
-func doctorTarget(spec targetSpec, homeDir string) DoctorItem {
-	cfgPath := configPathFor(homeDir, spec)
+func doctorSingleConfig(spec targetSpec, cfgPath string) DoctorItem {
 	item := DoctorItem{
 		Target:     spec.target,
 		ConfigPath: cfgPath,
@@ -425,6 +486,22 @@ func doctorTarget(spec targetSpec, homeDir string) DoctorItem {
 	}
 	item.Detail = fmt.Sprintf("all %d hooks configured", len(spec.events))
 	return item
+}
+
+func doctorTarget(spec targetSpec, homeDir string) DoctorItem {
+	primary := doctorSingleConfig(spec, configPathFor(homeDir, spec))
+	if primary.Installed {
+		return primary
+	}
+	if secPath := secondaryConfigPathFor(homeDir, spec); secPath != "" {
+		if _, err := os.Stat(secPath); err == nil {
+			secondary := doctorSingleConfig(spec, secPath)
+			if secondary.Installed {
+				return secondary
+			}
+		}
+	}
+	return primary
 }
 
 func applyInstall(spec targetSpec, root map[string]any, binaryPath string) (bool, error) {
@@ -561,7 +638,7 @@ func inspectTarget(spec targetSpec, root map[string]any) (missing []string, bina
 			missing = append(missing, event)
 			continue
 		}
-		bin, _ := splitLeadingToken(foundCmd)
+		bin, _, _, _ := parseAgentReporterHookCommand(foundCmd)
 		if bin != "" && !seenBin[bin] {
 			seenBin[bin] = true
 			binaries = append(binaries, bin)
@@ -884,7 +961,42 @@ func getSliceField(parent map[string]any, key string) ([]any, error) {
 	return arr, nil
 }
 
+func isWindowsFilePath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if len(trimmed) >= 2 && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) && trimmed[1] == ':' {
+		return true
+	}
+	if strings.HasPrefix(trimmed, `\\`) {
+		return true
+	}
+	return runtime.GOOS == "windows" && strings.Contains(trimmed, `\`)
+}
+
 func formatHookCommand(binaryPath string, target Target, event string) string {
+	if isWindowsFilePath(binaryPath) {
+		switch target {
+		case TargetClaude, TargetWorkBuddy:
+			slashBin := strings.ReplaceAll(binaryPath, `\`, `/`)
+			if strings.ContainsAny(slashBin, " \t") {
+				return fmt.Sprintf(`"%s" hook --agent %s --event %s`, slashBin, target, event)
+			}
+			return fmt.Sprintf(`%s hook --agent %s --event %s`, slashBin, target, event)
+		case TargetCursor:
+			slashBin := strings.ReplaceAll(binaryPath, `\`, `/`)
+			if strings.ContainsAny(slashBin, " \t") {
+				psSafe := strings.ReplaceAll(slashBin, `'`, `''`)
+				return fmt.Sprintf(`powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '%s' hook --agent %s --event %s"`, psSafe, target, event)
+			}
+			return fmt.Sprintf(`%s hook --agent %s --event %s`, slashBin, target, event)
+		default:
+			winBin := strings.ReplaceAll(binaryPath, `/`, `\`)
+			if strings.ContainsAny(winBin, " \t") {
+				return fmt.Sprintf(`"%s" hook --agent %s --event %s`, winBin, target, event)
+			}
+			return fmt.Sprintf(`%s hook --agent %s --event %s`, winBin, target, event)
+		}
+	}
+
 	quotedBin := binaryPath
 	if strings.ContainsAny(binaryPath, " \t") {
 		quotedBin = strconv.Quote(binaryPath)
@@ -892,16 +1004,32 @@ func formatHookCommand(binaryPath string, target Target, event string) string {
 	return fmt.Sprintf("%s hook --agent %s --event %s", quotedBin, target, event)
 }
 
-func isAgentReporterCommand(cmd string, target Target, event string) bool {
-	if strings.TrimSpace(cmd) == "" {
-		return false
+func parseAgentReporterHookCommand(cmd string) (binPath, gotAgent, gotEvent string, ok bool) {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return "", "", "", false
 	}
-	_, rest := splitLeadingToken(cmd)
+
+	// Unwrap PowerShell invocation wrapper generated for spaced Windows Cursor paths:
+	// powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& 'C:/...' hook --agent cursor --event ..."
+	if strings.HasPrefix(strings.ToLower(trimmed), "powershell") {
+		lower := strings.ToLower(trimmed)
+		if idx := strings.Index(lower, "-command"); idx >= 0 {
+			after := strings.TrimSpace(trimmed[idx+len("-command"):])
+			if len(after) >= 2 && after[0] == '"' && after[len(after)-1] == '"' {
+				after = strings.TrimSpace(after[1 : len(after)-1])
+			}
+			if strings.HasPrefix(after, "&") {
+				trimmed = strings.TrimSpace(after[1:])
+			}
+		}
+	}
+
+	bin, rest := splitLeadingToken(trimmed)
 	fields := strings.Fields(rest)
 	if len(fields) < 5 || fields[0] != "hook" {
-		return false
+		return "", "", "", false
 	}
-	var gotAgent, gotEvent string
 	for i := 1; i+1 < len(fields); i++ {
 		switch fields[i] {
 		case "--agent":
@@ -910,7 +1038,15 @@ func isAgentReporterCommand(cmd string, target Target, event string) bool {
 			gotEvent = fields[i+1]
 		}
 	}
-	return gotAgent == string(target) && gotEvent == event
+	if gotAgent == "" || gotEvent == "" {
+		return "", "", "", false
+	}
+	return bin, gotAgent, gotEvent, true
+}
+
+func isAgentReporterCommand(cmd string, target Target, event string) bool {
+	_, gotAgent, gotEvent, ok := parseAgentReporterHookCommand(cmd)
+	return ok && gotAgent == string(target) && gotEvent == event
 }
 
 func splitLeadingToken(cmd string) (string, string) {
@@ -920,6 +1056,24 @@ func splitLeadingToken(cmd string) (string, string) {
 	}
 	if s[0] == '"' || s[0] == '\'' {
 		quote := s[0]
+		if quote == '\'' {
+			for i := 1; i < len(s); i++ {
+				if s[i] == '\'' {
+					if i+1 < len(s) && s[i+1] == '\'' {
+						i++
+						continue
+					}
+					token := strings.ReplaceAll(s[1:i], `''`, `'`)
+					return token, strings.TrimSpace(s[i+1:])
+				}
+			}
+			return s, ""
+		}
+		if isWindowsFilePath(s[1:]) {
+			if end := strings.IndexByte(s[1:], '"'); end >= 0 {
+				return s[1 : 1+end], strings.TrimSpace(s[2+end:])
+			}
+		}
 		escaped := false
 		for i := 1; i < len(s); i++ {
 			if escaped {

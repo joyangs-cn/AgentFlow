@@ -157,21 +157,7 @@ func Run(opts Options) (Summary, error) {
 						summary.EventsQueued++
 					}
 				}
-				stateKey := parser.StateKey(sess.SessionID, file)
-				if stStore != nil && stateKey != "" {
-					existing, _ := stStore.Load(agent, stateKey)
-					if info.Size() > existing.TranscriptOffset {
-						existing.TranscriptOffset = info.Size()
-					}
-					existing.TranscriptPath = file
-					if len(sess.Events) > existing.TurnCount {
-						existing.TurnCount = len(sess.Events)
-					}
-					if sess.LastCodexTotal != nil {
-						existing.LastCodexTotal = sess.LastCodexTotal
-					}
-					_ = stStore.Save(agent, stateKey, existing)
-				}
+				advanceSessionState(stStore, agent, sess.SessionID, file, info.Size(), len(sess.Events), sess.LastCodexTotal)
 			}
 		}
 
@@ -199,6 +185,30 @@ func Run(opts Options) (Summary, error) {
 	}
 
 	return summary, nil
+}
+
+func advanceSessionState(stStore *state.Store, agent model.AgentType, sessionID, transcriptPath string, fileSize int64, turnCount int, lastCodexTotal *model.TokenUsage) error {
+	if stStore == nil {
+		return nil
+	}
+	stateKey := parser.StateKey(sessionID, transcriptPath)
+	if stateKey == "" {
+		return nil
+	}
+	existing, _ := stStore.Load(agent, stateKey)
+	if fileSize > existing.TranscriptOffset {
+		existing.TranscriptOffset = fileSize
+	}
+	if transcriptPath != "" {
+		existing.TranscriptPath = transcriptPath
+	}
+	if turnCount > existing.TurnCount {
+		existing.TurnCount = turnCount
+	}
+	if lastCodexTotal != nil {
+		existing.LastCodexTotal = lastCodexTotal
+	}
+	return stStore.Save(agent, stateKey, existing)
 }
 
 func targetToAgent(t installer.Target) model.AgentType {
@@ -529,7 +539,7 @@ func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config
 
 func parseCodexHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, codexMeta *parser.CodexMetadata) parsedSession {
 	sessionID := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	var workspace, curModel, curPrompt, curResp string
+	var workspace, curModel, curPrompt, curResp, parentThreadID string
 	var curTools, curFiles []string
 	var curTime time.Time
 	var prevTotal, latestTotal, prevSeenTotal *model.TokenUsage
@@ -585,6 +595,13 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 		case "session_meta":
 			if id := parser.FirstStr(p, "id", "session_id"); id != "" {
 				sessionID = id
+			}
+			if parentThreadID == "" {
+				if pid := parser.ExtractCodexParentThreadID(p["source"]); pid != "" {
+					parentThreadID = pid
+				} else if pid := parser.FirstStr(p, "parent_thread_id", "parentThreadId"); pid != "" {
+					parentThreadID = pid
+				}
 			}
 			if c := parser.FirstStr(p, "cwd"); c != "" {
 				workspace = c
@@ -698,6 +715,13 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 
 	if len(events) > 0 && codexMeta != nil {
 		resolvedProj, tm := codexMeta.ResolveProject(sessionID, workspace)
+		if parentThreadID == "" {
+			if tm.ParentThreadID != "" {
+				parentThreadID = tm.ParentThreadID
+			} else {
+				parentThreadID = codexMeta.ParentByChild[sessionID]
+			}
+		}
 		for i := range events {
 			events[i].Project = resolvedProj
 			if tm.Name != "" {
@@ -706,6 +730,11 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 			if events[i].Model == "" && tm.Model != "" {
 				events[i].Model = tm.Model
 			}
+		}
+	}
+	if parentThreadID != "" && parentThreadID != sessionID {
+		for i := range events {
+			events[i].RawMeta["parent_thread_id"] = parentThreadID
 		}
 	}
 

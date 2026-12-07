@@ -53,3 +53,43 @@ func TestRedactPreservesNormalTokenMetrics(t *testing.T) {
 		t.Fatalf("unexpected modification of non-secret text:\ngot:  %s\nwant: %s", got, input)
 	}
 }
+
+func TestTextWithTerms(t *testing.T) {
+	input := "Connect to acme-internal.corp with sk-proj-1234567890abcdef123456 for Project Apollo (emp_9912) and ACME-INTERNAL.CORP"
+	terms := []string{
+		"   ",
+		"acme-internal.corp",
+		"re:emp_\\d+",
+		"re:[invalid(",
+		"re:   ",
+	}
+
+	got := TextWithTerms(input, terms)
+	for _, leaked := range []string{
+		"sk-proj-1234567890",
+		"acme-internal.corp",
+		"ACME-INTERNAL.CORP",
+		"emp_9912",
+	} {
+		if strings.Contains(got, leaked) {
+			t.Fatalf("expected %q to be redacted in %q", leaked, got)
+		}
+	}
+	if !strings.Contains(got, "Project Apollo") {
+		t.Fatalf("expected unrelated text preserved in %q", got)
+	}
+	if strings.Count(got, RedactedPlaceholder) != 4 {
+		t.Fatalf("expected 4 [REDACTED] placeholders, got %q", got)
+	}
+}
+
+func TestTextWithTermsEmptyAndRegexMetaLiterals(t *testing.T) {
+	if got := TextWithTerms("", []string{"foo"}); got != "" {
+		t.Fatalf("expected empty string, got %q", got)
+	}
+	input := "Check C++ and foo.bar (v1.0) vs fooXbar"
+	got := TextWithTerms(input, []string{"foo.bar", "C++"})
+	if got != "Check [REDACTED] and [REDACTED] (v1.0) vs fooXbar" {
+		t.Fatalf("literal regex metacharacters not handled cleanly: %q", got)
+	}
+}

@@ -36,17 +36,17 @@ func TestUpdaterUpToDateCheckOnlyReplaceAndMismatch(t *testing.T) {
 		case "/downloads/manifest.json":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(manifestResponse{
-				Version: "0.2.0",
+				Version: "0.2.5",
 				Binaries: map[string]manifestEntry{
-					"darwin-arm64": {
-						Filename: "agent-reporter-darwin-arm64",
+					"linux-amd64": {
+						Filename: "agent-reporter-linux-amd64",
 						Size:     int64(len(servedPayload.Load().([]byte))),
 						SHA256:   manifestSHA.Load().(string),
-						URL:      "/downloads/agent-reporter-darwin-arm64",
+						URL:      "/downloads/agent-reporter-linux-amd64",
 					},
 				},
 			})
-		case "/downloads/agent-reporter-darwin-arm64":
+		case "/downloads/agent-reporter-linux-amd64":
 			downloadHits.Add(1)
 			_, _ = w.Write(servedPayload.Load().([]byte))
 		default:
@@ -64,8 +64,8 @@ func TestUpdaterUpToDateCheckOnlyReplaceAndMismatch(t *testing.T) {
 	resCheck, err := Run(context.Background(), Options{
 		ServerURL:  srv.URL,
 		TargetPath: binPath,
-		GOOS:       "darwin",
-		GOARCH:     "arm64",
+		GOOS:       "linux",
+		GOARCH:     "amd64",
 		CheckOnly:  true,
 	})
 	if err != nil {
@@ -82,8 +82,8 @@ func TestUpdaterUpToDateCheckOnlyReplaceAndMismatch(t *testing.T) {
 	resUpd, err := Run(context.Background(), Options{
 		ServerURL:  srv.URL,
 		TargetPath: binPath,
-		GOOS:       "darwin",
-		GOARCH:     "arm64",
+		GOOS:       "linux",
+		GOARCH:     "amd64",
 	})
 	if err != nil {
 		t.Fatalf("Update error: %v", err)
@@ -104,8 +104,8 @@ func TestUpdaterUpToDateCheckOnlyReplaceAndMismatch(t *testing.T) {
 	resSame, err := Run(context.Background(), Options{
 		ServerURL:  srv.URL,
 		TargetPath: binPath,
-		GOOS:       "darwin",
-		GOARCH:     "arm64",
+		GOOS:       "linux",
+		GOARCH:     "amd64",
 	})
 	if err != nil {
 		t.Fatalf("UpToDate check error: %v", err)
@@ -120,8 +120,8 @@ func TestUpdaterUpToDateCheckOnlyReplaceAndMismatch(t *testing.T) {
 	_, err = Run(context.Background(), Options{
 		ServerURL:  srv.URL,
 		TargetPath: binPath,
-		GOOS:       "darwin",
-		GOARCH:     "arm64",
+		GOOS:       "linux",
+		GOARCH:     "amd64",
 		Force:      true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
@@ -130,5 +130,28 @@ func TestUpdaterUpToDateCheckOnlyReplaceAndMismatch(t *testing.T) {
 	afterErrBytes, _ := os.ReadFile(binPath)
 	if string(afterErrBytes) != string(newBytes) {
 		t.Fatalf("existing binary corrupted after mismatch: %q", string(afterErrBytes))
+	}
+}
+
+func TestBinaryNameFor(t *testing.T) {
+	key, name, err := BinaryNameFor("linux", "amd64")
+	if err != nil || key != "linux-amd64" || name != "agent-reporter-linux-amd64" {
+		t.Fatalf("linux/amd64 = (%q, %q, %v)", key, name, err)
+	}
+
+	key, name, err = BinaryNameFor("windows", "amd64")
+	if err != nil || key != "windows-amd64" || name != "AgentReporter-windows-amd64.exe" {
+		t.Fatalf("windows/amd64 = (%q, %q, %v)", key, name, err)
+	}
+
+	for _, arch := range []string{"arm64", "amd64"} {
+		_, _, err = BinaryNameFor("darwin", arch)
+		if err == nil || !strings.Contains(err.Error(), "AgentReporter-macos.dmg") {
+			t.Fatalf("darwin/%s expected AgentReporter-macos.dmg error, got %v", arch, err)
+		}
+	}
+
+	if _, _, err := BinaryNameFor("freebsd", "amd64"); err == nil {
+		t.Fatalf("expected unsupported platform error")
 	}
 }

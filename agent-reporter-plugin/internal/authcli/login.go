@@ -105,7 +105,7 @@ func Login(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, errors.New("server returned incomplete login session")
 	}
 
-	fmt.Fprintf(out, "Opening browser for ModelReporter login...\n")
+	fmt.Fprintf(out, "Opening browser for AgentReporter login...\n")
 	fmt.Fprintf(out, "  Authorize URL : %s\n", started.AuthorizeURL)
 	fmt.Fprintf(out, "  Confirm Code  : %s\n", started.UserCode)
 

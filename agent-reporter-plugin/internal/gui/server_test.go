@@ -1,0 +1,1553 @@
+package gui
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"modelreporter/agent-reporter/internal/config"
+	"modelreporter/agent-reporter/internal/installer"
+	"modelreporter/agent-reporter/internal/model"
+	"modelreporter/agent-reporter/internal/policy"
+	"modelreporter/agent-reporter/internal/queue"
+	"modelreporter/agent-reporter/internal/tray"
+)
+
+type mockTray struct {
+	mu      sync.Mutex
+	states  []tray.State
+	popups  []string
+	windows []string
+}
+
+func (m *mockTray) Run(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+func (m *mockTray) UpdateState(st tray.State) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.states = append(m.states, st)
+}
+
+func (m *mockTray) PopupConsent(sessionKey, title, projectPath string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.popups = append(m.popups, sessionKey)
+}
+
+func (m *mockTray) OpenAppWindow(u string, width, height int, floating bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.windows = append(m.windows, u)
+	return nil
+}
+
+func newTestServer(t *testing.T, homeDir, userHome string, tr tray.Controller) (*Server, *httptest.Server) {
+	t.Helper()
+	srv, err := NewServer(Options{
+		HomeDir:              homeDir,
+		UserHome:             userHome,
+		Token:                "test-local-token-abc123",
+		Tray:                 tr,
+		SkipPersistGUIConfig: true,
+		Now:                  func() time.Time { return time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC) },
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return srv, ts
+}
+
+func TestSecurityAuthAndOriginEnforcement(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	// 1. Static HTML served cleanly
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / status=%d, want 200", resp.StatusCode)
+	}
+
+	// 2. Unauthenticated API call rejected
+	resp, err = http.Get(ts.URL + "/api/local/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /api/local/status=%d, want 401", resp.StatusCode)
+	}
+
+	// 3. ?token= sets HttpOnly cookie and authorizes subsequent calls
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/?token="+srv.Token(), nil)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookies := resp.Cookies()
+	resp.Body.Close()
+	var localCookie *http.Cookie
+	for _, c := range cookies {
+		if c.Name == localCookieName {
+			localCookie = c
+		}
+	}
+	if localCookie == nil || !localCookie.HttpOnly || localCookie.Value != srv.Token() {
+		t.Fatalf("expected HttpOnly %s cookie, got %+v", localCookieName, cookies)
+	}
+
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/status", nil)
+	req2.AddCookie(localCookie)
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("cookie-authed GET /api/local/status=%d, want 200", resp2.StatusCode)
+	}
+
+	// 4. Non-loopback Origin rejected
+	req3, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/status", nil)
+	req3.Header.Set("X-Local-Token", srv.Token())
+	req3.Header.Set("Origin", "https://evil.example")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusForbidden {
+		t.Fatalf("cross-origin request status=%d, want 403", resp3.StatusCode)
+	}
+
+	// 5. Non-loopback Host rejected
+	req4 := httptest.NewRequest(http.MethodGet, "http://evil.example/api/local/status", nil)
+	req4.Host = "evil.example:8080"
+	req4.Header.Set("X-Local-Token", srv.Token())
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req4)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-loopback Host status=%d, want 403", rec.Code)
+	}
+}
+
+func TestPolicyPendingSSEAndResolveFlow(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	tr := &mockTray{}
+
+	var mu sync.Mutex
+	var uploaded []model.Event
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"authenticated": true, "user": map[string]any{"id": 1, "username": "alice"}})
+		case "/api/v1/events/batch":
+			var req model.BatchRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			uploaded = append(uploaded, req.Events...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(req.Events)})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_key",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-1", Name: "Alice"},
+	})
+
+	_, _ = policy.EnsureFrontendInitialized(homeDir)
+	srv, ts := newTestServer(t, homeDir, userHome, tr)
+
+	// Stage a pending event
+	ws := filepath.Join(userHome, "projects", "secret-app")
+	ev := model.Event{
+		EventUID:  "evt-pend-1",
+		AgentType: model.AgentClaude,
+		HookEvent: model.EventTurnComplete,
+		SessionID: "sess-pend-1",
+		Timestamp: "2026-12-04T09:50:00Z",
+		Project:   model.Project{Key: "secret-app", Name: "secret-app", WorkspacePath: ws},
+		Prompt:    "Refactor API auth",
+	}
+	ps, shouldPrompt, err := policy.StagePendingEvent(homeDir, ev, time.Now().UTC())
+	if err != nil || !shouldPrompt {
+		t.Fatalf("StagePendingEvent failed: ps=%+v shouldPrompt=%v err=%v", ps, shouldPrompt, err)
+	}
+
+	// Subscribe to SSE
+	sseCtx, cancelSSE := context.WithCancel(context.Background())
+	defer cancelSSE()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/local/events?token="+srv.Token(), nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	eventsCh := make(chan string, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				eventsCh <- strings.TrimPrefix(line, "event: ")
+			}
+		}
+	}()
+
+	// Trigger notify/consent
+	notifyBody, _ := json.Marshal(map[string]string{
+		"session_key":  ps.SessionKey,
+		"title":        ps.Title,
+		"project_path": ws,
+	})
+	nReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/notify/consent", bytes.NewReader(notifyBody))
+	nReq.Header.Set("X-Local-Token", srv.Token())
+	nResp, err := http.DefaultClient.Do(nReq)
+	if err != nil || nResp.StatusCode != http.StatusOK {
+		t.Fatalf("notify/consent failed: err=%v resp=%v", err, nResp)
+	}
+	nResp.Body.Close()
+
+	// Verify SSE consent_requested arrives
+	gotConsentReq := false
+	deadline := time.After(2 * time.Second)
+	for !gotConsentReq {
+		select {
+		case evName := <-eventsCh:
+			if evName == "consent_requested" {
+				gotConsentReq = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for SSE consent_requested")
+		}
+	}
+
+	// Resolve pending session with project allow
+	resolveBody, _ := json.Marshal(map[string]any{
+		"session_key":      ps.SessionKey,
+		"allow_session":    true,
+		"project_decision": "allow",
+	})
+	rReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/pending/resolve", bytes.NewReader(resolveBody))
+	rReq.Header.Set("X-Local-Token", srv.Token())
+	rResp, err := http.DefaultClient.Do(rReq)
+	if err != nil || rResp.StatusCode != http.StatusOK {
+		t.Fatalf("pending/resolve failed: err=%v resp=%v", err, rResp)
+	}
+	rResp.Body.Close()
+
+	// Verify consent_resolved SSE + remote batch upload + project rule created
+	gotResolved := false
+	deadline2 := time.After(2 * time.Second)
+	for !gotResolved {
+		select {
+		case evName := <-eventsCh:
+			if evName == "consent_resolved" {
+				gotResolved = true
+			}
+		case <-deadline2:
+			t.Fatal("timed out waiting for SSE consent_resolved")
+		}
+	}
+
+	// Wait briefly for background queue flush goroutine
+	flushDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(flushDeadline) {
+		mu.Lock()
+		n := len(uploaded)
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	if len(uploaded) != 1 || uploaded[0].SessionID != "sess-pend-1" {
+		mu.Unlock()
+		t.Fatalf("expected background flush to upload 1 event, got %+v", uploaded)
+	}
+	mu.Unlock()
+
+	pol, _ := policy.LoadFrom(homeDir)
+	rule, ok := policy.MatchProjectRule(pol, ws, "secret-app")
+	if !ok || rule.Decision != policy.DecisionAllow {
+		t.Fatalf("expected project allow rule created, got ok=%v rule=%+v", ok, rule)
+	}
+
+	tr.mu.Lock()
+	popupCount := len(tr.popups)
+	tr.mu.Unlock()
+	if popupCount == 0 {
+		t.Fatalf("expected tray.PopupConsent to be invoked")
+	}
+}
+
+func TestSelectiveScanPreviewRunAndRemoteDeletePolicy(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	// Seed 2 local Claude sessions
+	for _, s := range []struct {
+		id     string
+		prompt string
+	}{
+		{"sess-local-1", "Build token=secret123456789012345 feature"},
+		{"sess-local-2", "Unselected private session"},
+	} {
+		p := filepath.Join(userHome, ".claude", "projects", "demo", s.id+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tx := strings.Join([]string{
+			`{"type":"user","sessionId":"` + s.id + `","cwd":"/tmp/demo","timestamp":"2026-12-04T08:00:00Z","message":{"content":"` + s.prompt + `"}}`,
+			`{"type":"assistant","timestamp":"2026-12-04T08:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Done"}]}}`,
+		}, "\n") + "\n"
+		if err := os.WriteFile(p, []byte(tx), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var mu sync.Mutex
+	var uploaded []model.Event
+	var deletedPaths []string
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/events/batch":
+			var req model.BatchRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			uploaded = append(uploaded, req.Events...)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(req.Events)})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/sessions/sess-local-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session": map[string]any{
+					"session_id":  "sess-local-1",
+					"agent_type":  "claude-code",
+					"agents_used": []string{"claude-code"},
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/sessions/sess-local-1":
+			mu.Lock()
+			deletedPaths = append(deletedPaths, r.URL.Path)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":             true,
+				"session_id":     "sess-local-1",
+				"deleted_events": 1,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_key",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-1", Name: "Alice"},
+	})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	// 1. Scan local sessions
+	scanReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/sync/scan", strings.NewReader(`{"days":7}`))
+	scanReq.Header.Set("X-Local-Token", srv.Token())
+	scanResp, err := http.DefaultClient.Do(scanReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scanOut struct {
+		Total    int `json:"total"`
+		Sessions []struct {
+			SessionKey string `json:"session_key"`
+		} `json:"sessions"`
+	}
+	_ = json.NewDecoder(scanResp.Body).Decode(&scanOut)
+	scanResp.Body.Close()
+	if scanOut.Total != 2 {
+		t.Fatalf("scan total=%d, want 2", scanOut.Total)
+	}
+
+	// 2. Redact preview with custom term
+	redReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/redact/preview", strings.NewReader(`{"text":"secret corp-internal-host","custom_terms":["corp-internal-host"]}`))
+	redReq.Header.Set("X-Local-Token", srv.Token())
+	redResp, err := http.DefaultClient.Do(redReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var redOut struct {
+		RedactedText string `json:"redacted_text"`
+	}
+	_ = json.NewDecoder(redResp.Body).Decode(&redOut)
+	redResp.Body.Close()
+	if strings.Contains(redOut.RedactedText, "corp-internal-host") || !strings.Contains(redOut.RedactedText, "[REDACTED]") {
+		t.Fatalf("unexpected redaction output: %q", redOut.RedactedText)
+	}
+
+	// 3. Selective sync ONLY sess-local-1
+	runReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/sync/run", strings.NewReader(`{"session_keys":["claude-code:sess-local-1"],"flush":true}`))
+	runReq.Header.Set("X-Local-Token", srv.Token())
+	runResp, err := http.DefaultClient.Do(runReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runResp.Body.Close()
+	if runResp.StatusCode != http.StatusOK {
+		t.Fatalf("sync/run status=%d, want 200", runResp.StatusCode)
+	}
+
+	mu.Lock()
+	if len(uploaded) != 1 || uploaded[0].SessionID != "sess-local-1" {
+		mu.Unlock()
+		t.Fatalf("expected only sess-local-1 uploaded, got %+v", uploaded)
+	}
+	mu.Unlock()
+
+	// 4. Delete remote session and verify DeletedRemote policy mark
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/local/remote/sessions?session_id=sess-local-1", nil)
+	delReq.Header.Set("X-Local-Token", srv.Token())
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE remote/sessions status=%d, want 200", delResp.StatusCode)
+	}
+
+	pol, _ := policy.LoadFrom(homeDir)
+	sd, ok := pol.SessionDecisions["claude-code:sess-local-1"]
+	if !ok || !sd.DeletedRemote || sd.Decision != policy.DecisionDeny {
+		t.Fatalf("expected DeletedRemote=true and DecisionDeny after remote delete, got ok=%v sd=%+v", ok, sd)
+	}
+
+	// Hook evaluation must now deny re-upload of deleted remote session
+	act := policy.EvaluateHook(pol, &model.Event{AgentType: model.AgentClaude, SessionID: "sess-local-1"}, time.Now().UTC())
+	if act != policy.ActionDeny {
+		t.Fatalf("expected EvaluateHook=ActionDeny for deleted remote session, got %s", act)
+	}
+}
+
+func TestNotifyHookConsentFastAndFallback(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	// Case 1: GUI daemon is NOT running -> spawns fallback prompt-session
+	origSpawn := spawnPromptSession
+	defer func() { spawnPromptSession = origSpawn }()
+
+	var spawnedKeys []string
+	spawnPromptSession = func(_ string, key string) error {
+		spawnedKeys = append(spawnedKeys, key)
+		return nil
+	}
+
+	if err := NotifyHookConsent(homeDir, "claude-code:s-fallback", "Title", "/tmp/proj"); err != nil {
+		t.Fatalf("NotifyHookConsent fallback error: %v", err)
+	}
+	if len(spawnedKeys) != 1 || spawnedKeys[0] != "claude-code:s-fallback" {
+		t.Fatalf("expected fallback spawn for claude-code:s-fallback, got %v", spawnedKeys)
+	}
+
+	// Case 2: GUI daemon IS running -> HTTP notify succeeds without fallback
+	spawnedKeys = nil
+	tr := &mockTray{}
+	srv, err := NewServer(Options{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Tray:     tr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	if err := NotifyHookConsent(homeDir, "codex:s-live", "Live Session", "/tmp/live"); err != nil {
+		t.Fatalf("NotifyHookConsent live error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("NotifyHookConsent took too long: %v", elapsed)
+	}
+	if len(spawnedKeys) != 0 {
+		t.Fatalf("did not expect fallback spawn when GUI running, got %v", spawnedKeys)
+	}
+
+	// Case 3: RunPromptSession resolves pending session, enqueues, and flushes to configured server
+	var flushedEvents atomic.Int32
+	mockRemote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/events/batch" {
+			var req model.BatchRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			flushedEvents.Add(int32(len(req.Events)))
+			_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(req.Events)})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockRemote.Close()
+	if err := config.Save(homeDir, config.Config{ServerURL: mockRemote.URL, APIKey: "mr_pat_dlg"}); err != nil {
+		t.Fatal(err)
+	}
+
+	ps, _, err := policy.StagePendingEvent(homeDir, model.Event{
+		EventUID:  "evt-dlg-1",
+		AgentType: model.AgentCodex,
+		HookEvent: model.EventTurnComplete,
+		SessionID: "s-dlg-1",
+		Timestamp: "2026-12-04T10:00:00Z",
+		Project:   model.Project{Key: "proj", Name: "proj", WorkspacePath: "/tmp/proj"},
+		Prompt:    "Test dialog",
+	}, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origRunner := promptRunner
+	defer func() { promptRunner = origRunner }()
+	promptRunner = func(_ context.Context, _ policy.PendingSession, _ policy.Policy) (dialogChoice, error) {
+		return choiceAllowProject, nil
+	}
+
+	if err := RunPromptSession(context.Background(), homeDir, ps.SessionKey); err != nil {
+		t.Fatalf("RunPromptSession failed: %v", err)
+	}
+	if flushedEvents.Load() != 1 {
+		t.Fatalf("expected 1 flushed event after RunPromptSession allow, got %d", flushedEvents.Load())
+	}
+	q, _ := queue.New(homeDir)
+	if cnt, _ := q.Count(); cnt != 0 {
+		t.Fatalf("expected queue empty after flush, got %d", cnt)
+	}
+}
+
+func TestPingStatusCacheStringDeptAuthErrorAndIngestKey(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	var authMeCalls atomic.Int32
+	var healthCalls atomic.Int32
+	var failAuth atomic.Bool
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/me":
+			authMeCalls.Add(1)
+			if failAuth.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"authenticated":  false,
+					"login_required": true,
+					"user":           nil,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"authenticated":  true,
+				"login_required": true,
+				"auth_method":    "pat",
+				"user": map[string]any{
+					"id":            7,
+					"username":      "zhangwei",
+					"display_name":  "张伟",
+					"role":          "employee",
+					"enterprise_id": "ent-1",
+					"department_id": "dept-14903ac123ba",
+				},
+			})
+		case "/api/health":
+			healthCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":  "ok",
+				"version": "0.1.0",
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_valid_user_key",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-1", Name: "张伟"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	// 1. /api/local/ping auth & response
+	unauthResp, err := http.Get(ts.URL + "/api/local/ping")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /api/local/ping=%d, want 401", unauthResp.StatusCode)
+	}
+
+	pingReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/ping", nil)
+	pingReq.Header.Set("X-Local-Token", srv.Token())
+	pingResp, err := http.DefaultClient.Do(pingReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pingOut struct {
+		OK  bool `json:"ok"`
+		PID int  `json:"pid"`
+	}
+	_ = json.NewDecoder(pingResp.Body).Decode(&pingOut)
+	pingResp.Body.Close()
+	if pingResp.StatusCode != http.StatusOK || !pingOut.OK || pingOut.PID <= 0 {
+		t.Fatalf("unexpected ping response: status=%d body=%+v", pingResp.StatusCode, pingOut)
+	}
+	if !isLocalDaemonAlive(ts.URL, srv.Token()) {
+		t.Fatal("expected isLocalDaemonAlive to return true via /api/local/ping")
+	}
+
+	// 2. /api/local/status parses string department_id and caches for 30s
+	getStatus := func(query string) map[string]any {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/status"+query, nil)
+		req.Header.Set("X-Local-Token", srv.Token())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status HTTP=%d", resp.StatusCode)
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+
+	st1 := getStatus("")
+	if connected, _ := st1["connected"].(bool); !connected {
+		t.Fatalf("expected connected=true, got %+v", st1)
+	}
+	if authErr, _ := st1["auth_error"].(string); authErr != "" {
+		t.Fatalf("expected empty auth_error, got %q", authErr)
+	}
+	authMe, _ := st1["auth_me"].(map[string]any)
+	userObj, _ := authMe["user"].(map[string]any)
+	if deptID, _ := userObj["department_id"].(string); deptID != "dept-14903ac123ba" {
+		t.Fatalf("expected string department_id 'dept-14903ac123ba', got %#v", userObj["department_id"])
+	}
+	if authMeCalls.Load() != 1 {
+		t.Fatalf("expected 1 remote auth/me call, got %d", authMeCalls.Load())
+	}
+
+	// Second call within TTL must hit cache
+	_ = getStatus("")
+	if authMeCalls.Load() != 1 {
+		t.Fatalf("expected cached status to avoid extra auth/me call, got %d", authMeCalls.Load())
+	}
+
+	// ?refresh=1 must bypass cache
+	failAuth.Store(true)
+	stRefreshed := getStatus("?refresh=1")
+	if authMeCalls.Load() != 2 {
+		t.Fatalf("expected ?refresh=1 to call remote auth/me again, got %d", authMeCalls.Load())
+	}
+	if connected, _ := stRefreshed["connected"].(bool); connected {
+		t.Fatalf("expected connected=false when auth fails, got %+v", stRefreshed)
+	}
+	if authErr, _ := stRefreshed["auth_error"].(string); authErr == "" {
+		t.Fatalf("expected non-empty auth_error when auth fails, got %+v", stRefreshed)
+	}
+
+	// 3. mr_ing_ ingest key falls back to /api/health
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_ing_enterprise_key_123",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-1", Name: "张伟"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stIng := getStatus("?refresh=1")
+	if connected, _ := stIng["connected"].(bool); !connected {
+		t.Fatalf("expected mr_ing_ key with ok health to be connected=true, got %+v", stIng)
+	}
+	if authErr, _ := stIng["auth_error"].(string); authErr != "" {
+		t.Fatalf("expected empty auth_error for healthy mr_ing_ key, got %q", authErr)
+	}
+	if healthCalls.Load() != 1 {
+		t.Fatalf("expected /api/health called once for mr_ing_ fallback, got %d", healthCalls.Load())
+	}
+}
+
+func TestPendingDismissWindowOpenLatestPromptAndHookBinarySync(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	tr := &mockTray{}
+	srv, ts := newTestServer(t, homeDir, userHome, tr)
+
+	// 1. Stage two prompts on the same session and verify LatestPrompt propagation in /api/local/pending/detail
+	ws := filepath.Join(userHome, "proj-latest")
+	_, _, err := policy.StagePendingEvent(homeDir, model.Event{
+		EventUID:  "evt-lp-1",
+		AgentType: model.AgentClaude,
+		HookEvent: model.EventPromptSubmit,
+		SessionID: "sess-lp-1",
+		Timestamp: "2026-12-04T10:00:00Z",
+		Project:   model.Project{Key: "proj-latest", Name: "proj-latest", WorkspacePath: ws},
+		Prompt:    "First prompt text",
+	}, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ps2, shouldPrompt, err := policy.StagePendingEvent(homeDir, model.Event{
+		EventUID:  "evt-lp-2",
+		AgentType: model.AgentClaude,
+		HookEvent: model.EventPromptSubmit,
+		SessionID: "sess-lp-1",
+		Timestamp: "2026-12-04T10:01:00Z",
+		Project:   model.Project{Key: "proj-latest", Name: "proj-latest", WorkspacePath: ws},
+		Prompt:    "Second latest prompt text",
+	}, time.Date(2026, 12, 4, 10, 1, 0, 0, time.UTC))
+	if err != nil || !shouldPrompt {
+		t.Fatalf("StagePendingEvent #2 failed: shouldPrompt=%v err=%v", shouldPrompt, err)
+	}
+
+	detReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/pending/detail?session_key="+ps2.SessionKey, nil)
+	detReq.Header.Set("X-Local-Token", srv.Token())
+	detResp, err := http.DefaultClient.Do(detReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var detOut struct {
+		Session policy.PendingSession `json:"session"`
+	}
+	_ = json.NewDecoder(detResp.Body).Decode(&detOut)
+	detResp.Body.Close()
+	if detOut.Session.FirstPrompt != "First prompt text" || detOut.Session.LatestPrompt != "Second latest prompt text" {
+		t.Fatalf("unexpected pending detail prompts: %+v", detOut.Session)
+	}
+
+	// 2. Subscribe to SSE and verify /api/local/pending/dismiss & /api/local/window/open
+	sseCtx, cancelSSE := context.WithCancel(context.Background())
+	defer cancelSSE()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/local/events?token="+srv.Token(), nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	eventsCh := make(chan string, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "event: ") {
+				eventsCh <- strings.TrimPrefix(line, "event: ")
+			}
+		}
+	}()
+
+	disReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/pending/dismiss", strings.NewReader(`{"session_key":"`+ps2.SessionKey+`"}`))
+	disReq.Header.Set("X-Local-Token", srv.Token())
+	disResp, err := http.DefaultClient.Do(disReq)
+	if err != nil || disResp.StatusCode != http.StatusOK {
+		t.Fatalf("pending/dismiss failed: err=%v resp=%v", err, disResp)
+	}
+	disResp.Body.Close()
+
+	winReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/window/open", strings.NewReader(`{"tab":"overview"}`))
+	winReq.Header.Set("X-Local-Token", srv.Token())
+	winResp, err := http.DefaultClient.Do(winReq)
+	if err != nil || winResp.StatusCode != http.StatusOK {
+		t.Fatalf("window/open failed: err=%v resp=%v", err, winResp)
+	}
+	winResp.Body.Close()
+
+	gotDismiss, gotOpen := false, false
+	deadline := time.After(2 * time.Second)
+	for !(gotDismiss && gotOpen) {
+		select {
+		case evName := <-eventsCh:
+			if evName == "consent_dismissed" {
+				gotDismiss = true
+			}
+			if evName == "open_window" {
+				gotOpen = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for SSE events: gotDismiss=%v gotOpen=%v", gotDismiss, gotOpen)
+		}
+	}
+
+	// Verify tray.OpenAppWindow was triggered asynchronously
+	trDeadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(trDeadline) {
+		tr.mu.Lock()
+		n := len(tr.windows)
+		tr.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tr.mu.Lock()
+	winCount := len(tr.windows)
+	tr.mu.Unlock()
+	if winCount == 0 {
+		t.Fatal("expected tray.OpenAppWindow to be called by /api/local/window/open")
+	}
+}
+
+func TestAutoHealAppTranslocationHooksAndFirstRunInstall(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	// 1. Seed .claude/settings.json & .codex/hooks.json with an ephemeral AppTranslocation path
+	translocatedBin := "/var/folders/j2/4_74698d3fz0s47bzdftysr80000gn/T/AppTranslocation/0FB7BE-4BB1-8D73-F84B7A7EA7AF/d/AgentReporter 2.app/Contents/MacOS/agent-reporter"
+	if _, err := installer.Install(installer.Options{
+		BinaryPath: translocatedBin,
+		HomeDir:    userHome,
+		Targets:    []installer.Target{installer.TargetClaude, installer.TargetCodex},
+	}); err != nil {
+		t.Fatalf("seed translocated hooks failed: %v", err)
+	}
+
+	srv, _ := newTestServer(t, homeDir, userHome, nil)
+
+	// doctorDTOs must flag AppTranslocation warning before healing
+	dtosBefore := srv.doctorDTOs()
+	warned := map[installer.Target]bool{}
+	for _, d := range dtosBefore {
+		if d.Warning != "" {
+			warned[d.Target] = true
+		}
+	}
+	if !warned[installer.TargetClaude] || !warned[installer.TargetCodex] {
+		t.Fatalf("expected doctorDTOs to flag warning for translocated Claude and Codex hooks, got %+v", dtosBefore)
+	}
+
+	// 2. Run healAndSyncHooksWithSource -> stages stable binary & rewrites Claude + Codex hooks
+	srcDir := t.TempDir()
+	srcBin := filepath.Join(srcDir, "agent-reporter")
+	if err := os.WriteFile(srcBin, []byte("new-binary-v0.2.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	healAndSyncHooksWithSource(userHome, homeDir, srcBin, false)
+
+	wantStable := installer.StableBinaryPath(userHome, homeDir)
+	gotBytes, err := os.ReadFile(wantStable)
+	if err != nil || string(gotBytes) != "new-binary-v0.2.1" {
+		t.Fatalf("expected stable binary at %s, got %q err=%v", wantStable, string(gotBytes), err)
+	}
+
+	dtosAfter := srv.doctorDTOs()
+	for _, d := range dtosAfter {
+		if d.Target == installer.TargetClaude || d.Target == installer.TargetCodex {
+			if !d.Installed || d.Warning != "" {
+				t.Fatalf("expected healed %s hook without warning, got %+v", d.Target, d)
+			}
+			paths := installer.ExtractBinaryPathsFromDetail(d.Detail)
+			if len(paths) == 0 || filepath.Clean(paths[0]) != filepath.Clean(wantStable) {
+				t.Fatalf("expected %s hook path rewritten to %s, got %v (detail=%q)", d.Target, wantStable, paths, d.Detail)
+			}
+		}
+	}
+
+	// 3. Empty userHome0 with autoInstallIfNone=false keeps 0 hooks installed (v0.2.2 guided onboarding)
+	userHome0 := t.TempDir()
+	mrHome0 := t.TempDir()
+	healAndSyncHooksWithSource(userHome0, mrHome0, srcBin, false)
+	items0, err := installer.Doctor(installer.Options{HomeDir: userHome0, Targets: installer.AllTargets()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items0 {
+		if it.Installed {
+			t.Fatalf("expected 0 auto-installed hooks when autoInstallIfNone=false, got %+v", it)
+		}
+	}
+
+	// 4. Empty userHome2 with autoInstallIfNone=true installs all 5 targets pointing to stable binary
+	userHome2 := t.TempDir()
+	mrHome2 := t.TempDir()
+	healAndSyncHooksWithSource(userHome2, mrHome2, srcBin, true)
+	wantStable2 := installer.StableBinaryPath(userHome2, mrHome2)
+	items2, err := installer.Doctor(installer.Options{HomeDir: userHome2, Targets: installer.AllTargets()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items2) != 5 {
+		t.Fatalf("expected 5 targets, got %d", len(items2))
+	}
+	for _, it := range items2 {
+		if !it.Installed {
+			t.Fatalf("expected first-run auto-install for %s, got %+v", it.Target, it)
+		}
+		paths := installer.ExtractBinaryPathsFromDetail(it.Detail)
+		if len(paths) == 0 || filepath.Clean(paths[0]) != filepath.Clean(wantStable2) {
+			t.Fatalf("expected %s pointing to %s, got %v (%q)", it.Target, wantStable2, paths, it.Detail)
+		}
+	}
+}
+
+func TestPolicyOnboardingCompletedPersistence(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	putPolicy := func(payload string) policy.Policy {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPut, ts.URL+"/api/local/policy", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Local-Token", srv.Token())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT /api/local/policy status=%d, want 200", resp.StatusCode)
+		}
+		var out struct {
+			OK     bool          `json:"ok"`
+			Policy policy.Policy `json:"policy"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Policy
+	}
+
+	got1 := putPolicy(`{"upload_mode":"ask","onboarding_completed":true}`)
+	if !got1.OnboardingCompleted {
+		t.Fatalf("expected onboarding_completed=true in response, got %+v", got1)
+	}
+
+	// Reload from disk and verify onboarding_completed=true was persisted
+	reloaded, err := policy.LoadFrom(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reloaded.OnboardingCompleted {
+		t.Fatalf("expected persisted policy onboarding_completed=true, got %+v", reloaded)
+	}
+
+	// Subsequent PUT omitting onboarding_completed must preserve true
+	got2 := putPolicy(`{"upload_mode":"auto"}`)
+	if !got2.OnboardingCompleted || got2.UploadMode != policy.ModeAuto {
+		t.Fatalf("expected onboarding_completed=true preserved and upload_mode=auto, got %+v", got2)
+	}
+}
+
+func TestRemoteSessionsAndScanForwardMineOnlyAndTzOffset(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	// Seed a session strictly yesterday in UTC+8 (2026-12-03 22:00+08:00) and one today (2026-12-04 08:00+08:00)
+	for _, s := range []struct {
+		id string
+		ts string
+	}{
+		{"sess-today", "2026-12-04T00:00:00Z"},     // 08:00+08:00 on 2026-12-04
+		{"sess-yesterday", "2026-12-03T14:00:00Z"}, // 22:00+08:00 on 2026-12-03
+	} {
+		p := filepath.Join(userHome, ".claude", "projects", "demo", s.id+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tx := strings.Join([]string{
+			`{"type":"user","sessionId":"` + s.id + `","cwd":"/tmp/demo","timestamp":"` + s.ts + `","message":{"content":"hello ` + s.id + `"}}`,
+			`{"type":"assistant","timestamp":"` + s.ts + `","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"ok"}]}}`,
+		}, "\n") + "\n"
+		if err := os.WriteFile(p, []byte(tx), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var gotMineOnly, gotTzOffset, gotTzOffsetMin, gotEmpID string
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/sessions" {
+			q := r.URL.Query()
+			gotMineOnly = q.Get("mine_only")
+			gotTzOffset = q.Get("tz_offset")
+			gotTzOffsetMin = q.Get("tz_offset_min")
+			gotEmpID = q.Get("employee_id")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"days":       1,
+				"start_date": "2026-12-04",
+				"end_date":   "2026-12-04",
+				"total":      1,
+				"viewer": map[string]any{
+					"role":         "org_admin",
+					"is_admin":     true,
+					"employee_id":  "emp-admin",
+					"display_name": "Admin",
+				},
+				"sessions": []map[string]any{
+					{
+						"session_id":     "rem-1",
+						"employee_id":    "emp-admin",
+						"employee_name":  "Admin",
+						"employee_email": "admin@example.com",
+						"is_mine":        true,
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_key",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-admin", Name: "Admin"},
+	})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	// 1. Verify /api/local/remote/sessions forwards mine_only, tz_offset, employee_id and decodes viewer/is_mine
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/remote/sessions?days=1&tz_offset=-480&mine_only=1&employee_id=emp-admin", nil)
+	req.Header.Set("X-Local-Token", srv.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/local/remote/sessions status=%d", resp.StatusCode)
+	}
+	var body struct {
+		Viewer   map[string]any   `json:"viewer"`
+		Sessions []map[string]any `json:"sessions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if gotMineOnly != "1" || gotTzOffset != "-480" || gotTzOffsetMin != "-480" || gotEmpID != "emp-admin" {
+		t.Fatalf("forwarded params mismatch: mine_only=%q tz_offset=%q tz_offset_min=%q employee_id=%q", gotMineOnly, gotTzOffset, gotTzOffsetMin, gotEmpID)
+	}
+	if body.Viewer == nil || body.Viewer["is_admin"] != true {
+		t.Fatalf("expected viewer.is_admin=true, got %+v", body.Viewer)
+	}
+	if len(body.Sessions) != 1 || body.Sessions[0]["is_mine"] != true {
+		t.Fatalf("expected 1 session with is_mine=true, got %+v", body.Sessions)
+	}
+
+	// 2. Verify /api/local/sync/scan with days=1 & tz_offset=-480 returns only today's session in local UTC+8
+	scanReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/sync/scan", strings.NewReader(`{"days":1,"tz_offset":-480}`))
+	scanReq.Header.Set("X-Local-Token", srv.Token())
+	scanResp, err := http.DefaultClient.Do(scanReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scanResp.Body.Close()
+	if scanResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/local/sync/scan status=%d", scanResp.StatusCode)
+	}
+	var scanOut struct {
+		StartDate string           `json:"start_date"`
+		EndDate   string           `json:"end_date"`
+		Sessions  []map[string]any `json:"sessions"`
+	}
+	if err := json.NewDecoder(scanResp.Body).Decode(&scanOut); err != nil {
+		t.Fatal(err)
+	}
+	if scanOut.StartDate != "2026-12-04" || scanOut.EndDate != "2026-12-04" {
+		t.Fatalf("expected today range 2026-12-04..2026-12-04, got %s..%s", scanOut.StartDate, scanOut.EndDate)
+	}
+	if len(scanOut.Sessions) != 1 || scanOut.Sessions[0]["session_id"] != "sess-today" {
+		t.Fatalf("expected only sess-today, got %+v", scanOut.Sessions)
+	}
+}
+
+func TestRemoteOverviewForwardsParams(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	var gotDays, gotStart, gotEnd, gotTz, gotMine string
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/dashboard/overview" {
+			q := r.URL.Query()
+			gotDays = q.Get("days")
+			gotStart = q.Get("start_date")
+			gotEnd = q.Get("end_date")
+			gotTz = q.Get("tz_offset")
+			gotMine = q.Get("mine_only")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"summary": map[string]any{
+					"total_tokens":       12345,
+					"estimated_cost_usd": 0.42,
+				},
+				"viewer": map[string]any{
+					"is_admin": true,
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_key",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-1", Name: "Alice"},
+	})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/remote/overview?days=7&start_date=2026-11-28&end_date=2026-12-04&tz_offset=-480&mine_only=1", nil)
+	req.Header.Set("X-Local-Token", srv.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/local/remote/overview status=%d, want 200", resp.StatusCode)
+	}
+	if gotDays != "7" || gotStart != "2026-11-28" || gotEnd != "2026-12-04" || gotTz != "-480" || gotMine != "1" {
+		t.Fatalf("forwarded overview params mismatch: days=%q start=%q end=%q tz=%q mine=%q", gotDays, gotStart, gotEnd, gotTz, gotMine)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	summary, _ := out["summary"].(map[string]any)
+	if summary == nil || summary["total_tokens"] != float64(12345) {
+		t.Fatalf("unexpected overview payload: %+v", out)
+	}
+}
+
+func TestEnrichShareMCPPrompt(t *testing.T) {
+	basePrompt := "【AgentReporter MCP 调用配置】\n- MCP 地址（Streamable HTTP）：<AgentReporter 服务地址>/mcp\n- 认证请求头：Authorization: Bearer <你的个人 API Key (mr_pat_...)>\n\n请调用 AgentReporter MCP 工具 get_shared_session(share_id=\"shr_1\")"
+
+	recipientOut := enrichShareMCPPrompt(basePrompt, "https://mr.example.com/", "mr_pat_recipient_123", true)
+	if !strings.Contains(recipientOut, "https://mr.example.com/mcp") {
+		t.Fatalf("expected MCP URL in recipient prompt, got: %s", recipientOut)
+	}
+	if !strings.Contains(recipientOut, "Authorization: Bearer mr_pat_recipient_123") {
+		t.Fatalf("expected recipient API key in prompt, got: %s", recipientOut)
+	}
+
+	sharerOut := enrichShareMCPPrompt(basePrompt, "https://mr.example.com/", "mr_pat_sharer_secret", false)
+	if strings.Contains(sharerOut, "mr_pat_sharer_secret") {
+		t.Fatalf("sharer API key must not leak in prompt, got: %s", sharerOut)
+	}
+	if !strings.Contains(sharerOut, "Authorization: Bearer <你的个人 API Key (mr_pat_...)>") {
+		t.Fatalf("expected placeholder API key in sharer prompt, got: %s", sharerOut)
+	}
+
+	legacyPrompt := `请调用 AgentReporter MCP 工具 get_shared_session(share_id="shr_2")`
+	legacyOut := enrichShareMCPPrompt(legacyPrompt, "https://mr.example.com", "mr_pat_recipient_456", true)
+	if !strings.HasPrefix(legacyOut, "【AgentReporter MCP 调用配置】") {
+		t.Fatalf("expected MCP config header prepended to legacy prompt, got: %s", legacyOut)
+	}
+	if !strings.Contains(legacyOut, "https://mr.example.com/mcp") || !strings.Contains(legacyOut, "Authorization: Bearer mr_pat_recipient_456") {
+		t.Fatalf("expected MCP URL and API key in legacy prompt, got: %s", legacyOut)
+	}
+}
+
+func TestQuitEndpointAndProjectLevelShareForwarding(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	var quitCalled atomic.Bool
+	var gotSharePayload, gotLinkPayload map[string]any
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/shares":
+			_ = json.NewDecoder(r.Body).Decode(&gotSharePayload)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"share": map[string]any{
+					"id":            "shr_proj_1",
+					"share_scope":   "project",
+					"session_ids":   []string{"sess-1", "sess-2"},
+					"session_count": 2,
+					"agent_types":   []string{"claude-code"},
+					"mcp_prompt":    "MCP prompt",
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/shares/links":
+			_ = json.NewDecoder(r.Body).Decode(&gotLinkPayload)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"link": map[string]any{
+					"id":            "lnk_proj_1",
+					"share_url":     "https://mr.example.com/s/tok_123",
+					"share_scope":   "project",
+					"session_ids":   []string{"sess-1", "sess-2"},
+					"session_count": 2,
+					"agent_types":   []string{"claude-code"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_key",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-1", Name: "Alice"},
+	})
+
+	srv, err := NewServer(Options{
+		HomeDir:              homeDir,
+		UserHome:             userHome,
+		Token:                "test-local-token-quit",
+		SkipPersistGUIConfig: true,
+		OnQuit: func() {
+			quitCalled.Store(true)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1. Project-scoped team share forwards session_ids, share_scope, project_key, project_name, agent_types
+	shareBody := `{"session_id":"sess-1","session_ids":["sess-1","sess-2"],"share_scope":"project","project_key":"proj-mr","project_name":"ModelReporter","agent_types":["claude-code"],"title":"ModelReporter（Claude Code · 2 个会话）","user_ids":[2]}`
+	req1, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/remote/shares", strings.NewReader(shareBody))
+	req1.Header.Set("X-Local-Token", srv.Token())
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp1.Body.Close()
+	if resp1.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/local/remote/shares status=%d, want 201", resp1.StatusCode)
+	}
+	if gotSharePayload["share_scope"] != "project" || len(gotSharePayload["session_ids"].([]any)) != 2 || len(gotSharePayload["agent_types"].([]any)) != 1 {
+		t.Fatalf("unexpected forwarded share payload: %+v", gotSharePayload)
+	}
+
+	// 2. Project-scoped public link forwards session_ids, share_scope, project_key, project_name, agent_types
+	linkBody := `{"session_id":"sess-1","session_ids":["sess-1","sess-2"],"share_scope":"project","project_key":"proj-mr","project_name":"ModelReporter","agent_types":["claude-code"],"title":"ModelReporter Public","expires_in_hours":168}`
+	req2, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/remote/share-links", strings.NewReader(linkBody))
+	req2.Header.Set("X-Local-Token", srv.Token())
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/local/remote/share-links status=%d, want 201", resp2.StatusCode)
+	}
+	if gotLinkPayload["share_scope"] != "project" || len(gotLinkPayload["session_ids"].([]any)) != 2 || len(gotLinkPayload["agent_types"].([]any)) != 1 {
+		t.Fatalf("unexpected forwarded link payload: %+v", gotLinkPayload)
+	}
+
+	// 3. POST /api/local/quit returns 200 {"ok":true} and triggers OnQuit callback
+	req3, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/quit", strings.NewReader(`{}`))
+	req3.Header.Set("X-Local-Token", srv.Token())
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp3.Body.Close()
+	if resp3.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/local/quit status=%d, want 200", resp3.StatusCode)
+	}
+	deadline := time.Now().Add(time.Second)
+	for !quitCalled.Load() && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !quitCalled.Load() {
+		t.Fatal("expected /api/local/quit to invoke OnQuit callback")
+	}
+}
+
+func TestShareArtifactProxyEndpoints(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	var (
+		gotShareUploadBody  string
+		gotShareUploadQuery string
+		gotLinkUploadBody   string
+		gotLinkUploadQuery  string
+		deletedShareArt     string
+		deletedLinkArt      string
+		downloadInlineSeen  string
+	)
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/shares/shr_1/artifacts":
+			raw, _ := io.ReadAll(r.Body)
+			gotShareUploadBody = string(raw)
+			gotShareUploadQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"artifact": map[string]any{
+					"id":           "art_1",
+					"share_id":     "shr_1",
+					"stage":        r.URL.Query().Get("stage"),
+					"round_number": 2,
+					"file_name":    r.URL.Query().Get("filename"),
+					"mime_type":    r.URL.Query().Get("mime_type"),
+					"file_size":    len(raw),
+					"note":         r.URL.Query().Get("note"),
+					"can_delete":   true,
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/shares/shr_1/artifacts/art_1/download":
+			downloadInlineSeen = r.URL.Query().Get("inline")
+			payload := []byte("PNG_MOCK_BYTES")
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Disposition", `inline; filename="shot.png"`)
+			w.Header().Set("Content-Length", "14")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/shares/shr_1/artifacts/art_1":
+			deletedShareArt = "shr_1/art_1"
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "deleted": true})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/shares/links/lnk_1/artifacts":
+			raw, _ := io.ReadAll(r.Body)
+			gotLinkUploadBody = string(raw)
+			gotLinkUploadQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"artifact": map[string]any{
+					"id":         "art_link_1",
+					"file_name":  r.URL.Query().Get("filename"),
+					"mime_type":  r.URL.Query().Get("mime_type"),
+					"file_size":  len(raw),
+					"note":       r.URL.Query().Get("note"),
+					"can_delete": true,
+				},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/shares/links/lnk_1/artifacts/art_link_1":
+			deletedLinkArt = "lnk_1/art_link_1"
+			w.WriteHeader(http.StatusOK)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "deleted": true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_key",
+		Org:       "geekcloud",
+		Employee:  model.Employee{ID: "emp-1", Name: "Alice"},
+	})
+
+	srv, err := NewServer(Options{
+		HomeDir:              homeDir,
+		UserHome:             userHome,
+		Token:                "test-local-token-art",
+		SkipPersistGUIConfig: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1. Upload share artifact streams bytes and forwards metadata
+	reqUp, _ := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/api/local/remote/shares/artifacts?share_id=shr_1&filename=spec.md&mime_type=text%2Fmarkdown&stage=prd&note=v2&round_number=2",
+		strings.NewReader("# Spec V2"),
+	)
+	reqUp.Header.Set("X-Local-Token", srv.Token())
+	respUp, err := http.DefaultClient.Do(reqUp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upOut map[string]any
+	_ = json.NewDecoder(respUp.Body).Decode(&upOut)
+	respUp.Body.Close()
+	if respUp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload share artifact status=%d, want 201", respUp.StatusCode)
+	}
+	if gotShareUploadBody != "# Spec V2" || !strings.Contains(gotShareUploadQuery, "stage=prd") || !strings.Contains(gotShareUploadQuery, "round_number=2") {
+		t.Fatalf("unexpected share artifact upload: body=%q query=%q", gotShareUploadBody, gotShareUploadQuery)
+	}
+
+	// 2. Oversized ContentLength (>50MB) rejected with 413 without hitting remote
+	reqBig := httptest.NewRequest(
+		http.MethodPost,
+		"/api/local/remote/shares/artifacts?share_id=shr_1&filename=huge.bin",
+		bytes.NewReader(nil),
+	)
+	reqBig.ContentLength = (50 << 20) + 1
+	reqBig.RemoteAddr = "127.0.0.1:12345"
+	reqBig.Host = strings.TrimPrefix(ts.URL, "http://")
+	reqBig.Header.Set("X-Local-Token", srv.Token())
+	recBig := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized upload status=%d, want 413", recBig.Code)
+	}
+
+	// 3. Streaming download forwards inline flag and headers including nosniff
+	reqDl, _ := http.NewRequest(
+		http.MethodGet,
+		ts.URL+"/api/local/remote/shares/artifacts/download?share_id=shr_1&artifact_id=art_1&inline=1",
+		nil,
+	)
+	reqDl.Header.Set("X-Local-Token", srv.Token())
+	respDl, err := http.DefaultClient.Do(reqDl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dlBytes, _ := io.ReadAll(respDl.Body)
+	respDl.Body.Close()
+	if respDl.StatusCode != http.StatusOK {
+		t.Fatalf("download status=%d, want 200", respDl.StatusCode)
+	}
+	if string(dlBytes) != "PNG_MOCK_BYTES" || downloadInlineSeen != "1" {
+		t.Fatalf("unexpected download bytes=%q inline=%q", string(dlBytes), downloadInlineSeen)
+	}
+	if respDl.Header.Get("X-Content-Type-Options") != "nosniff" || respDl.Header.Get("Content-Type") != "image/png" || respDl.Header.Get("Content-Length") != "14" || !strings.Contains(respDl.Header.Get("Content-Disposition"), "shot.png") {
+		t.Fatalf("unexpected download headers: %+v", respDl.Header)
+	}
+
+	// 4. Delete share artifact
+	reqDel, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/local/remote/shares/artifacts?share_id=shr_1&artifact_id=art_1", nil)
+	reqDel.Header.Set("X-Local-Token", srv.Token())
+	respDel, err := http.DefaultClient.Do(reqDel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respDel.Body.Close()
+	if respDel.StatusCode != http.StatusOK || deletedShareArt != "shr_1/art_1" {
+		t.Fatalf("delete share artifact status=%d deleted=%q", respDel.StatusCode, deletedShareArt)
+	}
+
+	// 5. Upload & delete share link artifact
+	reqLinkUp, _ := http.NewRequest(
+		http.MethodPost,
+		ts.URL+"/api/local/remote/share-links/artifacts?link_id=lnk_1&filename=report.txt&mime_type=text%2Fplain&stage=qa&note=smoke",
+		strings.NewReader("all green"),
+	)
+	reqLinkUp.Header.Set("X-Local-Token", srv.Token())
+	respLinkUp, err := http.DefaultClient.Do(reqLinkUp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respLinkUp.Body.Close()
+	if respLinkUp.StatusCode != http.StatusCreated || gotLinkUploadBody != "all green" || !strings.Contains(gotLinkUploadQuery, "note=smoke") {
+		t.Fatalf("link artifact upload failed: status=%d body=%q query=%q", respLinkUp.StatusCode, gotLinkUploadBody, gotLinkUploadQuery)
+	}
+
+	reqLinkDel, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/local/remote/share-links/artifacts?link_id=lnk_1&artifact_id=art_link_1", nil)
+	reqLinkDel.Header.Set("X-Local-Token", srv.Token())
+	respLinkDel, err := http.DefaultClient.Do(reqLinkDel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respLinkDel.Body.Close()
+	if respLinkDel.StatusCode != http.StatusOK || deletedLinkArt != "lnk_1/art_link_1" {
+		t.Fatalf("delete link artifact failed: status=%d deleted=%q", respLinkDel.StatusCode, deletedLinkArt)
+	}
+}
+
+func TestHealAndSyncHooksMigratesLegacyManagedBinaryAndWindowsPaths(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	// Seed Claude and Cursor hooks pointing to an older managed ~/.model-reporter/bin/agent-reporter.exe
+	// with Windows backslashes (as written by earlier versions).
+	legacyWinBin := `C:\Users\alice\.model-reporter\bin\agent-reporter.exe`
+	if _, err := installer.Install(installer.Options{
+		BinaryPath: legacyWinBin,
+		HomeDir:    userHome,
+		Targets:    []installer.Target{installer.TargetClaude, installer.TargetCursor},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Manually overwrite Claude settings to simulate a legacy raw-backslash command on disk.
+	claudePath := filepath.Join(userHome, ".claude", "settings.json")
+	legacyJSON := `{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [{"type": "command", "command": "C:\\Users\\alice\\.model-reporter\\bin\\agent-reporter.exe hook --agent claude-code --event UserPromptSubmit"}]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [{"type": "command", "command": "C:\\Users\\alice\\.model-reporter\\bin\\agent-reporter.exe hook --agent claude-code --event Stop"}]
+      }
+    ]
+  }
+}`
+	if err := os.WriteFile(claudePath, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := t.TempDir()
+	srcBin := filepath.Join(srcDir, "agent-reporter")
+	if err := os.WriteFile(srcBin, []byte("new-binary-v0.2.8"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	healAndSyncHooksWithSource(userHome, homeDir, srcBin, false)
+
+	wantStable := installer.StableBinaryPath(userHome, homeDir)
+	rawAfter, err := os.ReadFile(claudePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawAfter), filepath.ToSlash(wantStable)) && !strings.Contains(string(rawAfter), strings.ReplaceAll(wantStable, `\`, `/`)) {
+		t.Fatalf("expected legacy managed hook migrated to %s, got:\n%s", wantStable, string(rawAfter))
+	}
+
+	if !equalFilePath(`C:\Users\Alice\.model-reporter\bin\agent-reporter.exe`, "c:/users/alice/.model-reporter/bin/agent-reporter.exe") {
+		t.Fatalf("expected equalFilePath to match case-insensitively across Windows slash styles")
+	}
+}

@@ -1,6 +1,6 @@
 # Antigravity Adapter (`model-reporter`)
 
-Native hook bundle for **Antigravity** integration with **ModelReporter**.
+Native hook bundle for **Antigravity** integration with **AgentReporter**.
 
 ## Included Files
 

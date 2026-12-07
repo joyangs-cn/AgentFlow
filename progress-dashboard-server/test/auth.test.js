@@ -418,3 +418,107 @@ test('email login works case-insensitively and rejects empty/ambiguous/duplicate
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('creating org user with email only auto-generates employee_id and syncs username on email update', async () => {
+  const { dir, dbPath, publicDir } = setupTempEnv();
+  const instance = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath,
+    publicDir
+  });
+
+  try {
+    seedMultiTenantDemo(instance.repo);
+    const base = instance.url;
+
+    // Login as geekcloud org_admin
+    const adminLoginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'gc_admin', password: 'admin123' })
+    });
+    assert.equal(adminLoginRes.status, 200);
+    const adminCookie = extractSessionCookie(adminLoginRes.headers.get('set-cookie'));
+
+    const treeRes = await fetch(`${base}/api/v1/org/tree`, { headers: { Cookie: adminCookie } });
+    assert.equal(treeRes.status, 200);
+    const treeBody = await treeRes.json();
+    const deptId = treeBody.tree?.[0]?.id || null;
+
+    // 1. Create member with email only (no username, no employee_id)
+    const createRes1 = await fetch(`${base}/api/v1/org/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        email: 'Alice.Wang@GeekCloud.cn',
+        display_name: '王爱丽丝',
+        password: 'Abc!2345',
+        role: 'employee',
+        department_id: deptId
+      })
+    });
+    assert.equal(createRes1.status, 201);
+    const created1 = (await createRes1.json()).user;
+    assert.equal(created1.username, 'alice.wang@geekcloud.cn');
+    assert.equal(created1.email, 'Alice.Wang@GeekCloud.cn');
+    assert.match(created1.employee_id, /^emp-\d{3,}$/);
+
+    // 2. Create second member without employee_id -> increments sequentially
+    const createRes2 = await fetch(`${base}/api/v1/org/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({
+        email: 'bob.li@geekcloud.cn',
+        display_name: '李鲍勃',
+        password: 'Xyz#6789',
+        role: 'employee',
+        department_id: deptId
+      })
+    });
+    assert.equal(createRes2.status, 201);
+    const created2 = (await createRes2.json()).user;
+    assert.equal(created2.username, 'bob.li@geekcloud.cn');
+    assert.notEqual(created2.employee_id, created1.employee_id);
+    const num1 = Number(created1.employee_id.replace('emp-', ''));
+    const num2 = Number(created2.employee_id.replace('emp-', ''));
+    assert.equal(num2, num1 + 1);
+
+    // 3. Login with created email + password
+    const userLogin1 = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice.wang@geekcloud.cn', password: 'Abc!2345' })
+    });
+    assert.equal(userLogin1.status, 200);
+
+    // 4. Update email via PATCH -> username syncs to new lowercase email
+    const patchRes = await fetch(`${base}/api/v1/org/users/${created1.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
+      body: JSON.stringify({ email: 'Alice.New@GeekCloud.cn' })
+    });
+    assert.equal(patchRes.status, 200);
+    const updated1 = (await patchRes.json()).user;
+    assert.equal(updated1.username, 'alice.new@geekcloud.cn');
+    assert.equal(updated1.email, 'Alice.New@GeekCloud.cn');
+
+    // Old email no longer logs in; new email logs in
+    const oldLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice.wang@geekcloud.cn', password: 'Abc!2345' })
+    });
+    assert.equal(oldLogin.status, 401);
+
+    const newLogin = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'alice.new@geekcloud.cn', password: 'Abc!2345' })
+    });
+    assert.equal(newLogin.status, 200);
+  } finally {
+    await instance.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

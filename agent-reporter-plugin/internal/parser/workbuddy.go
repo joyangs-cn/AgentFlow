@@ -43,6 +43,10 @@ func parseWorkBuddy(opts Options, rawEvent string, payload map[string]any, now t
 	}
 
 	if hookEvent == model.EventPromptSubmit {
+		if strings.TrimSpace(prompt) == "" {
+			res.Emit = false
+			return nil
+		}
 		st.LastPromptUnixMs = now.UnixMilli()
 		st.TurnCount++
 	} else {

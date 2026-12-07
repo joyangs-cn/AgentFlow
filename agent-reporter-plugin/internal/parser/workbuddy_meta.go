@@ -281,7 +281,7 @@ func (m *WorkBuddyMetadata) ResolveProject(sessionID, cwd, aiTitle string) (mode
 	sessMeta.Title = title
 
 	if sessMeta.IsPlayground || isWorkBuddyPlaygroundDir(workspace) {
-		tempName := "general"
+		tempName := "临时会话"
 		if title != "" {
 			tempName = "临时会话 · " + title
 		}

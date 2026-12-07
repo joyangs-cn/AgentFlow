@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import {
@@ -28,9 +29,207 @@ const MIME_TYPES = {
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, Mcp-Session-Id',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Authorization, X-API-Key, Mcp-Session-Id, X-Artifact-Filename, X-Artifact-Mime-Type, X-Artifact-Stage, X-Artifact-Note, X-Artifact-Round-Number',
   'Access-Control-Expose-Headers': 'Mcp-Session-Id'
 };
+
+const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
+const INLINE_ARTIFACT_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'text/plain',
+  'application/pdf'
+]);
+
+function safeDecodeHeader(val) {
+  const raw = String(val ?? '').trim();
+  if (!raw) return '';
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function parseArtifactUpload(req, sp, config) {
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (contentType.includes('application/json')) {
+    const body = await readJsonBody(req, Math.ceil(MAX_ARTIFACT_BYTES * 1.45));
+    const fileName = String(body?.file_name ?? body?.filename ?? '').trim();
+    if (!fileName) {
+      const err = new Error('file_name 不能为空');
+      err.statusCode = 400;
+      throw err;
+    }
+    const b64 = String(body?.content_base64 ?? '').trim();
+    if (!b64) {
+      const err = new Error('content_base64 不能为空');
+      err.statusCode = 400;
+      throw err;
+    }
+    const buf = Buffer.from(b64, 'base64');
+    if (buf.length === 0) {
+      const err = new Error('附件内容不能为空');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (buf.length > MAX_ARTIFACT_BYTES) {
+      const err = new Error('Payload too large (max 50MB)');
+      err.statusCode = 413;
+      throw err;
+    }
+    return {
+      file_name: fileName,
+      mime_type: String(body?.mime_type || 'application/octet-stream').trim() || 'application/octet-stream',
+      file_size: buf.length,
+      sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+      data_buffer: buf,
+      temp_file_path: '',
+      stage: String(body?.stage ?? '').trim(),
+      note: String(body?.note ?? '').trim(),
+      round_number: body?.round_number ?? null
+    };
+  }
+
+  const fileName = String(
+    sp.get('filename') ||
+      sp.get('file_name') ||
+      safeDecodeHeader(req.headers['x-artifact-filename']) ||
+      ''
+  ).trim();
+  if (!fileName) {
+    const err = new Error('filename query param or X-Artifact-Filename header is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const declaredLen = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_ARTIFACT_BYTES) {
+    const err = new Error('Payload too large (max 50MB)');
+    err.statusCode = 413;
+    throw err;
+  }
+
+  const stage = String(sp.get('stage') || safeDecodeHeader(req.headers['x-artifact-stage']) || '').trim();
+  const note = String(sp.get('note') || safeDecodeHeader(req.headers['x-artifact-note']) || '').trim();
+  const roundRaw = sp.get('round_number') || req.headers['x-artifact-round-number'] || '';
+  const round_number = roundRaw !== '' ? Number(roundRaw) : null;
+  const rawContentMime = contentType.split(';')[0].trim();
+  const mime_type =
+    String(
+      sp.get('mime_type') ||
+        safeDecodeHeader(req.headers['x-artifact-mime-type']) ||
+        (rawContentMime && rawContentMime !== 'application/octet-stream' ? rawContentMime : '') ||
+        'application/octet-stream'
+    ).trim() || 'application/octet-stream';
+
+  const stageDir = config?.artifactsDir ? path.join(config.artifactsDir, '_tmp') : os.tmpdir();
+  fs.mkdirSync(stageDir, { recursive: true });
+  const tempPath = path.join(stageDir, `upload-${crypto.randomBytes(8).toString('hex')}.tmp`);
+  const hash = crypto.createHash('sha256');
+  const writeStream = fs.createWriteStream(tempPath);
+  let totalBytes = 0;
+
+  try {
+    for await (const chunk of req) {
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_ARTIFACT_BYTES) {
+        const err = new Error('Payload too large (max 50MB)');
+        err.statusCode = 413;
+        throw err;
+      }
+      hash.update(chunk);
+      if (!writeStream.write(chunk)) {
+        await new Promise((resolve, reject) => {
+          writeStream.once('drain', resolve);
+          writeStream.once('error', reject);
+        });
+      }
+    }
+    await new Promise((resolve, reject) => {
+      writeStream.once('finish', resolve);
+      writeStream.once('error', reject);
+      writeStream.end();
+    });
+  } catch (err) {
+    writeStream.destroy();
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore temp file cleanup error
+    }
+    throw err;
+  }
+
+  if (totalBytes <= 0) {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore temp file cleanup error
+    }
+    const err = new Error('附件内容不能为空');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  return {
+    file_name: fileName,
+    mime_type,
+    file_size: totalBytes,
+    sha256: hash.digest('hex'),
+    data_buffer: null,
+    temp_file_path: tempPath,
+    stage,
+    note,
+    round_number
+  };
+}
+
+function sendArtifactDownload(req, res, filePath, artifact, inlineRequested = false) {
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return sendJson(res, 404, { error: '附件文件不存在' });
+  }
+  const baseMime =
+    String(artifact?.mime_type || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase() || 'application/octet-stream';
+  const allowInline = Boolean(inlineRequested && INLINE_ARTIFACT_MIMES.has(baseMime));
+  const dispositionType = allowInline ? 'inline' : 'attachment';
+  const rawName = String(artifact?.file_name || 'artifact.bin');
+  const asciiName = rawName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'artifact.bin';
+  const contentType = baseMime === 'text/plain' ? 'text/plain; charset=utf-8' : baseMime;
+
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': stat.size,
+    'Content-Disposition': `${dispositionType}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(rawName)}`,
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, max-age=60',
+    ...CORS_HEADERS
+  });
+
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: 'Failed to read artifact' });
+    } else {
+      res.destroy();
+    }
+  });
+  stream.pipe(res);
+}
 
 const COMPRESSIBLE_EXTS = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg', '.txt']);
 const staticGzipCache = new Map();
@@ -159,6 +358,36 @@ function getBaseUrl(req, config) {
   return hostHeader ? `${proto}://${hostHeader}` : `http://${config.host}:${config.port}`;
 }
 
+function resolveShareMcpPrompts(payload, req, config) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const mcpUrl = `${getBaseUrl(req, config)}/mcp`;
+  const patchShare = (share) => {
+    if (share && typeof share.mcp_prompt === 'string') {
+      share.mcp_prompt = share.mcp_prompt.replace('<AgentReporter 服务地址>/mcp', mcpUrl);
+    }
+  };
+  if (Array.isArray(payload.shares)) {
+    payload.shares.forEach(patchShare);
+  }
+  if (payload.share) {
+    patchShare(payload.share);
+  }
+  if (typeof payload.mcp_prompt === 'string') {
+    payload.mcp_prompt = payload.mcp_prompt.replace('<AgentReporter 服务地址>/mcp', mcpUrl);
+  }
+  return payload;
+}
+
+function decodePathParam(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    const err = new Error('Invalid URL parameter');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
 function buildMcpConfigPayload(req, config) {
   const baseUrl = getBaseUrl(req, config);
   const mcpUrl = `${baseUrl}/mcp`;
@@ -209,22 +438,22 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.claude.json 或项目根目录 .mcp.json',
         http: {
           mcpServers: {
-            'model-reporter': httpConfig
+            'agent-reporter': httpConfig
           }
         },
         stdio: {
           mcpServers: {
-            'model-reporter': stdioConfig
+            'agent-reporter': stdioConfig
           }
         },
-        cli_command: `claude mcp add --transport http model-reporter ${mcpUrl}`
+        cli_command: `claude mcp add --transport http agent-reporter ${mcpUrl}`
       },
       antigravity: {
         name: 'Antigravity',
         config_file: '~/.gemini/antigravity/mcp_config.json',
         http: {
           mcpServers: {
-            'model-reporter': {
+            'agent-reporter': {
               serverUrl: mcpUrl,
               ...(authHeaders ? { headers: authHeaders } : {})
             }
@@ -232,7 +461,7 @@ function buildMcpConfigPayload(req, config) {
         },
         stdio: {
           mcpServers: {
-            'model-reporter': stdioConfig
+            'agent-reporter': stdioConfig
           }
         }
       },
@@ -241,22 +470,22 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.codex/config.toml',
         http: {
           mcp_servers: {
-            'model-reporter': {
+            'agent-reporter': {
               url: mcpUrl
             }
           }
         },
         stdio: {
           mcp_servers: {
-            'model-reporter': stdioConfig
+            'agent-reporter': stdioConfig
           }
         },
         toml_snippet: [
-          '[mcp_servers.model-reporter]',
+          '[mcp_servers.agent-reporter]',
           `url = "${mcpUrl}"`,
           '',
           '# 或使用本地 stdio 模式:',
-          '# [mcp_servers.model-reporter]',
+          '# [mcp_servers.agent-reporter]',
           '# command = "node"',
           `# args = ["--no-warnings", "${stdioScriptPath}"]`
         ].join('\n')
@@ -266,7 +495,7 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.cursor/mcp.json',
         http: {
           mcpServers: {
-            'model-reporter': {
+            'agent-reporter': {
               url: mcpUrl,
               ...(authHeaders ? { headers: authHeaders } : {})
             }
@@ -274,7 +503,7 @@ function buildMcpConfigPayload(req, config) {
         },
         stdio: {
           mcpServers: {
-            'model-reporter': stdioConfig
+            'agent-reporter': stdioConfig
           }
         }
       },
@@ -283,12 +512,12 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.codebuddy/mcp.json',
         http: {
           mcpServers: {
-            'model-reporter': httpConfig
+            'agent-reporter': httpConfig
           }
         },
         stdio: {
           mcpServers: {
-            'model-reporter': stdioConfig
+            'agent-reporter': stdioConfig
           }
         }
       }
@@ -384,10 +613,9 @@ function serveStaticFile(req, res, pathname, publicDir) {
 }
 
 const DOWNLOAD_PLATFORMS = [
-  { key: 'darwin-arm64', filename: 'agent-reporter-darwin-arm64' },
-  { key: 'darwin-amd64', filename: 'agent-reporter-darwin-amd64' },
-  { key: 'linux-amd64', filename: 'agent-reporter-linux-amd64' },
-  { key: 'windows-amd64', filename: 'agent-reporter-windows-amd64.exe' }
+  { key: 'macos-dmg', filename: 'AgentReporter-macos.dmg' },
+  { key: 'windows-amd64', filename: 'AgentReporter-windows-amd64.exe' },
+  { key: 'linux-amd64', filename: 'agent-reporter-linux-amd64' }
 ];
 
 const manifestHashCache = new Map();
@@ -481,8 +709,12 @@ function serveDownloadFile(req, res, pathname, config) {
   }
   const { filePath: foundPath, stat: foundStat } = found;
 
+  const contentType = filename.toLowerCase().endsWith('.dmg')
+    ? 'application/x-apple-diskimage'
+    : 'application/octet-stream';
+
   res.writeHead(200, {
-    'Content-Type': 'application/octet-stream',
+    'Content-Type': contentType,
     'Content-Length': foundStat.size,
     'Content-Disposition': `attachment; filename="${filename}"`,
     'Cache-Control': 'public, max-age=300',
@@ -912,6 +1144,29 @@ export function createApiHandler({ config, repo }) {
         }
       }
 
+      // 2.5 Public read-only shared session links & artifact downloads (no authentication required)
+      const publicArtifactDownloadMatch = pathname.match(
+        /^\/api(?:\/v1)?\/public\/shares\/([^/]+)\/artifacts\/([^/]+)\/download$/
+      );
+      if ((method === 'GET' || method === 'HEAD') && publicArtifactDownloadMatch) {
+        const token = decodePathParam(publicArtifactDownloadMatch[1]);
+        const artifactId = decodePathParam(publicArtifactDownloadMatch[2]);
+        const { artifact, file_path } = repo.getPublicShareLinkArtifactForDownload(token, artifactId);
+        const inlineReq = sp.get('inline') === '1' || sp.get('inline') === 'true';
+        return sendArtifactDownload(req, res, file_path, artifact, inlineReq);
+      }
+
+      const publicShareMatch = pathname.match(/^\/api\/public\/shares\/([^/]+)$/);
+      if (method === 'GET' && publicShareMatch) {
+        const token = decodePathParam(publicShareMatch[1]);
+        const data = repo.getPublicSharedSessionByToken(token, {
+          limit: sp.get('limit'),
+          record_view: sp.get('record_view') !== 'false',
+          baseUrl: getBaseUrl(req, config)
+        });
+        return sendJson(res, 200, data);
+      }
+
       // 3. Protected Admin / RBAC REST APIs
       if (pathname.startsWith('/api/v1/')) {
         const auth = resolveAdminAuth(req);
@@ -925,17 +1180,21 @@ export function createApiHandler({ config, repo }) {
             enterpriseId: sp.get('enterprise_id') || ''
           });
 
-        const readAnalyticsQuery = () => ({
-          days: sp.get('days'),
-          startDate: sp.get('start_date') || '',
-          endDate: sp.get('end_date') || '',
-          tzOffsetMin: sp.get('tz_offset') || '',
-          department: sp.get('department') || '',
-          departmentId: sp.get('department_id') || '',
-          employeeId: sp.get('employee_id') || '',
-          model: sp.get('model') || '',
-          agent: sp.get('agent') || ''
-        });
+        const readAnalyticsQuery = () => {
+          const mineRaw = sp.get('mine_only');
+          return {
+            days: sp.get('days'),
+            startDate: sp.get('start_date') || '',
+            endDate: sp.get('end_date') || '',
+            tzOffsetMin: sp.get('tz_offset') ?? sp.get('tz_offset_min') ?? '',
+            department: sp.get('department') || '',
+            departmentId: sp.get('department_id') || '',
+            employeeId: sp.get('employee_id') || '',
+            model: sp.get('model') || '',
+            agent: sp.get('agent') || '',
+            mineOnly: mineRaw === '1' || mineRaw === 'true'
+          };
+        };
 
         // 3.1 Analytics endpoints (all scoped by RBAC)
         if (method === 'GET' && pathname === '/api/v1/dashboard/overview') {
@@ -944,7 +1203,8 @@ export function createApiHandler({ config, repo }) {
             200,
             repo.getDashboardOverview({
               ...readAnalyticsQuery(),
-              scope: getScope()
+              scope: getScope(),
+              user: auth.user
             })
           );
         }
@@ -1054,7 +1314,126 @@ export function createApiHandler({ config, repo }) {
           return sendJson(res, 200, buildMcpConfigPayload(req, config));
         }
 
+        // 3.12 Remote Session Management endpoints
+        if (method === 'GET' && pathname === '/api/v1/sessions') {
+          const mineRaw = sp.get('mine_only');
+          return sendJson(
+            res,
+            200,
+            repo.listRemoteSessions({
+              days: sp.get('days'),
+              startDate: sp.get('start_date') || '',
+              endDate: sp.get('end_date') || '',
+              tzOffsetMin: sp.get('tz_offset') ?? sp.get('tz_offset_min') ?? '',
+              agent: sp.get('agent') || '',
+              project: sp.get('project') || '',
+              q: sp.get('q') || '',
+              limit: sp.get('limit'),
+              mineOnly: mineRaw === '1' || mineRaw === 'true',
+              employeeId: sp.get('employee_id') || '',
+              scope: getScope(),
+              user: auth.user
+            })
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/sessions/batch-delete') {
+          const body = await readJsonBody(req, 128 * 1024);
+          const sessionIds = Array.isArray(body) ? body : body?.session_ids;
+          const result = repo.batchDeleteRemoteSessions(sessionIds, {
+            scope: getScope(),
+            user: auth.user
+          });
+          return sendJson(res, 200, result);
+        }
+
+        const sessionDetailMatch = pathname.match(/^\/api\/v1\/sessions\/([^/]+)$/);
+        if (sessionDetailMatch) {
+          const sessionId = decodePathParam(sessionDetailMatch[1]);
+          if (method === 'GET') {
+            const detail = repo.getRemoteSessionDetail(sessionId, {
+              limit: sp.get('limit'),
+              scope: getScope(),
+              user: auth.user,
+              baseUrl: getBaseUrl(req, config)
+            });
+            return sendJson(res, 200, detail);
+          }
+          if (method === 'DELETE') {
+            const result = repo.deleteRemoteSession(sessionId, {
+              scope: getScope(),
+              user: auth.user
+            });
+            return sendJson(res, 200, result);
+          }
+        }
+
         // 3.15 Session Sharing & Relay Handoff endpoints
+        if (method === 'GET' && pathname === '/api/v1/shares/links') {
+          const revokedRaw = sp.get('include_revoked');
+          return sendJson(
+            res,
+            200,
+            repo.listSessionShareLinks(
+              {
+                session_id: sp.get('session_id') || '',
+                include_revoked: revokedRaw === 'true' || revokedRaw === '1',
+                enterpriseId: sp.get('enterprise_id') || ''
+              },
+              {
+                user: auth.user,
+                baseUrl: getBaseUrl(req, config)
+              }
+            )
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/shares/links') {
+          const body = await readJsonBody(req, 128 * 1024);
+          const link = repo.createSessionShareLink(body, {
+            user: auth.user,
+            scope: getScope(),
+            baseUrl: getBaseUrl(req, config)
+          });
+          return sendJson(res, 201, { ok: true, link });
+        }
+
+        const linkArtifactCreateMatch = pathname.match(/^\/api\/v1\/shares\/links\/([^/]+)\/artifacts$/);
+        if (method === 'POST' && linkArtifactCreateMatch) {
+          const linkId = decodePathParam(linkArtifactCreateMatch[1]);
+          const uploaded = await parseArtifactUpload(req, sp, config);
+          try {
+            const artifact = repo.createShareLinkArtifact(linkId, uploaded, { user: auth.user });
+            return sendJson(res, 201, { ok: true, artifact });
+          } catch (err) {
+            if (uploaded.temp_file_path) {
+              try {
+                fs.unlinkSync(uploaded.temp_file_path);
+              } catch {
+                // Ignore temp cleanup
+              }
+            }
+            throw err;
+          }
+        }
+
+        const linkArtifactItemMatch = pathname.match(
+          /^\/api\/v1\/shares\/links\/([^/]+)\/artifacts\/([^/]+)$/
+        );
+        if (method === 'DELETE' && linkArtifactItemMatch) {
+          const linkId = decodePathParam(linkArtifactItemMatch[1]);
+          const artifactId = decodePathParam(linkArtifactItemMatch[2]);
+          const result = repo.deleteShareLinkArtifact(linkId, artifactId, { user: auth.user });
+          return sendJson(res, 200, result);
+        }
+
+        const shareLinkMatch = pathname.match(/^\/api\/v1\/shares\/links\/([^/]+)$/);
+        if (method === 'DELETE' && shareLinkMatch) {
+          const linkId = decodePathParam(shareLinkMatch[1]);
+          const result = repo.revokeSessionShareLink(linkId, { user: auth.user });
+          return sendJson(res, 200, result);
+        }
+
         if (method === 'GET' && pathname === '/api/v1/shares/colleagues') {
           return sendJson(
             res,
@@ -1082,23 +1461,20 @@ export function createApiHandler({ config, repo }) {
         if (method === 'GET' && pathname === '/api/v1/shares') {
           const unackRaw = sp.get('unacknowledged_only');
           const revokedRaw = sp.get('include_revoked');
-          return sendJson(
-            res,
-            200,
-            repo.listSharedSessions(
-              {
-                box: sp.get('box') || 'received',
-                stage: sp.get('stage') || '',
-                project: sp.get('project') || '',
-                q: sp.get('q') || '',
-                unacknowledged_only: unackRaw === 'true' || unackRaw === '1',
-                include_revoked: revokedRaw === 'true' || revokedRaw === '1',
-                enterpriseId: sp.get('enterprise_id') || '',
-                limit: sp.get('limit')
-              },
-              { user: auth.user }
-            )
+          const listPayload = repo.listSharedSessions(
+            {
+              box: sp.get('box') || 'received',
+              stage: sp.get('stage') || '',
+              project: sp.get('project') || '',
+              q: sp.get('q') || '',
+              unacknowledged_only: unackRaw === 'true' || unackRaw === '1',
+              include_revoked: revokedRaw === 'true' || revokedRaw === '1',
+              enterpriseId: sp.get('enterprise_id') || '',
+              limit: sp.get('limit')
+            },
+            { user: auth.user }
           );
+          return sendJson(res, 200, resolveShareMcpPrompts(listPayload, req, config));
         }
 
         if (method === 'POST' && pathname === '/api/v1/shares') {
@@ -1107,7 +1483,7 @@ export function createApiHandler({ config, repo }) {
             user: auth.user,
             scope: getScope()
           });
-          return sendJson(res, 201, { ok: true, share });
+          return sendJson(res, 201, resolveShareMcpPrompts({ ok: true, share }, req, config));
         }
 
         const shareAckMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)\/ack$/);
@@ -1125,6 +1501,46 @@ export function createApiHandler({ config, repo }) {
           return sendJson(res, 200, result);
         }
 
+        const shareArtifactDownloadMatch = pathname.match(
+          /^\/api\/v1\/shares\/([^/]+)\/artifacts\/([^/]+)\/download$/
+        );
+        if ((method === 'GET' || method === 'HEAD') && shareArtifactDownloadMatch) {
+          const shareId = decodePathParam(shareArtifactDownloadMatch[1]);
+          const artifactId = decodePathParam(shareArtifactDownloadMatch[2]);
+          const { artifact, file_path } = repo.getShareArtifactForDownload(shareId, artifactId, {
+            user: auth.user
+          });
+          const inlineReq = sp.get('inline') === '1' || sp.get('inline') === 'true';
+          return sendArtifactDownload(req, res, file_path, artifact, inlineReq);
+        }
+
+        const shareArtifactCreateMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)\/artifacts$/);
+        if (method === 'POST' && shareArtifactCreateMatch) {
+          const shareId = decodePathParam(shareArtifactCreateMatch[1]);
+          const uploaded = await parseArtifactUpload(req, sp, config);
+          try {
+            const artifact = repo.createShareArtifact(shareId, uploaded, { user: auth.user });
+            return sendJson(res, 201, { ok: true, artifact });
+          } catch (err) {
+            if (uploaded.temp_file_path) {
+              try {
+                fs.unlinkSync(uploaded.temp_file_path);
+              } catch {
+                // Ignore temp cleanup
+              }
+            }
+            throw err;
+          }
+        }
+
+        const shareArtifactItemMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)\/artifacts\/([^/]+)$/);
+        if (method === 'DELETE' && shareArtifactItemMatch) {
+          const shareId = decodePathParam(shareArtifactItemMatch[1]);
+          const artifactId = decodePathParam(shareArtifactItemMatch[2]);
+          const result = repo.deleteShareArtifact(shareId, artifactId, { user: auth.user });
+          return sendJson(res, 200, result);
+        }
+
         const shareDetailMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)$/);
         if (shareDetailMatch) {
           const shareId = decodeURIComponent(shareDetailMatch[1]);
@@ -1138,12 +1554,12 @@ export function createApiHandler({ config, repo }) {
               },
               { user: auth.user }
             );
-            return sendJson(res, 200, detail);
+            return sendJson(res, 200, resolveShareMcpPrompts(detail, req, config));
           }
           if (method === 'PATCH') {
             const body = await readJsonBody(req, 128 * 1024);
             const share = repo.updateSessionShare(shareId, body, { user: auth.user });
-            return sendJson(res, 200, { ok: true, share });
+            return sendJson(res, 200, resolveShareMcpPrompts({ ok: true, share }, req, config));
           }
           if (method === 'DELETE') {
             const result = repo.revokeSessionShare(shareId, { user: auth.user });
@@ -1288,7 +1704,7 @@ export function createApiHandler({ config, repo }) {
             role: body?.role || 'employee',
             enterprise_id: targetEntId,
             department_id: body?.department_id ?? null,
-            employee_id: body?.employee_id ?? '',
+            employee_id: body?.employee_id ? String(body.employee_id).trim() : undefined,
             email: body?.email ?? '',
             must_change_password: body?.must_change_password ?? false
           });
@@ -1407,9 +1823,10 @@ export function createApiHandler({ config, repo }) {
         return serveDownloadFile(req, res, pathname, config);
       }
 
-      // 5. Static Dashboard UI files
+      // 5. Static Dashboard UI files (also route /s/:token to SPA index.html for public share links)
       if (method === 'GET' || method === 'HEAD') {
-        return serveStaticFile(req, res, pathname, config.publicDir);
+        const staticTarget = /^\/s\/[^/]+$/.test(pathname) ? '/' : pathname;
+        return serveStaticFile(req, res, staticTarget, config.publicDir);
       }
 
       return sendJson(res, 404, { error: 'Not found' });

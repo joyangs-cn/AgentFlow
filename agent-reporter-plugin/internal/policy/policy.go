@@ -1,0 +1,566 @@
+package policy
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"modelreporter/agent-reporter/internal/config"
+	"modelreporter/agent-reporter/internal/model"
+)
+
+const (
+	policyFileName = "policy.json"
+	pendingDirName = "pending"
+)
+
+// UploadMode controls how hook events are handled when frontend mode is enabled.
+type UploadMode string
+
+const (
+	ModeAsk    UploadMode = "ask"
+	ModeAuto   UploadMode = "auto"
+	ModeManual UploadMode = "manual"
+)
+
+// RuleDecision represents an explicit allow/deny/ask decision for a project or session.
+type RuleDecision string
+
+const (
+	DecisionAllow RuleDecision = "allow"
+	DecisionDeny  RuleDecision = "deny"
+	DecisionAsk   RuleDecision = "ask"
+)
+
+// HookAction is the outcome of evaluating a hook event against Policy.
+type HookAction string
+
+const (
+	ActionAllow       HookAction = "allow"
+	ActionDeny        HookAction = "deny"
+	ActionHoldPending HookAction = "hold_pending"
+)
+
+// ProjectRule configures automatic allow/deny/ask behavior for a workspace path or project key.
+type ProjectRule struct {
+	Path        string       `json:"path"`
+	ProjectKey  string       `json:"project_key,omitempty"`
+	ProjectName string       `json:"project_name,omitempty"`
+	Decision    RuleDecision `json:"decision"`
+	UpdatedAt   string       `json:"updated_at,omitempty"`
+}
+
+// SessionDecision stores per-session upload approval or remote deletion state.
+type SessionDecision struct {
+	SessionKey    string       `json:"session_key"`
+	AgentType     string       `json:"agent_type"`
+	SessionID     string       `json:"session_id"`
+	WorkspacePath string       `json:"workspace_path,omitempty"`
+	ProjectName   string       `json:"project_name,omitempty"`
+	Decision      RuleDecision `json:"decision"`
+	DeletedRemote bool         `json:"deleted_remote,omitempty"`
+	UpdatedAt     string       `json:"updated_at,omitempty"`
+}
+
+// Policy holds persisted upload governance, redaction terms, and per-project/session rules.
+type Policy struct {
+	FrontendEnabled        bool                       `json:"frontend_enabled"`
+	UploadMode             UploadMode                 `json:"upload_mode"`
+	DefaultAllowProjectBox bool                       `json:"default_allow_project_box"`
+	PausedUntil            string                     `json:"paused_until,omitempty"`
+	AutoStart              bool                       `json:"auto_start"`
+	OnboardingCompleted    bool                       `json:"onboarding_completed,omitempty"`
+	CustomRedactTerms      []string                   `json:"custom_redact_terms,omitempty"`
+	ProjectRules           []ProjectRule              `json:"project_rules,omitempty"`
+	SessionDecisions       map[string]SessionDecision `json:"session_decisions,omitempty"`
+}
+
+func resolveHomeDir(homeDir string) (string, error) {
+	if trimmed := strings.TrimSpace(homeDir); trimmed != "" {
+		return filepath.Clean(trimmed), nil
+	}
+	return config.HomeDir()
+}
+
+// PolicyPath returns the path to policy.json inside homeDir (or default config.HomeDir if empty).
+func PolicyPath(homeDir string) (string, error) {
+	base, err := resolveHomeDir(homeDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, policyFileName), nil
+}
+
+// PendingDir returns the pending sessions directory inside homeDir (or default config.HomeDir if empty).
+func PendingDir(homeDir string) (string, error) {
+	base, err := resolveHomeDir(homeDir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, pendingDirName), nil
+}
+
+// SessionKey builds a canonical "<agent>:<session_id>" key.
+func SessionKey(agent model.AgentType, sessionID string) string {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return ""
+	}
+	ag := strings.TrimSpace(string(agent))
+	if ag == "" {
+		return sid
+	}
+	return ag + ":" + sid
+}
+
+func defaultPolicy() Policy {
+	return Policy{
+		FrontendEnabled:        false,
+		UploadMode:             ModeAuto,
+		DefaultAllowProjectBox: true,
+		SessionDecisions:       make(map[string]SessionDecision),
+	}
+}
+
+// LoadFrom reads policy.json from homeDir (or default HomeDir if empty).
+// When the file does not exist, it returns CLI-compatible defaults with FrontendEnabled=false.
+func LoadFrom(homeDir string) (Policy, error) {
+	p, _, err := loadPolicyInternal(homeDir)
+	return p, err
+}
+
+func loadPolicyInternal(homeDir string) (Policy, bool, error) {
+	p := defaultPolicy()
+	path, err := PolicyPath(homeDir)
+	if err != nil {
+		return p, false, err
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return p, false, nil
+		}
+		return p, false, err
+	}
+
+	if len(strings.TrimSpace(string(data))) == 0 {
+		return p, false, nil
+	}
+
+	var rawFields map[string]json.RawMessage
+	_ = json.Unmarshal(data, &rawFields)
+
+	if err := json.Unmarshal(data, &p); err != nil {
+		return defaultPolicy(), false, err
+	}
+
+	if _, hasBox := rawFields["default_allow_project_box"]; !hasBox {
+		p.DefaultAllowProjectBox = true
+	}
+	if p.UploadMode == "" {
+		if p.FrontendEnabled {
+			p.UploadMode = ModeAsk
+		} else {
+			p.UploadMode = ModeAuto
+		}
+	}
+	if p.SessionDecisions == nil {
+		p.SessionDecisions = make(map[string]SessionDecision)
+	}
+	dirty := SanitizePolicy(&p)
+	return p, dirty, nil
+}
+
+// SanitizeAndSave loads policy.json from homeDir and persists it back to disk if
+// SanitizePolicy modified any legacy rules (e.g. clearing "general" from path-bound rules).
+func SanitizeAndSave(homeDir string) (bool, error) {
+	p, dirty, err := loadPolicyInternal(homeDir)
+	if err != nil || !dirty {
+		return false, err
+	}
+	if err := Save(homeDir, p); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Save atomically persists p to policy.json inside homeDir.
+func Save(homeDir string, p Policy) error {
+	path, err := PolicyPath(homeDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if p.UploadMode == "" {
+		if p.FrontendEnabled {
+			p.UploadMode = ModeAsk
+		} else {
+			p.UploadMode = ModeAuto
+		}
+	}
+	if p.SessionDecisions == nil {
+		p.SessionDecisions = make(map[string]SessionDecision)
+	}
+	for i := range p.ProjectRules {
+		if trimmed := strings.TrimSpace(p.ProjectRules[i].Path); trimmed != "" {
+			p.ProjectRules[i].Path = cleanRulePath(trimmed)
+		}
+	}
+	SanitizePolicy(&p)
+
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+
+	tmpPath := path + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+// EnsureFrontendInitialized enables frontend governance with ModeAsk if policy.json
+// is missing or currently has FrontendEnabled=false. Existing enabled policies are preserved.
+func EnsureFrontendInitialized(homeDir string) (Policy, error) {
+	path, err := PolicyPath(homeDir)
+	if err != nil {
+		return Policy{}, err
+	}
+	_, statErr := os.Stat(path)
+	missing := errors.Is(statErr, os.ErrNotExist)
+
+	p, err := LoadFrom(homeDir)
+	if err != nil {
+		return Policy{}, err
+	}
+	if missing || !p.FrontendEnabled {
+		p.FrontendEnabled = true
+		p.UploadMode = ModeAsk
+		p.DefaultAllowProjectBox = true
+		if p.SessionDecisions == nil {
+			p.SessionDecisions = make(map[string]SessionDecision)
+		}
+		if err := Save(homeDir, p); err != nil {
+			return Policy{}, err
+		}
+	}
+	return p, nil
+}
+
+// IsTemporaryProjectKey reports whether pk represents an unbound or temporary project key
+// (empty, "general", or "general:...").
+func IsTemporaryProjectKey(pk string) bool {
+	trimmed := strings.TrimSpace(pk)
+	if trimmed == "" || strings.EqualFold(trimmed, "general") {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(trimmed), "general:")
+}
+
+// SanitizePolicy strips temporary project keys (like "general") from directory-bound
+// ProjectRules so a path-specific rule never leaks onto unrelated directories or temp sessions.
+func SanitizePolicy(p *Policy) bool {
+	if p == nil {
+		return false
+	}
+	changed := false
+	for i := range p.ProjectRules {
+		if strings.TrimSpace(p.ProjectRules[i].Path) != "" && IsTemporaryProjectKey(p.ProjectRules[i].ProjectKey) {
+			if p.ProjectRules[i].ProjectKey != "" {
+				p.ProjectRules[i].ProjectKey = ""
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// UpsertProjectRule inserts or updates a ProjectRule matched by cleaned Path (or ProjectKey when Path is empty).
+func UpsertProjectRule(p *Policy, rule ProjectRule) {
+	if p == nil {
+		return
+	}
+	if trimmed := strings.TrimSpace(rule.Path); trimmed != "" {
+		rule.Path = cleanRulePath(trimmed)
+	} else {
+		rule.Path = ""
+	}
+	rule.ProjectKey = strings.TrimSpace(rule.ProjectKey)
+	if rule.Path != "" && IsTemporaryProjectKey(rule.ProjectKey) {
+		rule.ProjectKey = ""
+	}
+	rule.ProjectName = strings.TrimSpace(rule.ProjectName)
+	if strings.TrimSpace(rule.UpdatedAt) == "" {
+		rule.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+
+	SanitizePolicy(p)
+	for i := range p.ProjectRules {
+		existing := p.ProjectRules[i]
+		if rule.Path != "" && strings.TrimSpace(existing.Path) != "" {
+			if equalRulePath(existing.Path, rule.Path) {
+				p.ProjectRules[i] = rule
+				return
+			}
+		} else if rule.Path == "" && strings.TrimSpace(existing.Path) == "" &&
+			rule.ProjectKey != "" && strings.TrimSpace(existing.ProjectKey) == rule.ProjectKey {
+			p.ProjectRules[i] = rule
+			return
+		}
+	}
+	p.ProjectRules = append(p.ProjectRules, rule)
+}
+
+// RemoveProjectRule deletes any rule matching pathOrKey by cleaned Path or ProjectKey.
+func RemoveProjectRule(p *Policy, pathOrKey string) bool {
+	if p == nil {
+		return false
+	}
+	target := strings.TrimSpace(pathOrKey)
+	if target == "" {
+		return false
+	}
+	kept := make([]ProjectRule, 0, len(p.ProjectRules))
+	removed := false
+	for _, r := range p.ProjectRules {
+		rPath := strings.TrimSpace(r.Path)
+		rKey := strings.TrimSpace(r.ProjectKey)
+		if (rPath != "" && equalRulePath(rPath, target)) || (rKey != "" && rKey == target) {
+			removed = true
+			continue
+		}
+		kept = append(kept, r)
+	}
+	p.ProjectRules = kept
+	return removed
+}
+
+// MarkSessionsDeletedRemote marks each session key as denied due to remote deletion so hooks won't re-upload it.
+func MarkSessionsDeletedRemote(p *Policy, sessionKeys []string, now time.Time) {
+	if p == nil {
+		return
+	}
+	if p.SessionDecisions == nil {
+		p.SessionDecisions = make(map[string]SessionDecision)
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	ts := now.UTC().Format(time.RFC3339)
+	for _, rawKey := range sessionKeys {
+		key := strings.TrimSpace(rawKey)
+		if key == "" {
+			continue
+		}
+		sd := p.SessionDecisions[key]
+		sd.SessionKey = key
+		if ag, sid, ok := strings.Cut(key, ":"); ok {
+			if sd.AgentType == "" {
+				sd.AgentType = ag
+			}
+			if sd.SessionID == "" {
+				sd.SessionID = sid
+			}
+		}
+		sd.Decision = DecisionDeny
+		sd.DeletedRemote = true
+		sd.UpdatedAt = ts
+		p.SessionDecisions[key] = sd
+	}
+}
+
+// MatchProjectRule finds the best matching project rule using longest path-prefix match
+// on cleaned workspacePath for exact or child directories, falling back to projectKey.
+func MatchProjectRule(p Policy, workspacePath, projectKey string) (ProjectRule, bool) {
+	ws := cleanRulePath(workspacePath)
+
+	var best ProjectRule
+	bestLen := -1
+	if ws != "" {
+		for _, r := range p.ProjectRules {
+			rp := strings.TrimSpace(r.Path)
+			if rp == "" {
+				continue
+			}
+			rp = cleanRulePath(rp)
+			if isSameOrChildPath(ws, rp) && len(rp) > bestLen {
+				best = r
+				best.Path = rp
+				bestLen = len(rp)
+			}
+		}
+	}
+	if bestLen >= 0 {
+		return best, true
+	}
+
+	pk := strings.TrimSpace(projectKey)
+	if pk != "" {
+		for _, r := range p.ProjectRules {
+			if strings.TrimSpace(r.Path) == "" && strings.TrimSpace(r.ProjectKey) == pk {
+				return r, true
+			}
+		}
+	}
+	return ProjectRule{}, false
+}
+
+func isWindowsPath(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	if len(trimmed) >= 2 && ((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) && trimmed[1] == ':' {
+		return true
+	}
+	return strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, `//`)
+}
+
+func cleanRulePath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return ""
+	}
+	if isWindowsPath(trimmed) {
+		slashed := strings.ReplaceAll(trimmed, `\`, `/`)
+		return strings.ReplaceAll(filepath.ToSlash(filepath.Clean(slashed)), `/`, `\`)
+	}
+	return filepath.Clean(trimmed)
+}
+
+func equalRulePath(a, b string) bool {
+	ca := cleanRulePath(a)
+	cb := cleanRulePath(b)
+	if ca == "" || cb == "" {
+		return ca == cb
+	}
+	if runtime.GOOS == "windows" || isWindowsPath(ca) || isWindowsPath(cb) {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func isSameOrChildPath(target, prefix string) bool {
+	ct := cleanRulePath(target)
+	cp := cleanRulePath(prefix)
+	if ct == "" || cp == "" {
+		return false
+	}
+	if runtime.GOOS == "windows" || isWindowsPath(ct) || isWindowsPath(cp) {
+		lt := strings.ToLower(ct)
+		lp := strings.ToLower(cp)
+		if lt == lp {
+			return true
+		}
+		if strings.HasSuffix(lp, `\`) {
+			return strings.HasPrefix(lt, lp)
+		}
+		return strings.HasPrefix(lt, lp+`\`)
+	}
+	if ct == cp {
+		return true
+	}
+	if cp == string(filepath.Separator) {
+		return strings.HasPrefix(ct, cp)
+	}
+	return strings.HasPrefix(ct, cp+string(filepath.Separator))
+}
+
+// IsPaused reports whether automatic uploads are currently paused relative to now.
+func IsPaused(p Policy, now time.Time) bool {
+	raw := strings.TrimSpace(p.PausedUntil)
+	if raw == "" {
+		return false
+	}
+	until, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		until, err = time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return false
+		}
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	return now.Before(until)
+}
+
+// EvaluateHook determines whether an incoming hook event should be allowed immediately,
+// denied/skipped, or held in pending confirmation.
+func EvaluateHook(p Policy, ev *model.Event, now time.Time) HookAction {
+	if ev == nil {
+		return ActionDeny
+	}
+	var parentID string
+	if ev.RawMeta != nil {
+		for _, k := range []string{"parent_conversation_id", "parent_thread_id"} {
+			if v, ok := ev.RawMeta[k].(string); ok && strings.TrimSpace(v) != "" {
+				parentID = strings.TrimSpace(v)
+				break
+			}
+		}
+	}
+	return EvaluateHookWithParent(p, ev.AgentType, ev.SessionID, parentID, ev.Project.WorkspacePath, ev.Project.Key, now)
+}
+
+// EvaluateHookWithParent evaluates hook policy for sessionID, falling back to
+// parentSessionID's explicit SessionDecision when sessionID has no explicit decision.
+func EvaluateHookWithParent(p Policy, agent model.AgentType, sessionID, parentSessionID, workspacePath, projectKey string, now time.Time) HookAction {
+	if p.SessionDecisions != nil {
+		for _, sid := range []string{sessionID, parentSessionID} {
+			key := SessionKey(agent, sid)
+			if key == "" {
+				continue
+			}
+			if sd, ok := p.SessionDecisions[key]; ok {
+				if sd.DeletedRemote {
+					return ActionDeny
+				}
+				switch sd.Decision {
+				case DecisionAllow:
+					return ActionAllow
+				case DecisionDeny:
+					return ActionDeny
+				}
+			}
+		}
+	}
+
+	if IsPaused(p, now) {
+		return ActionDeny
+	}
+	if !p.FrontendEnabled {
+		return ActionAllow
+	}
+	if p.UploadMode == ModeManual {
+		return ActionDeny
+	}
+
+	if rule, ok := MatchProjectRule(p, workspacePath, projectKey); ok {
+		switch rule.Decision {
+		case DecisionAllow:
+			return ActionAllow
+		case DecisionDeny:
+			return ActionDeny
+		}
+	}
+
+	switch p.UploadMode {
+	case ModeAsk:
+		return ActionHoldPending
+	case ModeAuto:
+		return ActionAllow
+	default:
+		return ActionHoldPending
+	}
+}
