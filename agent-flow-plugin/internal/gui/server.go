@@ -51,6 +51,9 @@ const (
 	remoteAuthCacheTTL = 30 * time.Second
 )
 
+// AppVersion is the running client version, optionally overridden at build time via -ldflags.
+var AppVersion = "0.2.13"
+
 type cachedRemoteAuth struct {
 	cacheKey  string
 	checkedAt time.Time
@@ -65,6 +68,7 @@ type GUIConfig struct {
 	Port      int    `json:"port"`
 	URL       string `json:"url"`
 	Token     string `json:"token"`
+	Version   string `json:"version,omitempty"`
 	StartedAt string `json:"started_at"`
 }
 
@@ -74,6 +78,7 @@ type Options struct {
 	UserHome             string
 	Addr                 string
 	Token                string
+	Version              string
 	Tray                 tray.Controller
 	AutoStartCommand     string
 	AutoStartArgs        []string
@@ -122,6 +127,7 @@ type Server struct {
 	userHome         string
 	addr             string
 	token            string
+	version          string
 	tray             tray.Controller
 	autoStartCommand string
 	autoStartArgs    []string
@@ -145,6 +151,7 @@ type Server struct {
 	authCache   cachedRemoteAuth
 
 	assistant *assistantManager
+	updater   *updateManager
 
 	staticFS http.Handler
 	mux      *http.ServeMux
@@ -243,6 +250,10 @@ func NewServer(opts Options) (*Server, error) {
 	if userHome == "" {
 		userHome, _ = os.UserHomeDir()
 	}
+	version := strings.TrimSpace(opts.Version)
+	if version == "" {
+		version = AppVersion
+	}
 	sub, err := fs.Sub(webFS, "web")
 	if err != nil {
 		return nil, err
@@ -253,6 +264,7 @@ func NewServer(opts Options) (*Server, error) {
 		userHome:         userHome,
 		addr:             addr,
 		token:            token,
+		version:          version,
 		tray:             opts.Tray,
 		autoStartCommand: strings.TrimSpace(opts.AutoStartCommand),
 		autoStartArgs:    opts.AutoStartArgs,
@@ -264,6 +276,7 @@ func NewServer(opts Options) (*Server, error) {
 		staticFS:         http.FileServer(http.FS(sub)),
 	}
 	s.assistant = newAssistantManager(s)
+	s.updater = newUpdateManager(s)
 	s.mux = s.buildMux()
 	return s, nil
 }
@@ -352,6 +365,7 @@ func (s *Server) Start(ctx context.Context) error {
 			Port:      port,
 			URL:       baseURL,
 			Token:     s.token,
+			Version:   s.version,
 			StartedAt: s.now().UTC().Format(time.RFC3339),
 		})
 	}
@@ -494,6 +508,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/agents/pick-path", s.handleAgentsPickPath)
 	mux.HandleFunc("/api/local/autostart", s.handleAutoStart)
 	mux.HandleFunc("/api/local/quit", s.handleQuit)
+	mux.HandleFunc("/api/local/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/local/update/apply", s.handleUpdateApply)
+	mux.HandleFunc("/api/local/update/open-download", s.handleUpdateOpenDownload)
 	mux.HandleFunc("/api/local/notify/consent", s.handleNotifyConsent)
 	mux.HandleFunc("/api/local/assistant/status", s.handleAssistantStatus)
 	mux.HandleFunc("/api/local/assistant/config", s.handleAssistantConfig)
@@ -824,8 +841,9 @@ func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":  true,
-		"pid": os.Getpid(),
+		"ok":      true,
+		"pid":     os.Getpid(),
+		"version": s.version,
 	})
 }
 
@@ -916,6 +934,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"connected":     connected,
+		"version":       s.version,
+		"arch":          runtime.GOARCH,
 		"server_url":    cfg.ServerURL,
 		"org":           cfg.Org,
 		"employee":      cfg.Employee,
@@ -3125,6 +3145,7 @@ type RunDesktopOptions struct {
 	Silent      bool
 	Open        bool
 	Tab         string
+	Version     string
 	OpenBrowser func(string) error
 	Out         io.Writer
 }
@@ -3139,19 +3160,34 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 	if userHome == "" {
 		userHome, _ = os.UserHomeDir()
 	}
+	desiredVersion := strings.TrimSpace(opts.Version)
+	if desiredVersion == "" {
+		desiredVersion = AppVersion
+	}
 
-	// Single-instance check: if a live GUI daemon is already serving on loopback, reuse it.
+	// Single-instance check: if a live GUI daemon of the same version is already serving on loopback, reuse it.
+	// If an older/mismatched version is running, ask it to quit cleanly before starting the new version.
 	if existing, err := LoadGUIConfig(opts.HomeDir); err == nil && existing.URL != "" && existing.Token != "" {
-		if isLocalDaemonAlive(existing.URL, existing.Token) {
-			if opts.Open || !opts.Silent {
-				ctrl := tray.New(existing.URL, existing.Token, tray.Callbacks{})
-				targetURL := existing.URL + "/?token=" + url.QueryEscape(existing.Token)
-				if t := strings.TrimPrefix(strings.TrimSpace(opts.Tab), "#"); t != "" {
-					targetURL += "#" + t
+		if alive, runningVer := probeLocalDaemon(existing.URL, existing.Token); alive {
+			if desiredVersion == "" || runningVer == desiredVersion {
+				if opts.Open || !opts.Silent {
+					ctrl := tray.New(existing.URL, existing.Token, tray.Callbacks{})
+					targetURL := existing.URL + "/?token=" + url.QueryEscape(existing.Token)
+					if t := strings.TrimPrefix(strings.TrimSpace(opts.Tab), "#"); t != "" {
+						targetURL += "#" + t
+					}
+					_ = ctrl.OpenAppWindow(targetURL, 1120, 760, false)
 				}
-				_ = ctrl.OpenAppWindow(targetURL, 1120, 760, false)
+				return nil
 			}
-			return nil
+			_ = requestLocalDaemonQuit(existing.URL, existing.Token)
+			deadline := time.Now().Add(2500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if stillAlive, _ := probeLocalDaemon(existing.URL, existing.Token); !stillAlive {
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 		}
 	}
 
@@ -3169,6 +3205,7 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 		HomeDir:     opts.HomeDir,
 		UserHome:    userHome,
 		Addr:        addr,
+		Version:     desiredVersion,
 		OpenBrowser: opts.OpenBrowser,
 		OnQuit:      cancelRun,
 	})
@@ -3284,28 +3321,55 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 	return runErr
 }
 
-func isLocalDaemonAlive(baseURL, token string) bool {
+func probeLocalDaemon(baseURL, token string) (bool, string) {
 	base := strings.TrimRight(baseURL, "/")
 	for _, path := range []string{"/api/local/ping", "/api/local/status"} {
 		req, err := http.NewRequest(http.MethodGet, base+path, nil)
 		if err != nil {
-			return false
+			return false, ""
 		}
 		req.Header.Set("X-Local-Token", token)
-		client := &http.Client{Timeout: 300 * time.Millisecond}
+		client := &http.Client{Timeout: 350 * time.Millisecond}
 		resp, err := client.Do(req)
 		if err != nil {
-			return false
+			return false, ""
 		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
-			return true
+			var payload struct {
+				Version string `json:"version"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			return true, strings.TrimSpace(payload.Version)
 		}
 		if resp.StatusCode != http.StatusNotFound {
-			return false
+			return false, ""
 		}
 	}
-	return false
+	return false, ""
+}
+
+func requestLocalDaemonQuit(baseURL, token string) error {
+	base := strings.TrimRight(baseURL, "/")
+	req, err := http.NewRequest(http.MethodPost, base+"/api/local/quit", strings.NewReader(`{}`))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Local-Token", token)
+	client := &http.Client{Timeout: 500 * time.Millisecond}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+func isLocalDaemonAlive(baseURL, token string) bool {
+	alive, _ := probeLocalDaemon(baseURL, token)
+	return alive
 }
 
 const maxHookStdinLimit = 16 << 20

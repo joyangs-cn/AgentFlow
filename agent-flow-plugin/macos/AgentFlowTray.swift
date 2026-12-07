@@ -362,26 +362,46 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
     }
 
+    private func currentAppVersion() -> String {
+        return (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
     private func ensureBackendAndConnect() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
+            let expectedVersion = self.currentAppVersion()
 
-            if !self.localURL.isEmpty && self.isBackendAlive(url: self.localURL, token: self.localToken) {
-                DispatchQueue.main.async {
-                    self.startConnectedServices()
+            if !self.localURL.isEmpty {
+                let probe = self.probeBackendPing(url: self.localURL, token: self.localToken)
+                if probe.alive {
+                    if expectedVersion.isEmpty || probe.version == expectedVersion {
+                        DispatchQueue.main.async {
+                            self.startConnectedServices()
+                        }
+                        return
+                    }
+                    self.terminateStaleBackend(url: self.localURL, token: self.localToken)
                 }
-                return
             }
 
-            // Reload gui.json in case it was just updated, then verify health.
+            // Reload gui.json in case it was just updated, then verify health & version match.
             self.localURL = ""
             self.localToken = ""
             self.loadGUIConfigFromDisk()
-            if !self.localURL.isEmpty && self.isBackendAlive(url: self.localURL, token: self.localToken) {
-                DispatchQueue.main.async {
-                    self.startConnectedServices()
+            if !self.localURL.isEmpty {
+                let probe = self.probeBackendPing(url: self.localURL, token: self.localToken)
+                if probe.alive {
+                    if expectedVersion.isEmpty || probe.version == expectedVersion {
+                        DispatchQueue.main.async {
+                            self.startConnectedServices()
+                        }
+                        return
+                    }
+                    self.terminateStaleBackend(url: self.localURL, token: self.localToken)
+                    self.localURL = ""
+                    self.localToken = ""
                 }
-                return
             }
 
             // Spawn sibling agent-flow gui --headless
@@ -410,19 +430,65 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
     }
 
-    private func isBackendAlive(url: String, token: String) -> Bool {
-        if let code = probeLocalEndpoint(url: url, path: "/api/local/ping", token: token) {
-            if (200...299).contains(code) {
-                return true
+    private func terminateStaleBackend(url: String, token: String) {
+        _ = requestBackendQuit(url: url, token: token)
+        let deadline = Date().addingTimeInterval(2.5)
+        while Date() < deadline {
+            if !isBackendAlive(url: url, token: token) {
+                break
             }
-            if code == 404, let statusCode = probeLocalEndpoint(url: url, path: "/api/local/status", token: token) {
-                return (200...299).contains(statusCode)
-            }
+            Thread.sleep(forTimeInterval: 0.1)
         }
-        return false
     }
 
-    private func probeLocalEndpoint(url: String, path: String, token: String) -> Int? {
+    private func requestBackendQuit(url: String, token: String) -> Bool {
+        guard let target = URL(string: url + "/api/local/quit") else { return false }
+        var req = URLRequest(url: target)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 1.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !token.isEmpty {
+            req.setValue(token, forHTTPHeaderField: "X-Local-Token")
+        }
+        req.httpBody = Data("{}".utf8)
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        let task = URLSession.shared.dataTask(with: req) { _, resp, _ in
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                ok = true
+            }
+            sem.signal()
+        }
+        task.resume()
+        _ = sem.wait(timeout: .now() + 1.2)
+        return ok
+    }
+
+    private func probeBackendPing(url: String, token: String) -> (alive: Bool, version: String) {
+        if let res = probeLocalEndpoint(url: url, path: "/api/local/ping", token: token),
+           let code = res.statusCode {
+            if (200...299).contains(code) {
+                var ver = ""
+                if let data = res.data,
+                   let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   let v = obj["version"] as? String {
+                    ver = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                return (true, ver)
+            }
+            if code == 404, let statusRes = probeLocalEndpoint(url: url, path: "/api/local/status", token: token),
+               let sc = statusRes.statusCode, (200...299).contains(sc) {
+                return (true, "")
+            }
+        }
+        return (false, "")
+    }
+
+    private func isBackendAlive(url: String, token: String) -> Bool {
+        return probeBackendPing(url: url, token: token).alive
+    }
+
+    private func probeLocalEndpoint(url: String, path: String, token: String) -> (statusCode: Int?, data: Data?)? {
         guard let target = URL(string: url + path) else { return nil }
         var req = URLRequest(url: target)
         req.timeoutInterval = 1.0
@@ -431,15 +497,17 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
         let sem = DispatchSemaphore(value: 0)
         var statusCode: Int?
-        let task = URLSession.shared.dataTask(with: req) { _, resp, _ in
+        var bodyData: Data?
+        let task = URLSession.shared.dataTask(with: req) { data, resp, _ in
             if let http = resp as? HTTPURLResponse {
                 statusCode = http.statusCode
             }
+            bodyData = data
             sem.signal()
         }
         task.resume()
         _ = sem.wait(timeout: .now() + 1.5)
-        return statusCode
+        return (statusCode, bodyData)
     }
 
     private func findSiblingAgentFlowBinary() -> String? {

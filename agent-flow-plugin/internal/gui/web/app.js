@@ -168,6 +168,13 @@
       activeReport: null,
       unreadReports: 0,
     },
+    update: {
+      checking: false,
+      applying: false,
+      check: null,
+      progress: null,
+      checkedOnce: false,
+    },
     sse: null,
   };
 
@@ -505,6 +512,16 @@
         loadAssistantStatus(false);
         loadAssistantReports(payload.report_id || '');
       }
+    });
+
+    es.addEventListener('app_update_progress', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      handleAppUpdateProgress(payload);
     });
   }
 
@@ -1289,6 +1306,15 @@
     const paused = isPolicyPaused(policy);
     const pendingCount = state.pending.length || Number(st.pending_count || 0);
     const queueCount = Number(st.queue_count || 0);
+
+    const verEl = qs('sidebar-app-version');
+    if (verEl) {
+      verEl.textContent = st.version ? `v${st.version}` : 'v-';
+    }
+    if (!state.update.checkedOnce && st.version) {
+      state.update.checkedOnce = true;
+      checkAppUpdate(false);
+    }
 
     // Sidebar badges on Overview item
     const navPending = qs('nav-pending-badge');
@@ -4332,6 +4358,7 @@
     const osMap = { darwin: 'macOS (菜单栏常驻)', windows: 'Windows (系统托盘常驻)', linux: 'Linux (后台/浏览器模式)' };
     qs('set-os-label').textContent = osMap[st.os] || st.os || '-';
     qs('set-autostart-toggle').checked = Boolean(st.autostart ?? state.policy?.auto_start);
+    renderSettingsUpdateCard();
 
     const targets = Array.isArray(st.hook_targets) ? st.hook_targets : [];
     const listEl = qs('set-hooks-list');
@@ -5353,7 +5380,172 @@
       if (ev.target === qs('drawer-backdrop')) closeDrawer();
     });
 
+    qs('set-check-update-btn')?.addEventListener('click', () => checkAppUpdate(true));
+    qs('set-apply-update-btn')?.addEventListener('click', applyAppUpdate);
+    qs('set-download-update-btn')?.addEventListener('click', async () => {
+      const url = state.update.check?.download_url || '';
+      await apiFetch('/api/local/update/open-download', { method: 'POST', body: { url } }).catch((err) => {
+        showToast(err.message || '打开下载链接失败', 'error');
+      });
+    });
+
     bindAssistantEvents();
+  }
+
+  // =========================================================
+  // App Version & In-App Updater
+  // =========================================================
+  async function checkAppUpdate(manual = false) {
+    if (state.update.checking) return;
+    state.update.checking = true;
+    renderSettingsUpdateCard();
+    try {
+      const res = await apiFetch('/api/local/update/check');
+      state.update.check = res.check || null;
+      if (res.progress && res.progress.status && res.progress.status !== 'idle') {
+        state.update.progress = res.progress;
+        state.update.applying = Boolean(res.in_progress);
+      }
+      if (manual) {
+        if (res.check?.has_update) {
+          showToast(`发现新版本 v${res.check.remote_version}`, 'info');
+        } else if (res.check?.remote_version) {
+          showToast(`当前已是最新版本 v${res.check.current_version || res.check.remote_version}`, 'success');
+        }
+      }
+    } catch (err) {
+      if (manual) {
+        showToast(`检查更新失败: ${err.message}`, 'error');
+      }
+    } finally {
+      state.update.checking = false;
+      renderSettingsUpdateCard();
+    }
+  }
+
+  async function applyAppUpdate() {
+    if (state.update.applying) return;
+    state.update.applying = true;
+    state.update.progress = { status: 'checking', percent: 0, message: '正在发起更新...' };
+    renderSettingsUpdateCard();
+    try {
+      const res = await apiFetch('/api/local/update/apply', {
+        method: 'POST',
+        body: { force: false },
+      });
+      if (res.progress) {
+        state.update.progress = res.progress;
+      }
+    } catch (err) {
+      state.update.applying = false;
+      state.update.progress = { status: 'error', error: err.message, message: err.message };
+      showToast(`启动更新失败: ${err.message}`, 'error');
+    } finally {
+      renderSettingsUpdateCard();
+    }
+  }
+
+  function handleAppUpdateProgress(p) {
+    state.update.progress = p;
+    const st = p?.status || '';
+    if (st === 'restarting') {
+      state.update.applying = false;
+      showToast(p.message || '更新完成，正在重启应用...', 'success');
+    } else if (st === 'manual_required') {
+      state.update.applying = false;
+      showToast(p.message || '已打开安装包，请拖拽完成安装', 'info');
+    } else if (st === 'done') {
+      state.update.applying = false;
+      showToast(p.message || '当前已是最新版本', 'success');
+    } else if (st === 'error') {
+      state.update.applying = false;
+      showToast(`更新失败: ${p.error || p.message || '未知错误'}`, 'error');
+    } else {
+      state.update.applying = true;
+    }
+    renderSettingsUpdateCard();
+  }
+
+  function renderSettingsUpdateCard() {
+    const st = state.status || {};
+    const chk = state.update.check;
+    const prog = state.update.progress;
+
+    const verEl = qs('set-app-version');
+    if (verEl) {
+      verEl.textContent = st.version ? `v${st.version}` : '-';
+    }
+    const platEl = qs('set-app-platform');
+    if (platEl) {
+      const platLabel = chk?.platform || [st.os, st.arch].filter(Boolean).join('/');
+      platEl.textContent = platLabel || '-';
+    }
+
+    const navBadge = qs('nav-update-badge');
+    if (navBadge) {
+      navBadge.classList.toggle('is-hidden', !chk?.has_update);
+    }
+
+    const badge = qs('set-update-badge');
+    const detail = qs('set-update-detail');
+    const checkBtn = qs('set-check-update-btn');
+    const applyBtn = qs('set-apply-update-btn');
+    const dlBtn = qs('set-download-update-btn');
+
+    if (checkBtn) {
+      checkBtn.disabled = state.update.checking || state.update.applying;
+      checkBtn.textContent = state.update.checking ? '检查中...' : '检查更新';
+    }
+
+    if (badge) {
+      if (state.update.checking) {
+        badge.textContent = '检查中';
+        badge.className = 'badge badge-muted';
+      } else if (chk?.has_update) {
+        badge.textContent = `有新版本 v${chk.remote_version}`;
+        badge.className = 'badge badge-warn';
+      } else if (chk?.remote_version) {
+        badge.textContent = '已是最新';
+        badge.className = 'badge badge-success';
+      } else {
+        badge.textContent = '未检查';
+        badge.className = 'badge badge-muted';
+      }
+    }
+
+    if (detail) {
+      if (chk?.has_update) {
+        const sizeMB = chk.remote_size ? ` · ${(chk.remote_size / (1024 * 1024)).toFixed(1)} MB` : '';
+        detail.textContent = `服务端最新版本：v${chk.remote_version}（${chk.filename || '-'}${sizeMB}）`;
+      } else if (chk?.remote_version) {
+        detail.textContent = `当前 v${st.version || chk.current_version} 已与服务端版本 v${chk.remote_version} 同步`;
+      } else {
+        detail.textContent = '点击「检查更新」获取服务端最新发布版本';
+      }
+    }
+
+    if (applyBtn) {
+      const showApply = Boolean(chk?.has_update && chk?.can_auto_install);
+      applyBtn.classList.toggle('is-hidden', !showApply);
+      applyBtn.disabled = state.update.applying;
+      applyBtn.textContent = state.update.applying ? '更新中...' : '立即更新并重启';
+    }
+    if (dlBtn) {
+      dlBtn.classList.toggle('is-hidden', !chk?.has_update);
+    }
+
+    const progWrap = qs('set-update-progress-wrap');
+    const progBar = qs('set-update-progress-bar');
+    const progText = qs('set-update-progress-text');
+    if (progWrap && progBar && progText) {
+      const showProg = Boolean(prog && prog.status && prog.status !== 'idle');
+      progWrap.classList.toggle('is-hidden', !showProg);
+      if (showProg) {
+        const pct = Math.max(0, Math.min(100, Number(prog.percent || 0)));
+        progBar.style.width = `${pct}%`;
+        progText.textContent = prog.error ? `失败：${prog.error}` : prog.message || prog.status;
+      }
+    }
   }
 
   // =========================================================
@@ -5497,6 +5689,7 @@
 
   function switchAssistantSubTab(subTab) {
     state.assistant.subTab = subTab === 'reports' ? 'reports' : 'chat';
+    qs('tab-assistant')?.classList.toggle('asst-mode-chat', state.assistant.subTab === 'chat');
     document.querySelectorAll('[data-asst-subtab]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.asstSubtab === state.assistant.subTab);
     });

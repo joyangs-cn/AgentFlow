@@ -78,6 +78,7 @@ Commands:
 		Silent:   *silent,
 		Open:     shouldOpen,
 		Tab:      *tab,
+		Version:  Version,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "agent-flow-gui error: %v\n", err)
 		os.Exit(1)

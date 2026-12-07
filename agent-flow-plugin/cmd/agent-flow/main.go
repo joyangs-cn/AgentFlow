@@ -417,6 +417,7 @@ func runGUI(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		Silent:      *silentFlag,
 		Open:        *openFlag,
 		Tab:         *tabFlag,
+		Version:     Version,
 		OpenBrowser: deps.openBrowser,
 		Out:         stdout,
 	}); err != nil {

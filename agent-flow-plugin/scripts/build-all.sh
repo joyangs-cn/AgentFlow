@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DIST_DIR="${PLUGIN_ROOT}/dist"
 VERSION="${VERSION:-0.2.13}"
-LDFLAGS="-s -w -X main.Version=${VERSION}"
+LDFLAGS="-s -w -X main.Version=${VERSION} -X modelreporter/agent-flow/internal/gui.AppVersion=${VERSION}"
 
 rm -rf "${DIST_DIR}"/*
 mkdir -p "${DIST_DIR}"
