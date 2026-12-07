@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PLUGIN_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 DIST_DIR="${PLUGIN_ROOT}/dist"
-VERSION="${VERSION:-0.2.9}"
+VERSION="${VERSION:-0.2.10}"
 LDFLAGS="-s -w -X main.Version=${VERSION}"
 
 rm -rf "${DIST_DIR}"/*

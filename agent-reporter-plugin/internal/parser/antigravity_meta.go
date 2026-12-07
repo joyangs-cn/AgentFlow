@@ -441,14 +441,20 @@ func runSQLiteQueryWithTimeout(sqliteBin, dbPath, query string, jsonMode bool, t
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	args := []string{"-init", "/dev/null", "-readonly"}
+	initScript := "/dev/null"
+	if runtime.GOOS == "windows" {
+		initScript = "NUL"
+	}
+	args := []string{"-init", initScript, "-readonly"}
 	if jsonMode {
 		args = append(args, "-json")
 	} else {
 		args = append(args, "-list", "-noheader", "-separator", "\t")
 	}
 	args = append(args, dbPath, query)
-	return exec.CommandContext(ctx, sqliteBin, args...).Output()
+	cmd := exec.CommandContext(ctx, sqliteBin, args...)
+	configureNoWindowCmd(cmd)
+	return cmd.Output()
 }
 
 func loadSummariesFromSQLiteFiltered(sqliteBin, dbPath, whereClause string, meta *AntigravityMetadata) {

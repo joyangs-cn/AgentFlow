@@ -332,6 +332,10 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, opts Options) (A
 		}
 	}
 
+	if !opts.DryRun && spec.target == TargetCodex {
+		_, _ = ensureCodexHooksFeatureEnabled(filepath.Join(filepath.Dir(cfgPath), "config.toml"), false)
+	}
+
 	if !changed {
 		if extraStatus != "" {
 			res.Status = extraStatus

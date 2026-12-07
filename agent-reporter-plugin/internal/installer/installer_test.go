@@ -1140,3 +1140,62 @@ func TestResolveTargetOverrideAndEnvDetection(t *testing.T) {
 		t.Fatalf("unexpected env override config paths: %+v", res)
 	}
 }
+
+func TestEnsureCodexHooksFeatureEnabled(t *testing.T) {
+	dir := t.TempDir()
+	tomlPath := filepath.Join(dir, "config.toml")
+
+	// 1. Creates missing config.toml with [features]\ncodex_hooks = true
+	changed, err := ensureCodexHooksFeatureEnabled(tomlPath, false)
+	if err != nil || !changed {
+		t.Fatalf("fresh ensureCodexHooksFeatureEnabled failed: changed=%v err=%v", changed, err)
+	}
+	raw, _ := os.ReadFile(tomlPath)
+	if !strings.Contains(string(raw), "[features]") || !strings.Contains(string(raw), "codex_hooks = true") {
+		t.Fatalf("unexpected fresh config.toml:\n%s", string(raw))
+	}
+
+	// 2. Idempotent when codex_hooks = true already exists
+	changed2, err := ensureCodexHooksFeatureEnabled(tomlPath, false)
+	if err != nil || changed2 {
+		t.Fatalf("expected idempotent call, got changed=%v err=%v", changed2, err)
+	}
+
+	// 3. Existing [features] with codex_hooks = false -> flips to true and preserves other lines
+	seedFalse := "model = \"gpt-5-codex\"\n\n[features]\nmemories = true\ncodex_hooks = false\n\n[other]\nk = 1\n"
+	if err := os.WriteFile(tomlPath, []byte(seedFalse), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed3, err := ensureCodexHooksFeatureEnabled(tomlPath, false)
+	if err != nil || !changed3 {
+		t.Fatalf("flip codex_hooks=false failed: changed=%v err=%v", changed3, err)
+	}
+	raw3, _ := os.ReadFile(tomlPath)
+	if !strings.Contains(string(raw3), "memories = true") || !strings.Contains(string(raw3), "codex_hooks = true") || !strings.Contains(string(raw3), "[other]") {
+		t.Fatalf("unexpected updated config.toml:\n%s", string(raw3))
+	}
+
+	// 4. Existing [features] with hooks = true -> no-op
+	seedHooks := "[features]\nhooks = true\n"
+	if err := os.WriteFile(tomlPath, []byte(seedHooks), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed4, err := ensureCodexHooksFeatureEnabled(tomlPath, false)
+	if err != nil || changed4 {
+		t.Fatalf("expected hooks=true preserved without change, got changed=%v err=%v", changed4, err)
+	}
+
+	// 5. Existing config without [features] -> appends [features]\ncodex_hooks = true
+	seedNoFeatures := "model = \"gpt-5-codex\"\n"
+	if err := os.WriteFile(tomlPath, []byte(seedNoFeatures), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed5, err := ensureCodexHooksFeatureEnabled(tomlPath, false)
+	if err != nil || !changed5 {
+		t.Fatalf("append [features] failed: changed=%v err=%v", changed5, err)
+	}
+	raw5, _ := os.ReadFile(tomlPath)
+	if !strings.Contains(string(raw5), "model = \"gpt-5-codex\"") || !strings.Contains(string(raw5), "[features]\ncodex_hooks = true") {
+		t.Fatalf("unexpected appended config.toml:\n%s", string(raw5))
+	}
+}

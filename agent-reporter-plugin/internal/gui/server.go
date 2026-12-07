@@ -364,6 +364,10 @@ func (s *Server) Start(ctx context.Context) error {
 		_ = s.Shutdown(shutCtx)
 	}()
 
+	if !s.skipPersist {
+		s.startCodexWatcher(ctx)
+	}
+
 	s.SyncTrayState()
 	return nil
 }
@@ -2819,10 +2823,15 @@ func (s *Server) handleNotifyConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.triggerLocalConsent(body.SessionKey, body.Title, body.ProjectPath)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) triggerLocalConsent(sessionKey, title, projectPath string) {
 	s.Broadcast("consent_requested", map[string]any{
-		"session_key":  body.SessionKey,
-		"title":        body.Title,
-		"project_path": body.ProjectPath,
+		"session_key":  sessionKey,
+		"title":        title,
+		"project_path": projectPath,
 	})
 	s.notifyStateChanged()
 
@@ -2830,10 +2839,8 @@ func (s *Server) handleNotifyConsent(w http.ResponseWriter, r *http.Request) {
 	t := s.tray
 	s.mu.Unlock()
 	if t != nil {
-		go t.PopupConsent(body.SessionKey, body.Title, body.ProjectPath)
+		go t.PopupConsent(sessionKey, title, projectPath)
 	}
-
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) notifyStateChanged() {
