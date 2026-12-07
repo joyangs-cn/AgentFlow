@@ -1884,28 +1884,82 @@
       .replace(/[\\/]+$/, '');
   }
 
+  function isWindowsPathStr(p) {
+    const t = String(p || '').trim();
+    return /^[a-zA-Z]:/.test(t) || t.startsWith('\\\\') || t.startsWith('//');
+  }
+
+  function normalizePathForCompare(p) {
+    const trimmed = String(p || '').trim();
+    if (!trimmed) return '';
+    const isWin = isWindowsPathStr(trimmed);
+    const unc = trimmed.startsWith('\\\\') || trimmed.startsWith('//');
+    let norm = trimmed.replace(/[\\/]+/g, '/');
+    if (unc && !norm.startsWith('//')) {
+      norm = '/' + norm;
+    }
+    if (norm.length > 1) {
+      norm = norm.replace(/\/+$/, '');
+    }
+    if (isWin && /^[a-zA-Z]:$/.test(norm)) {
+      norm = norm + '/';
+    }
+    return isWin ? norm.toLowerCase() : norm;
+  }
+
+  function isBroadParentRulePath(p) {
+    const cmp = normalizePathForCompare(p);
+    if (!cmp) return false;
+    if (isWindowsPathStr(cmp)) {
+      if (cmp.startsWith('//')) {
+        const parts = cmp.slice(2).split('/').filter(Boolean);
+        return parts.length <= 2;
+      }
+      const parts = cmp.replace(/\/+$/, '').split('/').filter(Boolean);
+      return (
+        parts.length <= 1 ||
+        (parts.length === 2 && parts[1] === 'users') ||
+        (parts.length === 3 && parts[1] === 'users' && parts[2] !== '')
+      );
+    }
+    if (cmp === '/') return true;
+    const parts = cmp.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+    if (parts.length === 1) {
+      return ['root', 'home', 'Users', 'users'].includes(parts[0]);
+    }
+    if (parts.length === 2) {
+      return ['Users', 'users', 'home'].includes(parts[0]) && parts[1] !== '';
+    }
+    return false;
+  }
+
   function resolveProjectPolicyDecision(workspacePath, projectKey, fallbackDecision) {
     const rules = Array.isArray(state.policy?.project_rules) ? state.policy.project_rules : [];
-    const ws = normalizePathForMatch(workspacePath);
-    if (ws) {
+    const pk = String(projectKey || '').trim();
+    const pkLower = pk.toLowerCase();
+    const isExplicitTemp = pkLower === 'general' || pkLower.startsWith('general:');
+    const wsCmp = normalizePathForCompare(workspacePath);
+    if (wsCmp) {
       let best = null;
       let bestLen = -1;
       for (const r of rules) {
-        const rp = normalizePathForMatch(r.path);
-        if (!rp) continue;
-        if (
-          (ws === rp || ws.startsWith(rp + '/') || ws.startsWith(rp + '\\')) &&
-          rp.length > bestLen
-        ) {
+        const rpCmp = normalizePathForCompare(r.path);
+        if (!rpCmp) continue;
+        const matched =
+          isBroadParentRulePath(rpCmp) || isExplicitTemp
+            ? wsCmp === rpCmp
+            : wsCmp === rpCmp || wsCmp.startsWith(rpCmp + '/');
+        if (matched && rpCmp.length > bestLen) {
           best = r;
-          bestLen = rp.length;
+          bestLen = rpCmp.length;
         }
       }
       if (best && best.decision) return best.decision;
     }
-    const pk = String(projectKey || '').trim();
     if (pk) {
-      const matched = rules.find((r) => String(r.project_key || '').trim() === pk);
+      const matched = rules.find(
+        (r) => !normalizePathForMatch(r.path) && String(r.project_key || '').trim() === pk
+      );
       if (matched && matched.decision) return matched.decision;
     }
     return fallbackDecision || '';

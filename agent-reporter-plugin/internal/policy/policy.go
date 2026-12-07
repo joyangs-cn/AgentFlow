@@ -279,6 +279,60 @@ func IsTemporaryProjectKey(pk string) bool {
 	return strings.HasPrefix(strings.ToLower(trimmed), "general:")
 }
 
+func isExplicitTemporaryProjectKey(pk string) bool {
+	trimmed := strings.TrimSpace(pk)
+	if trimmed == "" {
+		return false
+	}
+	return strings.EqualFold(trimmed, "general") || strings.HasPrefix(strings.ToLower(trimmed), "general:")
+}
+
+func isBroadParentRulePath(p string) bool {
+	cp := cleanRulePath(p)
+	if cp == "" {
+		return false
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		if equalRulePath(cp, home) {
+			return true
+		}
+	}
+	if isWindowsPath(cp) {
+		norm := strings.ToLower(strings.ReplaceAll(cp, `\`, `/`))
+		norm = strings.TrimRight(norm, `/`)
+		if strings.HasPrefix(norm, `//`) {
+			parts := strings.Split(strings.TrimPrefix(norm, `//`), `/`)
+			return len(parts) <= 2
+		}
+		parts := strings.Split(norm, `/`)
+		if len(parts) <= 1 {
+			return true
+		}
+		if len(parts) == 2 && parts[1] == "users" {
+			return true
+		}
+		return len(parts) == 3 && parts[1] == "users" && parts[2] != ""
+	}
+	trimmed := strings.TrimRight(cp, `/`)
+	if trimmed == "" {
+		return true
+	}
+	parts := strings.Split(strings.TrimLeft(trimmed, `/`), `/`)
+	if len(parts) == 1 {
+		switch parts[0] {
+		case "root", "home", "Users", "users":
+			return true
+		}
+	}
+	if len(parts) == 2 {
+		switch parts[0] {
+		case "Users", "users", "home":
+			return parts[1] != ""
+		}
+	}
+	return false
+}
+
 // SanitizePolicy strips temporary project keys (like "general") from directory-bound
 // ProjectRules so a path-specific rule never leaks onto unrelated directories or temp sessions.
 func SanitizePolicy(p *Policy) bool {
@@ -467,8 +521,11 @@ func MarkSessionsDeletedRemote(p *Policy, sessionKeys []string, now time.Time) {
 
 // MatchProjectRule finds the best matching project rule using longest path-prefix match
 // on cleaned workspacePath for exact or child directories, falling back to projectKey.
+// Rules targeting broad parent directories (such as a user's home directory or filesystem root)
+// match only exact paths, and explicit temporary sessions never inherit ancestor directory rules.
 func MatchProjectRule(p Policy, workspacePath, projectKey string) (ProjectRule, bool) {
 	ws := cleanRulePath(workspacePath)
+	isExplicitTemp := isExplicitTemporaryProjectKey(projectKey)
 
 	var best ProjectRule
 	bestLen := -1
@@ -479,7 +536,13 @@ func MatchProjectRule(p Policy, workspacePath, projectKey string) (ProjectRule, 
 				continue
 			}
 			rp = cleanRulePath(rp)
-			if isSameOrChildPath(ws, rp) && len(rp) > bestLen {
+			var matched bool
+			if isBroadParentRulePath(rp) || isExplicitTemp {
+				matched = equalRulePath(ws, rp)
+			} else {
+				matched = isSameOrChildPath(ws, rp)
+			}
+			if matched && len(rp) > bestLen {
 				best = r
 				best.Path = rp
 				bestLen = len(rp)

@@ -1,6 +1,6 @@
 {
   "name": "progress-dashboard-server",
-  "version": "0.2.11",
+  "version": "0.2.12",
   "description": "AgentReporter progress dashboard server, REST API, and admin MCP server (zero external dependencies, Node.js v22 ESM + node:sqlite)",
   "type": "module",
   "private": true,

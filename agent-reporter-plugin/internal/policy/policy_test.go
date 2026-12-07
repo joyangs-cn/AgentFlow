@@ -860,3 +860,63 @@ func TestAgentOverridesPersistenceAndSanitize(t *testing.T) {
 		t.Fatalf("expected nil AgentOverrides map after removing last entry, got %+v", loaded.AgentOverrides)
 	}
 }
+
+func TestBroadHomeRuleAndTemporarySessionDoNotLeakToChildren(t *testing.T) {
+	now := time.Date(2026, 12, 7, 11, 40, 0, 0, time.UTC)
+
+	pol := Policy{
+		FrontendEnabled: true,
+		UploadMode:      ModeAsk,
+		ProjectRules: []ProjectRule{
+			{Path: `C:\Users\huoli`, ProjectName: "huoli", Decision: DecisionAllow},
+			{Path: `/Users/alice`, ProjectName: "alice", Decision: DecisionAllow},
+			{Path: `/home/alice`, ProjectName: "alice-linux", Decision: DecisionAllow},
+			{Path: `E:\luoj\codex-project\test`, ProjectName: "test", Decision: DecisionAllow},
+		},
+	}
+
+	// 1. Exact Windows home directory still matches when session cwd is literally C:\Users\huoli.
+	if got := EvaluateHookWithParent(pol, model.AgentClaude, "cc-home", "", `C:\Users\huoli`, "huoli", now); got != ActionAllow {
+		t.Fatalf("expected exact Windows home directory to match ActionAllow, got %q", got)
+	}
+
+	// 2. Codex temporary session inside Documents\Codex\... with Key="general" must NOT inherit C:\Users\huoli.
+	if got := EvaluateHookWithParent(pol, model.AgentCodex, "cx-temp", "", `C:\Users\huoli\Documents\Codex\2026-12-07\hi`, "general", now); got != ActionHoldPending {
+		t.Fatalf("expected temporary Codex session under Windows home to stay ActionHoldPending, got %q", got)
+	}
+
+	// 3. Regular project under Windows home must NOT inherit C:\Users\huoli rule.
+	if got := EvaluateHookWithParent(pol, model.AgentCodex, "cx-repo", "", `C:\Users\huoli\my-new-repo`, "my-new-repo", now); got != ActionHoldPending {
+		t.Fatalf("expected new repo under Windows home to stay ActionHoldPending, got %q", got)
+	}
+
+	// 4. macOS and Linux home directory rules must NOT cascade onto subdirectories.
+	if got := EvaluateHookWithParent(pol, model.AgentCodex, "mac-repo", "", "/Users/alice/repo", "repo", now); got != ActionHoldPending {
+		t.Fatalf("expected macOS subdir under /Users/alice to stay ActionHoldPending, got %q", got)
+	}
+	if got := EvaluateHookWithParent(pol, model.AgentCodex, "lin-repo", "", "/home/alice/repo", "repo", now); got != ActionHoldPending {
+		t.Fatalf("expected Linux subdir under /home/alice to stay ActionHoldPending, got %q", got)
+	}
+
+	// 5. Non-home project directory still matches its own subdirectories for real projects.
+	if got := EvaluateHookWithParent(pol, model.AgentCodex, "cx-proj-sub", "", `E:\luoj\codex-project\test\sub`, "test", now); got != ActionAllow {
+		t.Fatalf("expected non-home project subdirectory to inherit ActionAllow, got %q", got)
+	}
+
+	// 6. Temporary session (Key="general") must NOT inherit ancestor non-home project directory rules.
+	if got := EvaluateHookWithParent(pol, model.AgentCodex, "cx-proj-temp", "", `E:\luoj\codex-project\test\scratch`, "general", now); got != ActionHoldPending {
+		t.Fatalf("expected temporary session inside non-home project dir to stay ActionHoldPending, got %q", got)
+	}
+
+	// 7. Explicit pathless ProjectKey="general" rule still applies to temporary sessions.
+	withGeneralRule := pol
+	UpsertProjectRule(&withGeneralRule, ProjectRule{
+		Path:        "",
+		ProjectKey:  "general",
+		ProjectName: "所有临时会话",
+		Decision:    DecisionAllow,
+	})
+	if got := EvaluateHookWithParent(withGeneralRule, model.AgentCodex, "cx-temp-allowed", "", `C:\Users\huoli\Documents\Codex\2026-12-07\hi`, "general", now); got != ActionAllow {
+		t.Fatalf("expected pathless general rule to allow temporary session, got %q", got)
+	}
+}
