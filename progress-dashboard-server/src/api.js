@@ -360,11 +360,28 @@ function getBaseUrl(req, config) {
 
 function resolveShareMcpPrompts(payload, req, config) {
   if (!payload || typeof payload !== 'object') return payload;
-  const mcpUrl = `${getBaseUrl(req, config)}/mcp`;
-  const patchShare = (share) => {
-    if (share && typeof share.mcp_prompt === 'string') {
-      share.mcp_prompt = share.mcp_prompt.replace('<AgentReporter 服务地址>/mcp', mcpUrl);
+  const baseUrl = getBaseUrl(req, config);
+  const mcpUrl = `${baseUrl}/mcp`;
+  const patchPromptText = (text) =>
+    text
+      .replaceAll('<AgentReporter 服务地址>/mcp', mcpUrl)
+      .replaceAll('<AgentReporter 服务地址>', baseUrl);
+  const patchArtifact = (art) => {
+    if (art && typeof art === 'object' && art.download_path && !art.download_url) {
+      art.download_url = `${baseUrl}${art.download_path}`;
     }
+  };
+  const patchArtifactList = (list) => {
+    if (Array.isArray(list)) {
+      list.forEach(patchArtifact);
+    }
+  };
+  const patchShare = (share) => {
+    if (!share || typeof share !== 'object') return;
+    if (typeof share.mcp_prompt === 'string') {
+      share.mcp_prompt = patchPromptText(share.mcp_prompt);
+    }
+    patchArtifactList(share.artifacts);
   };
   if (Array.isArray(payload.shares)) {
     payload.shares.forEach(patchShare);
@@ -372,8 +389,14 @@ function resolveShareMcpPrompts(payload, req, config) {
   if (payload.share) {
     patchShare(payload.share);
   }
+  if (Array.isArray(payload.relay_chain)) {
+    payload.relay_chain.forEach((step) => patchArtifactList(step?.artifacts));
+  }
+  patchArtifact(payload.artifact);
+  patchArtifactList(payload.artifacts);
+  patchArtifactList(payload.chain_artifacts);
   if (typeof payload.mcp_prompt === 'string') {
-    payload.mcp_prompt = payload.mcp_prompt.replace('<AgentReporter 服务地址>/mcp', mcpUrl);
+    payload.mcp_prompt = patchPromptText(payload.mcp_prompt);
   }
   return payload;
 }
@@ -1520,7 +1543,8 @@ export function createApiHandler({ config, repo }) {
           const uploaded = await parseArtifactUpload(req, sp, config);
           try {
             const artifact = repo.createShareArtifact(shareId, uploaded, { user: auth.user });
-            return sendJson(res, 201, { ok: true, artifact });
+            const mcp_prompt = repo.getShareMcpPrompt(shareId, { user: auth.user });
+            return sendJson(res, 201, resolveShareMcpPrompts({ ok: true, artifact, mcp_prompt }, req, config));
           } catch (err) {
             if (uploaded.temp_file_path) {
               try {
@@ -1534,11 +1558,27 @@ export function createApiHandler({ config, repo }) {
         }
 
         const shareArtifactItemMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)\/artifacts\/([^/]+)$/);
+        if (shareArtifactItemMatch && method === 'GET') {
+          const shareId = decodePathParam(shareArtifactItemMatch[1]);
+          const artifactId = decodePathParam(shareArtifactItemMatch[2]);
+          const result = repo.getShareArtifactContent(
+            shareId,
+            artifactId,
+            {
+              offset: sp.get('offset'),
+              max_chars: sp.get('max_chars'),
+              include_image: sp.get('include_image') !== 'false'
+            },
+            { user: auth.user }
+          );
+          return sendJson(res, 200, resolveShareMcpPrompts(result, req, config));
+        }
         if (method === 'DELETE' && shareArtifactItemMatch) {
           const shareId = decodePathParam(shareArtifactItemMatch[1]);
           const artifactId = decodePathParam(shareArtifactItemMatch[2]);
           const result = repo.deleteShareArtifact(shareId, artifactId, { user: auth.user });
-          return sendJson(res, 200, result);
+          const mcp_prompt = repo.getShareMcpPrompt(shareId, { user: auth.user });
+          return sendJson(res, 200, resolveShareMcpPrompts({ ...result, mcp_prompt }, req, config));
         }
 
         const shareDetailMatch = pathname.match(/^\/api\/v1\/shares\/([^/]+)$/);
@@ -1777,7 +1817,11 @@ export function createApiHandler({ config, repo }) {
             payload && !Array.isArray(payload) && payload.method === 'initialize';
           const sessionId = incomingSessionId || (isInitialize ? crypto.randomUUID() : '');
 
-          const result = await mcp.handlePayload(payload, { scope: mcpScope, user: mcpUser });
+          const result = await mcp.handlePayload(payload, {
+            scope: mcpScope,
+            user: mcpUser,
+            baseUrl: getBaseUrl(req, config)
+          });
           const extraHeaders = sessionId ? { 'Mcp-Session-Id': sessionId } : {};
 
           if (result === null) {

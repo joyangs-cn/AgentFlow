@@ -1217,7 +1217,13 @@ func (c *Client) transferHTTPClient() *http.Client {
 	return c.HTTPClient
 }
 
-func (c *Client) uploadArtifact(ctx context.Context, path string, body io.Reader, meta UploadArtifactMeta) (*ShareArtifact, error) {
+// UploadShareArtifactResult models the response from POST /api/v1/shares/:id/artifacts.
+type UploadShareArtifactResult struct {
+	Artifact  *ShareArtifact `json:"artifact"`
+	MCPPrompt string         `json:"mcp_prompt,omitempty"`
+}
+
+func (c *Client) uploadArtifactDetailed(ctx context.Context, path string, body io.Reader, meta UploadArtifactMeta) (*UploadShareArtifactResult, error) {
 	base := strings.TrimRight(strings.TrimSpace(c.ServerURL), "/")
 	if base == "" {
 		return nil, ErrNoServerURL
@@ -1287,26 +1293,34 @@ func (c *Client) uploadArtifact(ctx context.Context, path string, body io.Reader
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: msg}
 	}
 
-	var wrapped struct {
-		Artifact *ShareArtifact `json:"artifact"`
-	}
+	var wrapped UploadShareArtifactResult
 	if json.Unmarshal(data, &wrapped) == nil && wrapped.Artifact != nil {
-		return wrapped.Artifact, nil
+		return &wrapped, nil
 	}
 	var direct ShareArtifact
 	if err := json.Unmarshal(data, &direct); err != nil {
 		return nil, err
 	}
-	return &direct, nil
+	return &UploadShareArtifactResult{Artifact: &direct}, nil
 }
 
-// UploadShareArtifact streams a deliverable file to POST /api/v1/shares/:id/artifacts.
-func (c *Client) UploadShareArtifact(ctx context.Context, shareID string, body io.Reader, meta UploadArtifactMeta) (*ShareArtifact, error) {
+// UploadShareArtifactDetailed streams a deliverable file to POST /api/v1/shares/:id/artifacts
+// and returns both the created artifact and refreshed mcp_prompt.
+func (c *Client) UploadShareArtifactDetailed(ctx context.Context, shareID string, body io.Reader, meta UploadArtifactMeta) (*UploadShareArtifactResult, error) {
 	id := strings.TrimSpace(shareID)
 	if id == "" {
 		return nil, errors.New("share_id is required")
 	}
-	return c.uploadArtifact(ctx, "/api/v1/shares/"+url.PathEscape(id)+"/artifacts", body, meta)
+	return c.uploadArtifactDetailed(ctx, "/api/v1/shares/"+url.PathEscape(id)+"/artifacts", body, meta)
+}
+
+// UploadShareArtifact streams a deliverable file to POST /api/v1/shares/:id/artifacts.
+func (c *Client) UploadShareArtifact(ctx context.Context, shareID string, body io.Reader, meta UploadArtifactMeta) (*ShareArtifact, error) {
+	res, err := c.UploadShareArtifactDetailed(ctx, shareID, body, meta)
+	if err != nil {
+		return nil, err
+	}
+	return res.Artifact, nil
 }
 
 // DownloadShareArtifact streams GET /api/v1/shares/:id/artifacts/:artifactId/download.
@@ -1395,7 +1409,11 @@ func (c *Client) UploadShareLinkArtifact(ctx context.Context, linkID string, bod
 	if id == "" {
 		return nil, errors.New("link_id is required")
 	}
-	return c.uploadArtifact(ctx, "/api/v1/shares/links/"+url.PathEscape(id)+"/artifacts", body, meta)
+	res, err := c.uploadArtifactDetailed(ctx, "/api/v1/shares/links/"+url.PathEscape(id)+"/artifacts", body, meta)
+	if err != nil {
+		return nil, err
+	}
+	return res.Artifact, nil
 }
 
 // DeleteShareLinkArtifact calls DELETE /api/v1/shares/links/:id/artifacts/:artifactId.

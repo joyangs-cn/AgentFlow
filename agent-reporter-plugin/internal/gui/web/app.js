@@ -117,8 +117,14 @@
       projectName: '',
       agentTypes: [],
       title: '',
+      workspacePath: '',
+      filesTouched: [],
       parentShare: null,
       upstreamConfig: null,
+      mineSessions: [],
+      localArtifacts: [],
+      selectedRelayPaths: new Map(),
+      selectedLinkPaths: new Map(),
       relayFiles: [],
       linkFiles: [],
     },
@@ -2773,7 +2779,17 @@
 
       qs('drawer-remote-share-btn')?.addEventListener('click', () => {
         closeDrawer();
-        openShareModal(sessionId, sess.title || '', sess.project_key || '');
+        openShareModal({
+          shareScope: 'session',
+          sessionId,
+          sessionIds: [sessionId],
+          agentTypes: sess.agent_type ? [sess.agent_type] : [],
+          projectKey: sess.project_key || '',
+          projectName: sess.project_name || '',
+          title: sess.title || '',
+          workspacePath: sess.workspace_path || '',
+          filesTouched: files.map((f) => (typeof f === 'string' ? f : f?.path)).filter(Boolean),
+        });
       });
       qs('drawer-remote-del-btn')?.addEventListener('click', () => {
         closeDrawer();
@@ -2848,20 +2864,26 @@
     if (!resp.ok) {
       throw new Error(data.error || `上传 ${file.name} 失败 (HTTP ${resp.status})`);
     }
-    return data.artifact || data;
+    return {
+      artifact: data.artifact || data,
+      mcp_prompt: data.mcp_prompt || '',
+    };
   }
 
   async function uploadStagedArtifacts(entries, opts) {
     const list = Array.isArray(entries) ? entries : [];
     const uploaded = [];
     const errors = [];
+    let latestMcpPrompt = '';
+    const startIndex = Number(opts.startIndex || 0);
+    const totalCount = Number(opts.totalCount || list.length);
     for (let i = 0; i < list.length; i += 1) {
       const entry = list[i];
       if (typeof opts.onProgress === 'function') {
-        opts.onProgress(i + 1, list.length, entry);
+        opts.onProgress(startIndex + i + 1, totalCount, entry);
       }
       try {
-        const art = await uploadArtifactFile({
+        const res = await uploadArtifactFile({
           endpoint: opts.endpoint,
           idParam: opts.idParam,
           idValue: opts.idValue,
@@ -2870,12 +2892,138 @@
           note: (entry.note || opts.defaultNote || '').trim(),
           roundNumber: opts.roundNumber || 0,
         });
-        uploaded.push(art);
+        uploaded.push(res.artifact);
+        if (res.mcp_prompt) {
+          latestMcpPrompt = res.mcp_prompt;
+        }
       } catch (err) {
         errors.push({ file: entry.file, error: err });
       }
     }
-    return { uploaded, errors };
+    return { uploaded, errors, latestMcpPrompt };
+  }
+
+  async function uploadLocalArtifactPaths(entries, opts) {
+    const list = Array.isArray(entries) ? entries : [];
+    const uploaded = [];
+    const errors = [];
+    let latestMcpPrompt = '';
+    const startIndex = Number(opts.startIndex || 0);
+    const totalCount = Number(opts.totalCount || list.length);
+    for (let i = 0; i < list.length; i += 1) {
+      const entry = list[i];
+      const item = entry.item || entry;
+      if (typeof opts.onProgress === 'function') {
+        opts.onProgress(startIndex + i + 1, totalCount, item);
+      }
+      try {
+        const body = {
+          [opts.idField]: opts.idValue,
+          path: item.path,
+          filename: item.name || '',
+          stage: opts.stage || '',
+          note: (entry.note || opts.defaultNote || '').trim(),
+        };
+        if (opts.roundNumber > 0) {
+          body.round_number = opts.roundNumber;
+        }
+        const data = await apiFetch(opts.endpoint, {
+          method: 'POST',
+          body,
+        });
+        uploaded.push(data.artifact || data);
+        if (data.mcp_prompt) {
+          latestMcpPrompt = data.mcp_prompt;
+        }
+      } catch (err) {
+        errors.push({ file: { name: item.name || item.path }, error: err });
+      }
+    }
+    return { uploaded, errors, latestMcpPrompt };
+  }
+
+  function renderLocalArtifactCandidates({ listId, countId, selectAllBtnId, items, selectedMap, onChange }) {
+    const listEl = qs(listId);
+    const countEl = countId ? qs(countId) : null;
+    const selectAllBtn = selectAllBtnId ? qs(selectAllBtnId) : null;
+    const list = Array.isArray(items) ? items : [];
+    const selectable = list.filter((it) => !it.too_large);
+
+    if (countEl) {
+      countEl.textContent = String(list.length);
+    }
+    const syncSelectAllLabel = () => {
+      if (!selectAllBtn) return;
+      selectAllBtn.disabled = selectable.length === 0;
+      const allSelected = selectable.length > 0 && selectable.every((it) => selectedMap.has(it.path));
+      selectAllBtn.textContent = allSelected ? '取消全选' : '全选可用';
+    };
+    syncSelectAllLabel();
+
+    if (!listEl) return;
+    if (list.length === 0) {
+      listEl.innerHTML = '<div class="muted-meta">未在本机发现该会话的本地产物文件，可在下方手动拖拽或选择文件上传。</div>';
+      return;
+    }
+
+    listEl.innerHTML = list
+      .map((item, idx) => {
+        const checked = !item.too_large && selectedMap.has(item.path);
+        const noteVal = checked ? selectedMap.get(item.path)?.note || '' : '';
+        const srcCls = item.source === 'session_artifact' ? 'badge-source-artifact' : 'badge-source-touched';
+        const srcLabel = item.source_label || (item.source === 'session_artifact' ? '会话产物' : '变更文件');
+        return `
+          <div class="local-artifact-row ${checked ? 'is-selected' : ''}" data-local-art-idx="${idx}">
+            <label class="local-artifact-main">
+              <div class="local-artifact-check-wrap">
+                <input type="checkbox" class="local-artifact-cb" data-local-art-idx="${idx}" ${checked ? 'checked' : ''} ${item.too_large ? 'disabled' : ''} />
+                <div class="local-artifact-info">
+                  <div class="local-artifact-name-line">
+                    <span class="badge ${srcCls}">${escapeHtml(srcLabel)}</span>
+                    <span class="local-artifact-name">${escapeHtml(item.name)}</span>
+                  </div>
+                  <div class="local-artifact-path" title="${escapeHtml(item.path)}">${escapeHtml(item.rel_path || item.path)}</div>
+                </div>
+              </div>
+              <div class="local-artifact-side">
+                <span class="staged-artifact-size">${formatBytes(item.size)}</span>
+                ${item.too_large ? '<span class="badge badge-danger">超过 50MB</span>' : ''}
+              </div>
+            </label>
+            ${
+              checked
+                ? `<input type="text" class="input input-sm local-artifact-note-input" data-local-art-note="${idx}" value="${escapeHtml(noteVal)}" placeholder="产物备注（可选）" />`
+                : ''
+            }
+          </div>
+        `;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.local-artifact-cb').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const idx = Number(cb.dataset.localArtIdx);
+        const item = list[idx];
+        if (!item || item.too_large) return;
+        if (cb.checked) {
+          selectedMap.set(item.path, { item, note: selectedMap.get(item.path)?.note || '' });
+        } else {
+          selectedMap.delete(item.path);
+        }
+        renderLocalArtifactCandidates({ listId, countId, selectAllBtnId, items: list, selectedMap, onChange });
+        if (typeof onChange === 'function') onChange();
+      });
+    });
+
+    listEl.querySelectorAll('[data-local-art-note]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const idx = Number(inp.dataset.localArtNote);
+        const item = list[idx];
+        if (item && selectedMap.has(item.path)) {
+          selectedMap.get(item.path).note = inp.value;
+        }
+      });
+    });
   }
 
   function renderStagedArtifactsList(listId, items, onChange) {
@@ -3095,8 +3243,19 @@
             <input type="file" id="drawer-artifact-files-input" multiple class="is-hidden" />
           </div>
           <div id="drawer-artifact-staged-list" class="staged-artifact-list"></div>
-          <div class="modal-actions-inline" style="margin-top:0;">
+          <div class="row-between" style="margin-top:2px;">
+            <button type="button" id="drawer-scan-local-artifacts-btn" class="btn btn-secondary btn-xs">扫描当前会话本地产物</button>
             <button type="button" id="drawer-artifact-upload-btn" class="btn btn-primary btn-xs" disabled>上传已选产物</button>
+          </div>
+          <div id="drawer-local-artifacts-box" class="local-artifacts-box is-hidden" style="margin-bottom:0;">
+            <div class="local-artifacts-head">
+              <div class="row-gap">
+                <span class="local-artifacts-title">识别到的本地产物</span>
+                <span id="drawer-local-count" class="badge badge-muted">0</span>
+              </div>
+              <button type="button" id="drawer-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+            </div>
+            <div id="drawer-local-artifacts-list" class="local-artifacts-list"></div>
           </div>
         </div>
       </div>
@@ -3381,15 +3540,18 @@
       openDrawer('团队协作分享详情', sh.title || shareId, headerCard + chainHtml + artifactsHtml + detailContentHtml, footer);
 
       const drawerStaged = [];
+      const drawerSelectedLocalPaths = new Map();
+      let drawerLocalItems = [];
       const stageSel = qs('drawer-artifact-stage');
       if (stageSel && sh.stage) {
         stageSel.value = STAGE_LABELS[sh.stage] ? sh.stage : 'general';
       }
       const syncDrawerUploadBtn = () => {
         const upBtn = qs('drawer-artifact-upload-btn');
+        const total = drawerStaged.length + drawerSelectedLocalPaths.size;
         if (upBtn) {
-          upBtn.disabled = drawerStaged.length === 0;
-          upBtn.textContent = drawerStaged.length > 0 ? `上传已选产物 (${drawerStaged.length})` : '上传已选产物';
+          upBtn.disabled = total === 0;
+          upBtn.textContent = total > 0 ? `上传已选产物 (${total})` : '上传已选产物';
         }
       };
       bindArtifactDropzone({
@@ -3400,27 +3562,120 @@
         onChange: syncDrawerUploadBtn,
       });
 
+      const drawerSessionIds = Array.isArray(sh.session_ids) && sh.session_ids.length > 0
+        ? sh.session_ids
+        : sh.session_id
+        ? [sh.session_id]
+        : [];
+      const drawerFilesTouched = Array.isArray(res.files_touched)
+        ? res.files_touched.map((f) => (typeof f === 'string' ? f : f?.path)).filter(Boolean)
+        : [];
+      const drawerWorkspacePath = res.session?.workspace_path || '';
+
+      const renderDrawerLocalList = () => {
+        renderLocalArtifactCandidates({
+          listId: 'drawer-local-artifacts-list',
+          countId: 'drawer-local-count',
+          selectAllBtnId: 'drawer-local-select-all-btn',
+          items: drawerLocalItems,
+          selectedMap: drawerSelectedLocalPaths,
+          onChange: syncDrawerUploadBtn,
+        });
+      };
+
+      qs('drawer-scan-local-artifacts-btn')?.addEventListener('click', async () => {
+        const scanBtn = qs('drawer-scan-local-artifacts-btn');
+        const box = qs('drawer-local-artifacts-box');
+        const listEl = qs('drawer-local-artifacts-list');
+        if (box) box.classList.remove('is-hidden');
+        if (listEl) listEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
+        if (scanBtn) scanBtn.disabled = true;
+        try {
+          const scanRes = await apiFetch('/api/local/sessions/artifacts', {
+            method: 'POST',
+            body: {
+              session_ids: drawerSessionIds,
+              workspace_path: drawerWorkspacePath,
+              files_touched: drawerFilesTouched,
+            },
+          });
+          drawerLocalItems = Array.isArray(scanRes.items) ? scanRes.items : [];
+          const validPaths = new Set(drawerLocalItems.filter((it) => !it.too_large).map((it) => it.path));
+          for (const k of Array.from(drawerSelectedLocalPaths.keys())) {
+            if (!validPaths.has(k)) drawerSelectedLocalPaths.delete(k);
+          }
+          renderDrawerLocalList();
+          syncDrawerUploadBtn();
+        } catch (scanErr) {
+          if (listEl) listEl.innerHTML = `<div class="muted-meta">扫描失败：${escapeHtml(scanErr.message)}</div>`;
+        } finally {
+          if (scanBtn) scanBtn.disabled = false;
+        }
+      });
+
+      qs('drawer-local-select-all-btn')?.addEventListener('click', () => {
+        const selectable = drawerLocalItems.filter((it) => !it.too_large);
+        const allSelected = selectable.length > 0 && selectable.every((it) => drawerSelectedLocalPaths.has(it.path));
+        if (allSelected) {
+          drawerSelectedLocalPaths.clear();
+        } else {
+          selectable.forEach((it) => {
+            if (!drawerSelectedLocalPaths.has(it.path)) {
+              drawerSelectedLocalPaths.set(it.path, { item: it, note: '' });
+            }
+          });
+        }
+        renderDrawerLocalList();
+        syncDrawerUploadBtn();
+      });
+
       qs('drawer-artifact-upload-btn')?.addEventListener('click', async () => {
-        if (drawerStaged.length === 0) return;
+        const localEntries = Array.from(drawerSelectedLocalPaths.values());
+        const total = localEntries.length + drawerStaged.length;
+        if (total === 0) return;
         const upBtn = qs('drawer-artifact-upload-btn');
         const noteVal = qs('drawer-artifact-note')?.value.trim() || '';
         const stageVal = qs('drawer-artifact-stage')?.value || sh.stage || 'general';
         upBtn.disabled = true;
-        const { uploaded, errors } = await uploadStagedArtifacts(drawerStaged, {
-          endpoint: '/api/local/remote/shares/artifacts',
-          idParam: 'share_id',
-          idValue: shareId,
-          stage: stageVal,
-          defaultNote: noteVal,
-          onProgress: (idx, total) => {
-            upBtn.textContent = `上传中 (${idx}/${total})...`;
-          },
-        });
-        if (errors.length > 0) {
-          showToast(`部分产物上传失败 (${errors[0].error.message})`, 'error');
+        const allUploaded = [];
+        const allErrors = [];
+        if (localEntries.length > 0) {
+          const localRes = await uploadLocalArtifactPaths(localEntries, {
+            endpoint: '/api/local/remote/shares/artifacts/from-path',
+            idField: 'share_id',
+            idValue: shareId,
+            stage: stageVal,
+            defaultNote: noteVal,
+            startIndex: 0,
+            totalCount: total,
+            onProgress: (idx, tot) => {
+              upBtn.textContent = `上传中 (${idx}/${tot})...`;
+            },
+          });
+          allUploaded.push(...localRes.uploaded);
+          allErrors.push(...localRes.errors);
         }
-        if (uploaded.length > 0) {
-          showToast(`已成功上传 ${uploaded.length} 个交付产物`, 'success');
+        if (drawerStaged.length > 0) {
+          const stagedRes = await uploadStagedArtifacts(drawerStaged, {
+            endpoint: '/api/local/remote/shares/artifacts',
+            idParam: 'share_id',
+            idValue: shareId,
+            stage: stageVal,
+            defaultNote: noteVal,
+            startIndex: localEntries.length,
+            totalCount: total,
+            onProgress: (idx, tot) => {
+              upBtn.textContent = `上传中 (${idx}/${tot})...`;
+            },
+          });
+          allUploaded.push(...stagedRes.uploaded);
+          allErrors.push(...stagedRes.errors);
+        }
+        if (allErrors.length > 0) {
+          showToast(`部分产物上传失败 (${allErrors[0].error.message})`, 'error');
+        }
+        if (allUploaded.length > 0) {
+          showToast(`已成功上传 ${allUploaded.length} 个交付产物`, 'success');
           await Promise.all([openShareDetailDrawer(shareId), loadReceivedShares(), loadSentSharesAndLinks()]);
         } else {
           syncDrawerUploadBtn();
@@ -3518,6 +3773,61 @@
     state.shareModal.projectKey = cfg.projectKey || '';
     state.shareModal.projectName = cfg.projectName || '';
     state.shareModal.agentTypes = Array.isArray(cfg.agentTypes) ? cfg.agentTypes.slice() : [];
+    state.shareModal.workspacePath = cfg.workspacePath || '';
+    state.shareModal.filesTouched = Array.isArray(cfg.filesTouched) ? cfg.filesTouched.slice() : [];
+  }
+
+  function renderModalLocalArtifactsLists() {
+    renderLocalArtifactCandidates({
+      listId: 'share-relay-local-artifacts-list',
+      countId: 'share-relay-local-count',
+      selectAllBtnId: 'share-relay-local-select-all-btn',
+      items: state.shareModal.localArtifacts,
+      selectedMap: state.shareModal.selectedRelayPaths,
+    });
+    renderLocalArtifactCandidates({
+      listId: 'share-link-local-artifacts-list',
+      countId: 'share-link-local-count',
+      selectAllBtnId: 'share-link-local-select-all-btn',
+      items: state.shareModal.localArtifacts,
+      selectedMap: state.shareModal.selectedLinkPaths,
+    });
+  }
+
+  async function loadModalLocalArtifacts() {
+    const relayListEl = qs('share-relay-local-artifacts-list');
+    const linkListEl = qs('share-link-local-artifacts-list');
+    if (relayListEl) relayListEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
+    if (linkListEl) linkListEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
+    try {
+      const res = await apiFetch('/api/local/sessions/artifacts', {
+        method: 'POST',
+        body: {
+          session_ids: state.shareModal.sessionIds,
+          workspace_path: state.shareModal.workspacePath,
+          files_touched: state.shareModal.filesTouched,
+        },
+      });
+      const items = Array.isArray(res.items) ? res.items : [];
+      state.shareModal.localArtifacts = items;
+      const validPaths = new Set(items.filter((it) => !it.too_large).map((it) => it.path));
+      for (const k of Array.from(state.shareModal.selectedRelayPaths.keys())) {
+        if (!validPaths.has(k)) state.shareModal.selectedRelayPaths.delete(k);
+      }
+      for (const k of Array.from(state.shareModal.selectedLinkPaths.keys())) {
+        if (!validPaths.has(k)) state.shareModal.selectedLinkPaths.delete(k);
+      }
+      renderModalLocalArtifactsLists();
+    } catch (err) {
+      state.shareModal.localArtifacts = [];
+      const errHtml = `<div class="muted-meta">扫描本地产物失败：${escapeHtml(err.message)}</div>`;
+      if (relayListEl) relayListEl.innerHTML = errHtml;
+      if (linkListEl) linkListEl.innerHTML = errHtml;
+      const rBtn = qs('share-relay-local-select-all-btn');
+      const lBtn = qs('share-link-local-select-all-btn');
+      if (rBtn) rBtn.disabled = true;
+      if (lBtn) lBtn.disabled = true;
+    }
   }
 
   async function populateRelaySessionSelect(parentShare, upstreamCfg) {
@@ -3586,7 +3896,18 @@
     const projectKey = opts.projectKey || parentShare?.project_key || '';
     const projectName = opts.projectName || parentShare?.project_name || '';
     const title = opts.title || (parentShare?.title ? `接力：${parentShare.title}` : '');
-    const upstreamCfg = { sessionId: primaryId, sessionIds, shareScope, projectKey, projectName, agentTypes };
+    const workspacePath = opts.workspacePath || '';
+    const filesTouched = Array.isArray(opts.filesTouched) ? opts.filesTouched.filter(Boolean) : [];
+    const upstreamCfg = {
+      sessionId: primaryId,
+      sessionIds,
+      shareScope,
+      projectKey,
+      projectName,
+      agentTypes,
+      workspacePath,
+      filesTouched,
+    };
 
     state.shareModal = {
       sessionId: primaryId,
@@ -3596,9 +3917,14 @@
       projectName,
       agentTypes,
       title,
+      workspacePath,
+      filesTouched,
       parentShare,
       upstreamConfig: upstreamCfg,
       mineSessions: [],
+      localArtifacts: [],
+      selectedRelayPaths: new Map(),
+      selectedLinkPaths: new Map(),
       relayFiles: [],
       linkFiles: [],
     };
@@ -3632,6 +3958,10 @@
       : `会话：${title || primaryId}`;
     qs('share-relay-title').value = title || '';
     qs('share-relay-note').value = '';
+    const resultTitleEl = qs('share-relay-result-title');
+    if (resultTitleEl) {
+      resultTitleEl.textContent = '已创建接力分享！复制下方 MCP 提示词发送给同事：';
+    }
     qs('share-relay-result').classList.add('is-hidden');
     qs('share-link-title').value = opts.title || parentShare?.title || '';
     qs('share-link-note').value = '';
@@ -3647,6 +3977,7 @@
       loadColleaguesForModal(),
       loadExistingSessionLinks(primaryId, sessionIds),
       populateRelaySessionSelect(parentShare, upstreamCfg),
+      loadModalLocalArtifacts(),
     ]);
   }
 
@@ -4253,6 +4584,7 @@
           projectKey: s.project_key || '',
           projectName: s.project_name || s.project_key || '',
           title: s.title || s.session_id,
+          workspacePath: s.workspace_path || '',
         });
         return;
       }
@@ -4263,6 +4595,7 @@
       const defaultTitle = singleProject
         ? `${projectName}（${agentText} · ${picked.length} 个会话）`
         : `多项目会话合集（${agentText} · ${picked.length} 个会话）`;
+      const firstWs = picked.map((s) => s.workspace_path).find(Boolean) || '';
 
       openShareModal({
         shareScope: 'project',
@@ -4272,6 +4605,7 @@
         projectKey,
         projectName,
         title: defaultTitle,
+        workspacePath: firstWs,
       });
     });
     qs('remote-batch-delete-btn')?.addEventListener('click', () => {
@@ -4322,6 +4656,7 @@
           projectKey: shareBtn.dataset.project || s?.project_key || '',
           projectName: s?.project_name || '',
           title: shareBtn.dataset.title || s?.title || '',
+          workspacePath: s?.workspace_path || '',
         });
       }
       const delBtn = ev.target.closest('[data-remote-delete]');
@@ -4417,11 +4752,42 @@
           state.shareModal.projectKey = picked.project_key || '';
           state.shareModal.projectName = picked.project_name || '';
           state.shareModal.agentTypes = picked.agent_type ? [picked.agent_type] : [];
+          state.shareModal.workspacePath = picked.workspace_path || '';
+          state.shareModal.filesTouched = [];
         }
       }
       renderShareBundlePreview();
       loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
+      loadModalLocalArtifacts();
     });
+    qs('share-relay-local-select-all-btn')?.addEventListener('click', () => {
+      const selectable = (state.shareModal.localArtifacts || []).filter((it) => !it.too_large);
+      const selMap = state.shareModal.selectedRelayPaths;
+      const allSelected = selectable.length > 0 && selectable.every((it) => selMap.has(it.path));
+      if (allSelected) {
+        selMap.clear();
+      } else {
+        selectable.forEach((it) => {
+          if (!selMap.has(it.path)) selMap.set(it.path, { item: it, note: '' });
+        });
+      }
+      renderModalLocalArtifactsLists();
+    });
+    qs('share-relay-local-rescan-btn')?.addEventListener('click', () => loadModalLocalArtifacts());
+    qs('share-link-local-select-all-btn')?.addEventListener('click', () => {
+      const selectable = (state.shareModal.localArtifacts || []).filter((it) => !it.too_large);
+      const selMap = state.shareModal.selectedLinkPaths;
+      const allSelected = selectable.length > 0 && selectable.every((it) => selMap.has(it.path));
+      if (allSelected) {
+        selMap.clear();
+      } else {
+        selectable.forEach((it) => {
+          if (!selMap.has(it.path)) selMap.set(it.path, { item: it, note: '' });
+        });
+      }
+      renderModalLocalArtifactsLists();
+    });
+    qs('share-link-local-rescan-btn')?.addEventListener('click', () => loadModalLocalArtifacts());
     bindArtifactDropzone({
       dropzoneId: 'share-relay-dropzone',
       inputId: 'share-relay-files-input',
@@ -4464,26 +4830,76 @@
           body,
         });
         const share = res.share || res;
+        const localEntries = Array.from(state.shareModal.selectedRelayPaths.values());
+        const manualEntries = state.shareModal.relayFiles || [];
+        const totalFiles = localEntries.length + manualEntries.length;
         let uploadedCount = 0;
-        let uploadErrors = [];
-        if (state.shareModal.relayFiles.length > 0 && share.id) {
-          const upRes = await uploadStagedArtifacts(state.shareModal.relayFiles, {
-            endpoint: '/api/local/remote/shares/artifacts',
-            idParam: 'share_id',
-            idValue: share.id,
-            stage: stageVal,
-            onProgress: (idx, total) => {
-              submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
-            },
-          });
-          uploadedCount = upRes.uploaded.length;
-          uploadErrors = upRes.errors;
+        const uploadErrors = [];
+        let latestMcpPrompt = '';
+
+        if (totalFiles > 0 && share.id) {
+          if (localEntries.length > 0) {
+            const localRes = await uploadLocalArtifactPaths(localEntries, {
+              endpoint: '/api/local/remote/shares/artifacts/from-path',
+              idField: 'share_id',
+              idValue: share.id,
+              stage: stageVal,
+              startIndex: 0,
+              totalCount: totalFiles,
+              onProgress: (idx, total) => {
+                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              },
+            });
+            uploadedCount += localRes.uploaded.length;
+            uploadErrors.push(...localRes.errors);
+            if (localRes.latestMcpPrompt) {
+              latestMcpPrompt = localRes.latestMcpPrompt;
+            }
+          }
+          if (manualEntries.length > 0) {
+            const upRes = await uploadStagedArtifacts(manualEntries, {
+              endpoint: '/api/local/remote/shares/artifacts',
+              idParam: 'share_id',
+              idValue: share.id,
+              stage: stageVal,
+              startIndex: localEntries.length,
+              totalCount: totalFiles,
+              onProgress: (idx, total) => {
+                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              },
+            });
+            uploadedCount += upRes.uploaded.length;
+            uploadErrors.push(...upRes.errors);
+            if (upRes.latestMcpPrompt) {
+              latestMcpPrompt = upRes.latestMcpPrompt;
+            }
+          }
+          if (uploadedCount > 0 && !latestMcpPrompt) {
+            try {
+              const detailRes = await apiFetch(
+                `/api/local/remote/shares/detail?share_id=${encodeURIComponent(share.id)}&record_view=false&include_events=false`
+              );
+              latestMcpPrompt = detailRes.mcp_prompt || detailRes.share?.mcp_prompt || '';
+            } catch {
+              // Keep base prompt if detail refresh fails
+            }
+          }
           if (uploadErrors.length === 0) {
+            state.shareModal.selectedRelayPaths.clear();
             state.shareModal.relayFiles = [];
+            renderModalLocalArtifactsLists();
             renderStagedArtifactsList('share-relay-staged-list', state.shareModal.relayFiles);
           }
         }
-        qs('share-mcp-prompt-out').textContent = share.mcp_prompt || '分享创建成功';
+        const finalMcpPrompt = latestMcpPrompt || share.mcp_prompt || '分享创建成功';
+        const resultTitleEl = qs('share-relay-result-title');
+        if (resultTitleEl) {
+          resultTitleEl.textContent =
+            uploadedCount > 0
+              ? `已创建接力分享（已随附 ${uploadedCount} 个产物，下方 MCP 提示词已包含产物读取指引）：`
+              : '已创建接力分享！复制下方 MCP 提示词发送给同事：';
+        }
+        qs('share-mcp-prompt-out').textContent = finalMcpPrompt;
         qs('share-relay-result').classList.remove('is-hidden');
         if (uploadErrors.length > 0) {
           showToast(`分享已创建，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
@@ -4527,22 +4943,47 @@
           },
         });
         const link = res.link || res;
+        const localEntries = Array.from(state.shareModal.selectedLinkPaths.values());
+        const manualEntries = state.shareModal.linkFiles || [];
+        const totalFiles = localEntries.length + manualEntries.length;
         let uploadedCount = 0;
-        let uploadErrors = [];
-        if (state.shareModal.linkFiles.length > 0 && link.id) {
-          const upRes = await uploadStagedArtifacts(state.shareModal.linkFiles, {
-            endpoint: '/api/local/remote/share-links/artifacts',
-            idParam: 'link_id',
-            idValue: link.id,
-            stage: qs('share-relay-stage')?.value || 'general',
-            onProgress: (idx, total) => {
-              submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
-            },
-          });
-          uploadedCount = upRes.uploaded.length;
-          uploadErrors = upRes.errors;
+        const uploadErrors = [];
+        const stageVal = qs('share-relay-stage')?.value || 'general';
+        if (totalFiles > 0 && link.id) {
+          if (localEntries.length > 0) {
+            const localRes = await uploadLocalArtifactPaths(localEntries, {
+              endpoint: '/api/local/remote/share-links/artifacts/from-path',
+              idField: 'link_id',
+              idValue: link.id,
+              stage: stageVal,
+              startIndex: 0,
+              totalCount: totalFiles,
+              onProgress: (idx, total) => {
+                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              },
+            });
+            uploadedCount += localRes.uploaded.length;
+            uploadErrors.push(...localRes.errors);
+          }
+          if (manualEntries.length > 0) {
+            const upRes = await uploadStagedArtifacts(manualEntries, {
+              endpoint: '/api/local/remote/share-links/artifacts',
+              idParam: 'link_id',
+              idValue: link.id,
+              stage: stageVal,
+              startIndex: localEntries.length,
+              totalCount: totalFiles,
+              onProgress: (idx, total) => {
+                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              },
+            });
+            uploadedCount += upRes.uploaded.length;
+            uploadErrors.push(...upRes.errors);
+          }
           if (uploadErrors.length === 0) {
+            state.shareModal.selectedLinkPaths.clear();
             state.shareModal.linkFiles = [];
+            renderModalLocalArtifactsLists();
             renderStagedArtifactsList('share-link-staged-list', state.shareModal.linkFiles);
           }
         }

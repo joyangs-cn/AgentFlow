@@ -118,6 +118,15 @@ function createRemoteService(serverUrl, adminApiKey) {
         body: payload
       });
       return res?.share || res;
+    },
+    getShareArtifactContent(shareId, artifactId, { offset, max_chars, include_image } = {}) {
+      return requestJson(
+        `/api/v1/shares/${encodeURIComponent(shareId)}/artifacts/${encodeURIComponent(artifactId)}${qs({
+          offset,
+          max_chars,
+          include_image: include_image === false ? 'false' : ''
+        })}`
+      );
     }
   };
 }
@@ -173,7 +182,9 @@ function startStdioServer() {
       }
 
       try {
-        const res = await mcp.handlePayload(msg);
+        const res = await mcp.handlePayload(msg, {
+          baseUrl: serverUrl ? serverUrl.replace(/\/+$/, '') : ''
+        });
         if (res !== null) {
           writeStdoutJson(res);
         }

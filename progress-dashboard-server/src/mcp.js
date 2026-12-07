@@ -224,7 +224,7 @@ export const MCP_TOOLS = [
   {
     name: 'get_shared_session',
     description:
-      '读取指定会话分享的完整上下文：包括交接说明、协作接力链、结构化记忆简报（memory_brief）、涉及文件与完整对话脉络，便于在本机 AI 助手中直接吸收形成记忆并接力下游工作。',
+      '读取指定会话分享的完整上下文：包括交接说明、协作接力链、交付产物清单（artifacts / chain_artifacts）、结构化记忆简报（memory_brief）、涉及文件与完整对话脉络，便于在本机 AI 助手中直接吸收形成记忆并接力下游工作。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -313,6 +313,41 @@ export const MCP_TOOLS = [
       required: ['session_id'],
       additionalProperties: false
     }
+  },
+  {
+    name: 'get_shared_artifact',
+    description:
+      '读取会话分享中随附的交付产物内容：文本/文档/代码类产物返回完整正文（支持 offset 分段读取），图片产物返回图像与下载信息，二进制大文件返回元数据与带鉴权的 download_url。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        share_id: {
+          type: 'string',
+          description: '分享 ID（例如 shr_xxxxxxxx）'
+        },
+        artifact_id: {
+          type: 'string',
+          description: '交付产物 ID（例如 art_xxxxxxxx），可在 get_shared_session 返回的 artifacts / chain_artifacts 或交接提示词中查看'
+        },
+        offset: {
+          type: 'integer',
+          description: '可选：文本内容读取起始字符偏移（默认 0）',
+          minimum: 0
+        },
+        max_chars: {
+          type: 'integer',
+          description: '可选：单次读取最大字符数（默认 65536，范围 1000-200000）',
+          minimum: 1000,
+          maximum: 200000
+        },
+        include_image: {
+          type: 'boolean',
+          description: '可选：若产物为图片（≤ 4MB），是否在 MCP 结果中直接内联返回图像内容（默认 true）'
+        }
+      },
+      required: ['share_id', 'artifact_id'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -346,6 +381,49 @@ function toolTextResponse(data, isError = false) {
     res.structuredContent = data;
   }
   return res;
+}
+
+function hydrateMcpShareUrls(data, baseUrl) {
+  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+  if (!cleanBase || !data || typeof data !== 'object') {
+    return data;
+  }
+  const mcpUrl = `${cleanBase}/mcp`;
+  const patchPrompt = (text) =>
+    text
+      .replaceAll('<AgentReporter 服务地址>/mcp', mcpUrl)
+      .replaceAll('<AgentReporter 服务地址>', cleanBase);
+  const patchArtifact = (art) => {
+    if (art && typeof art === 'object' && art.download_path && !art.download_url) {
+      art.download_url = `${cleanBase}${art.download_path}`;
+    }
+  };
+  const patchArtifactList = (list) => {
+    if (Array.isArray(list)) list.forEach(patchArtifact);
+  };
+  const patchShare = (share) => {
+    if (!share || typeof share !== 'object') return;
+    if (typeof share.mcp_prompt === 'string') {
+      share.mcp_prompt = patchPrompt(share.mcp_prompt);
+    }
+    patchArtifactList(share.artifacts);
+  };
+  if (Array.isArray(data.shares)) {
+    data.shares.forEach(patchShare);
+  }
+  if (data.share) {
+    patchShare(data.share);
+  }
+  if (Array.isArray(data.relay_chain)) {
+    data.relay_chain.forEach((step) => patchArtifactList(step?.artifacts));
+  }
+  patchArtifact(data.artifact);
+  patchArtifactList(data.artifacts);
+  patchArtifactList(data.chain_artifacts);
+  if (typeof data.mcp_prompt === 'string') {
+    data.mcp_prompt = patchPrompt(data.mcp_prompt);
+  }
+  return data;
 }
 
 /**
@@ -439,7 +517,7 @@ export function createMcpHandler(service) {
           },
           { user: context?.user }
         );
-        return toolTextResponse(data);
+        return toolTextResponse(hydrateMcpShareUrls(data, context?.baseUrl));
       }
       case 'get_shared_session': {
         const shareId = String(args.share_id ?? '').trim();
@@ -456,7 +534,7 @@ export function createMcpHandler(service) {
             },
             { user: context?.user }
           );
-          return toolTextResponse(data);
+          return toolTextResponse(hydrateMcpShareUrls(data, context?.baseUrl));
         } catch (err) {
           if (err?.statusCode && err.statusCode < 500) {
             return toolTextResponse(err.message, true);
@@ -504,6 +582,45 @@ export function createMcpHandler(service) {
             },
             { user: context?.user, scope: context?.scope }
           );
+          if (data && typeof data === 'object' && context?.baseUrl) {
+            hydrateMcpShareUrls({ share: data }, context.baseUrl);
+          }
+          return toolTextResponse(data);
+        } catch (err) {
+          if (err?.statusCode && err.statusCode < 500) {
+            return toolTextResponse(err.message, true);
+          }
+          throw err;
+        }
+      }
+      case 'get_shared_artifact': {
+        const shareId = String(args.share_id ?? '').trim();
+        const artifactId = String(args.artifact_id ?? '').trim();
+        if (!shareId || !artifactId) {
+          return toolTextResponse('参数 share_id 和 artifact_id 不能为空', true);
+        }
+        try {
+          const raw = await service.getShareArtifactContent(
+            shareId,
+            artifactId,
+            {
+              offset: args.offset,
+              max_chars: args.max_chars,
+              include_image: args.include_image !== false
+            },
+            { user: context?.user }
+          );
+          const data = hydrateMcpShareUrls(raw, context?.baseUrl);
+          if (data && data.image_base64 && data.image_mime_type) {
+            const { image_base64, image_mime_type, ...textMeta } = data;
+            const res = toolTextResponse(textMeta);
+            res.content.push({
+              type: 'image',
+              data: image_base64,
+              mimeType: image_mime_type
+            });
+            return res;
+          }
           return toolTextResponse(data);
         } catch (err) {
           if (err?.statusCode && err.statusCode < 500) {

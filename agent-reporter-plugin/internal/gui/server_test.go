@@ -1178,11 +1178,14 @@ func TestRemoteOverviewForwardsParams(t *testing.T) {
 }
 
 func TestEnrichShareMCPPrompt(t *testing.T) {
-	basePrompt := "【AgentReporter MCP 调用配置】\n- MCP 地址（Streamable HTTP）：<AgentReporter 服务地址>/mcp\n- 认证请求头：Authorization: Bearer <你的个人 API Key (mr_pat_...)>\n\n请调用 AgentReporter MCP 工具 get_shared_session(share_id=\"shr_1\")"
+	basePrompt := "【AgentReporter MCP 调用配置】\n- MCP 地址（Streamable HTTP）：<AgentReporter 服务地址>/mcp\n- 认证请求头：Authorization: Bearer <你的个人 API Key (mr_pat_...)>\n\n请调用 AgentReporter MCP 工具 get_shared_session(share_id=\"shr_1\")\n下载：<AgentReporter 服务地址>/api/v1/shares/shr_1/artifacts/art_1/download"
 
 	recipientOut := enrichShareMCPPrompt(basePrompt, "https://mr.example.com/", "mr_pat_recipient_123", true)
 	if !strings.Contains(recipientOut, "https://mr.example.com/mcp") {
 		t.Fatalf("expected MCP URL in recipient prompt, got: %s", recipientOut)
+	}
+	if !strings.Contains(recipientOut, "https://mr.example.com/api/v1/shares/shr_1/artifacts/art_1/download") {
+		t.Fatalf("expected artifact download URL resolved in recipient prompt, got: %s", recipientOut)
 	}
 	if !strings.Contains(recipientOut, "Authorization: Bearer mr_pat_recipient_123") {
 		t.Fatalf("expected recipient API key in prompt, got: %s", recipientOut)
@@ -1191,6 +1194,9 @@ func TestEnrichShareMCPPrompt(t *testing.T) {
 	sharerOut := enrichShareMCPPrompt(basePrompt, "https://mr.example.com/", "mr_pat_sharer_secret", false)
 	if strings.Contains(sharerOut, "mr_pat_sharer_secret") {
 		t.Fatalf("sharer API key must not leak in prompt, got: %s", sharerOut)
+	}
+	if !strings.Contains(sharerOut, "https://mr.example.com/api/v1/shares/shr_1/artifacts/art_1/download") {
+		t.Fatalf("expected artifact download URL resolved in sharer prompt, got: %s", sharerOut)
 	}
 	if !strings.Contains(sharerOut, "Authorization: Bearer <你的个人 API Key (mr_pat_...)>") {
 		t.Fatalf("expected placeholder API key in sharer prompt, got: %s", sharerOut)
@@ -1673,5 +1679,188 @@ func TestAgentDetectionConfigPickPathAndInstallGating(t *testing.T) {
 	code, pickRes := doReq(http.MethodPost, "/api/local/agents/pick-path", map[string]any{"kind": "dir", "title": "选择目录"})
 	if code != http.StatusOK || pickRes["path"] != "/custom/picked/dir" {
 		t.Fatalf("pick-path failed: status=%d body=%v", code, pickRes)
+	}
+}
+
+func TestLocalSessionArtifactsDiscoveryAndFromPathUpload(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	workspace := filepath.Join(t.TempDir(), "demo-repo")
+	if err := os.MkdirAll(filepath.Join(workspace, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Antigravity brain dir for conv-art-1
+	convID := "conv-art-1"
+	brainDir := filepath.Join(userHome, ".gemini", "antigravity", "brain", convID)
+	if err := os.MkdirAll(filepath.Join(brainDir, ".system_generated", "logs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(brainDir, "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	planFile := filepath.Join(brainDir, "plan.md")
+	chartFile := filepath.Join(brainDir, "scratch", "chart.png")
+	touchedSpec := filepath.Join(workspace, "docs", "api-spec.md")
+	gitConfig := filepath.Join(workspace, ".git", "config")
+	emptyFile := filepath.Join(workspace, "empty.txt")
+
+	_ = os.WriteFile(filepath.Join(brainDir, ".system_generated", "logs", "transcript.jsonl"), []byte(`{"role":"user","text":"hi"}`+"\n"), 0o644)
+	_ = os.WriteFile(planFile, []byte("# Implementation Plan\n\nDetails here.\n"), 0o644)
+	_ = os.WriteFile(chartFile, []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}, 0o644)
+	_ = os.WriteFile(filepath.Join(brainDir, "plan.md.metadata.json"), []byte(`{}`), 0o644)
+	_ = os.WriteFile(filepath.Join(brainDir, "plan.md.resolved.0"), []byte("old"), 0o644)
+	_ = os.WriteFile(filepath.Join(brainDir, ".hidden"), []byte("secret"), 0o644)
+	_ = os.WriteFile(touchedSpec, []byte("# API Spec\n"), 0o644)
+	_ = os.WriteFile(gitConfig, []byte("[core]\n"), 0o644)
+	_ = os.WriteFile(emptyFile, nil, 0o644)
+
+	var (
+		gotShareBody  string
+		gotShareQuery string
+		gotLinkBody   string
+		gotLinkQuery  string
+	)
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/shares/shr_1/artifacts":
+			raw, _ := io.ReadAll(r.Body)
+			gotShareBody = string(raw)
+			gotShareQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"artifact": map[string]any{
+					"id":        "art_from_path_1",
+					"share_id":  "shr_1",
+					"file_name": r.URL.Query().Get("filename"),
+					"mime_type": r.URL.Query().Get("mime_type"),
+					"file_size": len(raw),
+				},
+				"mcp_prompt": "【AgentReporter MCP 调用配置】\n- MCP 地址（Streamable HTTP）：<AgentReporter 服务地址>/mcp\n- 认证请求头：Authorization: Bearer <你的个人 API Key (mr_pat_...)>\n\n随附 plan.md · 下载：<AgentReporter 服务地址>/api/v1/shares/shr_1/artifacts/art_from_path_1/download",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/shares/links/lnk_1/artifacts":
+			raw, _ := io.ReadAll(r.Body)
+			gotLinkBody = string(raw)
+			gotLinkQuery = r.URL.RawQuery
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true,
+				"artifact": map[string]any{
+					"id":        "art_link_path_1",
+					"link_id":   "lnk_1",
+					"file_name": r.URL.Query().Get("filename"),
+					"file_size": len(raw),
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_sharer_secret",
+		Org:       "nebula",
+		Employee:  model.Employee{ID: "emp-1", Name: "Alice"},
+	})
+
+	srv, err := NewServer(Options{
+		HomeDir:              homeDir,
+		UserHome:             userHome,
+		Token:                "test-local-token-from-path",
+		SkipPersistGUIConfig: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	postJSON := func(path string, body any) (int, map[string]any) {
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Local-Token", srv.Token())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Discover local session artifacts + touched files
+	code, disc := postJSON("/api/local/sessions/artifacts", map[string]any{
+		"session_ids":    []string{convID},
+		"workspace_path": workspace,
+		"files_touched":  []string{"docs/api-spec.md", "docs/missing.md", ".git/config", planFile},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("discover artifacts status=%d body=%v", code, disc)
+	}
+	rawItems, _ := disc["items"].([]any)
+	if len(rawItems) != 3 {
+		t.Fatalf("expected 3 discovered items (plan.md, chart.png, api-spec.md), got %d: %+v", len(rawItems), rawItems)
+	}
+	first := rawItems[0].(map[string]any)
+	second := rawItems[1].(map[string]any)
+	third := rawItems[2].(map[string]any)
+	if first["source"] != "session_artifact" || second["source"] != "session_artifact" || third["source"] != "touched_file" {
+		t.Fatalf("expected session_artifact sorted before touched_file, got: %v, %v, %v", first["source"], second["source"], third["source"])
+	}
+	if third["rel_path"] != "docs/api-spec.md" {
+		t.Fatalf("expected touched_file rel_path docs/api-spec.md, got %v", third["rel_path"])
+	}
+
+	// 2. Upload share artifact from path -> streams bytes + returns enriched mcp_prompt without leaking sharer PAT
+	code, upShare := postJSON("/api/local/remote/shares/artifacts/from-path", map[string]any{
+		"share_id": "shr_1",
+		"path":     planFile,
+		"stage":    "product",
+		"note":     "核心方案",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("share from-path status=%d body=%v", code, upShare)
+	}
+	if !strings.Contains(gotShareBody, "# Implementation Plan") || !strings.Contains(gotShareQuery, "filename=plan.md") || !strings.Contains(gotShareQuery, "mime_type=text%2Fmarkdown") {
+		t.Fatalf("unexpected remote upload body=%q query=%q", gotShareBody, gotShareQuery)
+	}
+	mcpPrompt, _ := upShare["mcp_prompt"].(string)
+	if !strings.Contains(mcpPrompt, remoteSrv.URL+"/mcp") || !strings.Contains(mcpPrompt, remoteSrv.URL+"/api/v1/shares/shr_1/artifacts/art_from_path_1/download") {
+		t.Fatalf("expected enriched URLs in mcp_prompt, got: %s", mcpPrompt)
+	}
+	if strings.Contains(mcpPrompt, "mr_pat_sharer_secret") {
+		t.Fatalf("sharer API key leaked into mcp_prompt: %s", mcpPrompt)
+	}
+
+	// 3. Upload share-link artifact from path
+	code, _ = postJSON("/api/local/remote/share-links/artifacts/from-path", map[string]any{
+		"link_id": "lnk_1",
+		"path":    touchedSpec,
+		"stage":   "dev",
+	})
+	if code != http.StatusCreated || !strings.Contains(gotLinkBody, "# API Spec") || !strings.Contains(gotLinkQuery, "filename=api-spec.md") {
+		t.Fatalf("share-link from-path failed: status=%d body=%q query=%q", code, gotLinkBody, gotLinkQuery)
+	}
+
+	// 4. Path validation error cases
+	if c, _ := postJSON("/api/local/remote/shares/artifacts/from-path", map[string]any{"share_id": "shr_1", "path": "relative.md"}); c != http.StatusBadRequest {
+		t.Fatalf("expected 400 for relative path, got %d", c)
+	}
+	if c, _ := postJSON("/api/local/remote/shares/artifacts/from-path", map[string]any{"share_id": "shr_1", "path": brainDir}); c != http.StatusBadRequest {
+		t.Fatalf("expected 400 for directory path, got %d", c)
+	}
+	if c, _ := postJSON("/api/local/remote/shares/artifacts/from-path", map[string]any{"share_id": "shr_1", "path": filepath.Join(workspace, "does-not-exist.md")}); c != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing file, got %d", c)
+	}
+	if c, _ := postJSON("/api/local/remote/shares/artifacts/from-path", map[string]any{"share_id": "shr_1", "path": emptyFile}); c != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty file, got %d", c)
 	}
 }

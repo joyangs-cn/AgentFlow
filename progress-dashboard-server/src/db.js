@@ -4376,12 +4376,21 @@ export function openDatabase(dbPath, options = {}) {
     };
   }
 
-  function buildMcpHandoffPrompt(share, { mcpUrl = '', apiKey = '' } = {}) {
+  function formatArtifactSizeBrief(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${Math.round(n)} B`;
+  }
+
+  function buildMcpHandoffPrompt(share, { mcpUrl = '', apiKey = '', artifacts = [], chainArtifacts = [] } = {}) {
     const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
     const sids = resolveShareSessionIds(share);
     const scopeHint =
       sids.length > 1 || share.share_scope === 'project' ? `（项目范围，共 ${sids.length} 个会话）` : '';
     const endpoint = String(mcpUrl || '').trim() || '<AgentReporter 服务地址>/mcp';
+    const baseUrl = endpoint.endsWith('/mcp') ? endpoint.slice(0, -4) : '<AgentReporter 服务地址>';
     const token = String(apiKey || '').trim() || '<你的个人 API Key (mr_pat_...)>';
     const header = [
       '【AgentReporter MCP 调用配置】',
@@ -4389,7 +4398,46 @@ export function openDatabase(dbPath, options = {}) {
       `- 认证请求头：Authorization: Bearer ${token}`,
       `- 调用方式：优先使用已配置的 agent-reporter MCP 工具；若未配置，请直接向上述 MCP 地址发送 POST 请求（JSON-RPC 2.0 tools/call，携带 Authorization: Bearer ${token} 与 Content-Type: application/json），或在 MCP 配置中添加该 serverUrl 与认证头。`
     ].join('\n');
-    const body = `请调用 AgentReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
+
+    const effectiveArtifacts =
+      Array.isArray(chainArtifacts) && chainArtifacts.length > 0
+        ? chainArtifacts
+        : Array.isArray(artifacts)
+        ? artifacts
+        : [];
+
+    if (effectiveArtifacts.length === 0) {
+      const body = `请调用 AgentReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；由于会话记录仅保存提问（prompt）与模型文本输出，若该分享后续追加或包含交付产物（artifacts / chain_artifacts），请一并调用 get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") 或通过下载地址获取；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
+      return `${header}\n\n${body}`;
+    }
+
+    const maxListed = 10;
+    const artifactLines = effectiveArtifacts.slice(0, maxListed).map((art) => {
+      const artStage = art.stage_label || SHARE_STAGES[art.stage]?.label || art.stage || '协作';
+      const dlPath = `/api/v1/shares/${encodeURIComponent(share.id)}/artifacts/${encodeURIComponent(art.id)}/download`;
+      const notePart = art.note ? `，说明：${art.note}` : '';
+      return `- ${art.file_name} (artifact_id="${art.id}", ${formatArtifactSizeBrief(art.file_size)}, 阶段：${artStage}${notePart}) · 下载：${baseUrl}${dlPath}`;
+    });
+    if (effectiveArtifacts.length > maxListed) {
+      artifactLines.push(
+        `- ...其余 ${effectiveArtifacts.length - maxListed} 个产物请在调用 get_shared_session 后查看完整 chain_artifacts 清单`
+      );
+    }
+
+    const body = [
+      `请调用 AgentReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话。`,
+      `由于会话记录仅保存提问（prompt）与模型文本输出，本次流转额外随附了 ${effectiveArtifacts.length} 个本地交付产物，请务必一并读取核对后再形成工作记忆：`,
+      '',
+      `【随附会话交付产物（共 ${effectiveArtifacts.length} 个）】`,
+      ...artifactLines,
+      '',
+      '【产物读取与下载方式】',
+      `- 文本 / 文档 / 代码类产物：调用 get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") 直接读取完整内容（大文件支持通过 offset 分段读取）。`,
+      `- 图片 / PDF / 压缩包等二进制产物：可调用 get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>")（图片支持直接返回图像），或携带请求头 Authorization: Bearer ${token} 对上述下载地址发起 GET 请求下载到本地工作区。`,
+      '',
+      `吸收上下文与随附产物后，请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要（含已核对的关键产物要点）") 发送记忆回执。`
+    ].join('\n');
+
     return `${header}\n\n${body}`;
   }
 
@@ -4426,12 +4474,16 @@ export function openDatabase(dbPath, options = {}) {
     if (Array.isArray(chainArtifacts) && chainArtifacts.length > 0) {
       lines.push(`## 协作交付物与附件（共 ${chainArtifacts.length} 个）`);
       for (const art of chainArtifacts.slice(0, 30)) {
+        const dlTarget = art.download_url || art.download_path || '';
         lines.push(
-          `- **Round ${art.round_number} · ${art.stage_label || art.stage}** \`${art.file_name}\` (${art.file_size} bytes, ${art.mime_type}) — 上传人：${art.uploaded_by_name || art.uploaded_by_username || '同事'}${art.note ? `；说明：${art.note}` : ''} · 下载：\`${art.download_path || ''}\``
+          `- **Round ${art.round_number} · ${art.stage_label || art.stage}** \`${art.file_name}\` (artifact_id=\`${art.id}\`, ${art.file_size} bytes, ${art.mime_type}) — 上传人：${art.uploaded_by_name || art.uploaded_by_username || '同事'}${art.note ? `；说明：${art.note}` : ''} · 下载：\`${dlTarget}\``
         );
         if (art.text_preview) {
           const snippet = String(art.text_preview).slice(0, 1200).trim();
           lines.push('  ```', snippet, '  ```');
+        }
+        if (!art.text_preview || String(art.text_preview).includes('...(truncated)') || Number(art.file_size || 0) > 1200) {
+          lines.push(`  - 读取完整内容：\`get_shared_artifact(share_id="${share.id}", artifact_id="${art.id}")\``);
         }
       }
       lines.push('');
@@ -4469,11 +4521,18 @@ export function openDatabase(dbPath, options = {}) {
       lines.push('');
     });
 
+    lines.push('## AI 接力记忆指引');
+    lines.push('1. 请将上述需求目标、设计决策、接口约定、已实现边界及交接说明内化为当前会话的上下文记忆。');
+    let nextStep = 2;
+    if (Array.isArray(chainArtifacts) && chainArtifacts.length > 0) {
+      lines.push(
+        `${nextStep}. 注意：会话记录仅包含提问（prompt）与模型文本输出；请务必调用 \`get_shared_artifact(share_id="${share.id}", artifact_id="...")\` 读取随附的 ${chainArtifacts.length} 个交付产物（文本支持分段读取，图片可直接查看；其他二进制文件可通过下载地址携带 API Key 下载），并将关键产物结论一并纳入工作记忆。`
+      );
+      nextStep += 1;
+    }
     lines.push(
-      '## AI 接力记忆指引',
-      '1. 请将上述需求目标、设计决策、接口约定、已实现边界及交接说明内化为当前会话的上下文记忆。',
-      '2. 若用户需要继续推进下游工作，请直接承接该背景开展下一步任务，无需重复向同事口头对齐。',
-      `3. 完成吸收后，建议调用 \`acknowledge_shared_session(share_id="${share.id}", memory_note="...")\` 回传接力记忆摘要。`
+      `${nextStep}. 若用户需要继续推进下游工作，请直接承接该背景开展下一步任务，无需重复向同事口头对齐。`,
+      `${nextStep + 1}. 完成吸收后，建议调用 \`acknowledge_shared_session(share_id="${share.id}", memory_note="...")\` 回传接力记忆摘要。`
     );
 
     return lines.join('\n');
@@ -4580,6 +4639,7 @@ export function openDatabase(dbPath, options = {}) {
     };
 
     const artifactsByShare = new Map();
+    const chainArtifactListByRoot = new Map();
     const chainArtifactsByRoot = new Map();
     if (rootIds.length > 0) {
       const rootPh = rootIds.map(() => '?').join(', ');
@@ -4612,6 +4672,8 @@ export function openDatabase(dbPath, options = {}) {
         const rk = ar.root_share_id || ar.share_id;
         if (rk) {
           chainArtifactsByRoot.set(rk, (chainArtifactsByRoot.get(rk) || 0) + 1);
+          if (!chainArtifactListByRoot.has(rk)) chainArtifactListByRoot.set(rk, []);
+          chainArtifactListByRoot.get(rk).push(hydrated);
         }
       }
     }
@@ -4675,7 +4737,10 @@ export function openDatabase(dbPath, options = {}) {
         artifact_count: shareArts.length,
         chain_artifact_count: chainArtifactsByRoot.get(rootId) || shareArts.length,
         artifacts: shareArts,
-        mcp_prompt: buildMcpHandoffPrompt(row),
+        mcp_prompt: buildMcpHandoffPrompt(row, {
+          artifacts: shareArts,
+          chainArtifacts: chainArtifactListByRoot.get(rootId) || shareArts
+        }),
         session_stats: {
           total_events: Number(stat.total_events || 0),
           total_tokens: Number(stat.total_tokens || 0),
@@ -5560,6 +5625,12 @@ export function openDatabase(dbPath, options = {}) {
       chainArtifacts: chain_artifacts
     });
 
+    const mcp_prompt = buildMcpHandoffPrompt(row, {
+      artifacts,
+      chainArtifacts: chain_artifacts
+    });
+    share.mcp_prompt = mcp_prompt;
+
     return {
       share,
       session: sessionMeta,
@@ -5577,7 +5648,7 @@ export function openDatabase(dbPath, options = {}) {
       chain_artifacts,
       receipts: share.receipts,
       memory_brief,
-      mcp_prompt: share.mcp_prompt
+      mcp_prompt
     };
   }
 
@@ -6732,12 +6803,20 @@ export function openDatabase(dbPath, options = {}) {
   // ---- Share & Public Link Deliverable Artifacts ----
 
   const PREVIEWABLE_TEXT_EXTS = new Set([
-    '.txt', '.md', '.markdown', '.json', '.yaml', '.yml', '.csv', '.sql', '.log',
-    '.xml', '.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
-    '.py', '.go', '.rs', '.java', '.sh', '.zsh', '.bash', '.toml', '.ini', '.conf', '.env'
+    '.txt', '.md', '.markdown', '.mdx', '.rst', '.tex',
+    '.json', '.jsonc', '.yaml', '.yml', '.toml', '.ini', '.conf', '.env',
+    '.csv', '.tsv', '.sql', '.log', '.xml', '.svg',
+    '.html', '.htm', '.css', '.scss', '.less',
+    '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.vue', '.svelte',
+    '.py', '.go', '.rs', '.java', '.kt', '.swift',
+    '.c', '.cpp', '.cc', '.h', '.hpp', '.cs', '.php', '.rb', '.scala',
+    '.sh', '.zsh', '.bash', '.ps1', '.bat', '.dockerfile',
+    '.proto', '.graphql', '.gql', '.diff', '.patch'
   ]);
   const MAX_TEXT_PREVIEW_BYTES = 32 * 1024;
   const MAX_TEXT_PREVIEW_CHARS = 8000;
+  const MAX_TEXT_CONTENT_BYTES = 10 * 1024 * 1024;
+  const MAX_INLINE_IMAGE_BYTES = 4 * 1024 * 1024;
 
   function sanitizeArtifactFileName(rawName) {
     const base = path.basename(String(rawName || '').replace(/\\/g, '/').trim());
@@ -6769,20 +6848,47 @@ export function openDatabase(dbPath, options = {}) {
     return full;
   }
 
+  function isTextLikeArtifactMeta(row) {
+    const mime = String(row?.mime_type || '').split(';')[0].trim().toLowerCase();
+    const ext = path.extname(String(row?.file_name || '')).toLowerCase();
+    return (
+      PREVIEWABLE_TEXT_EXTS.has(ext) ||
+      mime.startsWith('text/') ||
+      mime === 'application/json' ||
+      mime === 'application/yaml' ||
+      mime === 'application/x-yaml' ||
+      mime === 'application/xml' ||
+      mime === 'application/javascript' ||
+      mime === 'application/typescript' ||
+      mime === 'application/sql' ||
+      mime === 'image/svg+xml'
+    );
+  }
+
+  function hasNullByteInSample(diskPath, sampleSize = 8192) {
+    let fd = null;
+    try {
+      fd = fs.openSync(diskPath, 'r');
+      const buf = Buffer.alloc(sampleSize);
+      const bytesRead = fs.readSync(fd, buf, 0, sampleSize, 0);
+      return buf.subarray(0, bytesRead).includes(0);
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close error
+        }
+      }
+    }
+  }
+
   function readArtifactTextPreview(row) {
     const fileSize = Number(row?.file_size || 0);
     if (fileSize <= 0 || fileSize > MAX_TEXT_PREVIEW_BYTES) {
       return null;
     }
-    const mime = String(row?.mime_type || '').split(';')[0].trim().toLowerCase();
-    const ext = path.extname(String(row?.file_name || '')).toLowerCase();
-    const isTextLike =
-      PREVIEWABLE_TEXT_EXTS.has(ext) ||
-      mime.startsWith('text/') ||
-      mime === 'application/json' ||
-      mime === 'application/yaml' ||
-      mime === 'application/xml';
-    if (!isTextLike) {
+    if (!isTextLikeArtifactMeta(row)) {
       return null;
     }
     try {
@@ -7064,10 +7170,93 @@ export function openDatabase(dbPath, options = {}) {
         user,
         parentOwnerUserId: shareRow.shared_by_user_id,
         entId: shareRow.enterprise_id,
-        includePreview: false
+        includePreview: false,
+        downloadPath: `/api/v1/shares/${encodeURIComponent(shareRow.id)}/artifacts/${encodeURIComponent(artRow.id)}/download`
       }),
       file_path: diskPath
     };
+  }
+
+  function getShareArtifactContent(
+    shareId,
+    artifactId,
+    { offset = 0, max_chars = 65536, include_image = true } = {},
+    { user = null } = {}
+  ) {
+    const { artifact, file_path: diskPath } = getShareArtifactForDownload(shareId, artifactId, { user });
+    const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+    const safeMaxChars = Math.min(200000, Math.max(1000, Math.floor(Number(max_chars) || 65536)));
+    const fileSize = Number(artifact.file_size || 0);
+    const mime = String(artifact.mime_type || '').split(';')[0].trim().toLowerCase();
+
+    if (fileSize > 0 && fileSize <= MAX_TEXT_CONTENT_BYTES && isTextLikeArtifactMeta(artifact)) {
+      if (!hasNullByteInSample(diskPath)) {
+        const text = fs.readFileSync(diskPath, 'utf8');
+        const content = text.slice(safeOffset, safeOffset + safeMaxChars);
+        const hasMore = safeOffset + content.length < text.length;
+        return {
+          artifact,
+          is_text: true,
+          is_image: false,
+          content,
+          offset: safeOffset,
+          length: content.length,
+          total_chars: text.length,
+          has_more: hasMore,
+          next_offset: hasMore ? safeOffset + content.length : null
+        };
+      }
+    }
+
+    const isImage = /^image\/(png|jpeg|jpg|webp|gif)$/i.test(mime);
+    const out = {
+      artifact,
+      is_text: false,
+      is_image: isImage,
+      content: null,
+      hint: '该产物为二进制或大文件，请使用 download_url（携带 Authorization: Bearer <API_KEY>）下载到本地工作区查看。'
+    };
+    if (include_image && isImage && fileSize > 0 && fileSize <= MAX_INLINE_IMAGE_BYTES) {
+      out.image_base64 = fs.readFileSync(diskPath).toString('base64');
+      out.image_mime_type = mime === 'image/jpg' ? 'image/jpeg' : mime;
+    }
+    return out;
+  }
+
+  function getShareMcpPrompt(shareId, { user = null } = {}) {
+    const cleanId = String(shareId || '').trim();
+    if (!cleanId) {
+      return '';
+    }
+    const shareRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
+    if (!shareRow || shareRow.status !== 'active') {
+      return '';
+    }
+    const rootId = shareRow.root_share_id || shareRow.id;
+    const rawArtRows = db
+      .prepare(
+        `
+      SELECT *
+      FROM session_share_artifacts
+      WHERE status = 'active' AND (root_share_id = ? OR share_id = ?)
+      ORDER BY round_number ASC, created_at ASC, id ASC
+    `
+      )
+      .all(rootId, shareRow.id);
+    const chainArtifacts = rawArtRows.map((ar) =>
+      hydrateArtifactRow(ar, {
+        user,
+        parentOwnerUserId: shareRow.shared_by_user_id,
+        entId: shareRow.enterprise_id,
+        includePreview: false,
+        downloadPath: `/api/v1/shares/${encodeURIComponent(shareRow.id)}/artifacts/${encodeURIComponent(ar.id)}/download`
+      })
+    );
+    const ownArtifacts = chainArtifacts.filter((a) => a.share_id === shareRow.id);
+    return buildMcpHandoffPrompt(shareRow, {
+      artifacts: ownArtifacts,
+      chainArtifacts
+    });
   }
 
   function deleteShareArtifact(shareId, artifactId, { user = null } = {}) {
@@ -7347,6 +7536,8 @@ export function openDatabase(dbPath, options = {}) {
     getPublicSharedSessionByToken,
     createShareArtifact,
     getShareArtifactForDownload,
+    getShareArtifactContent,
+    getShareMcpPrompt,
     deleteShareArtifact,
     createShareLinkArtifact,
     getPublicShareLinkArtifactForDownload,

@@ -361,7 +361,35 @@ test('Session sharing supports full PM -> Design -> Dev(subtree) -> PM+QA relay 
     assert.ok(share1.mcp_prompt.includes('Authorization: Bearer <你的个人 API Key (mr_pat_...)>'));
     assert.ok(share1.mcp_prompt.includes(`get_shared_session(share_id="${share1.id}")`));
 
-    // 3. Designer lists shares via MCP -> sees 1 unacknowledged share
+    // PM uploads a long text deliverable (> 1200 chars) + PNG mockup onto share1
+    const longSpec = `${'# 收银台规范\n'}${'- 细则条目 A\n'.repeat(120)}`;
+    const upSpecRes = await fetch(
+      `${instance.url}/api/v1/shares/${encodeURIComponent(share1.id)}/artifacts?filename=${encodeURIComponent('checkout-spec.md')}&mime_type=${encodeURIComponent('text/markdown')}&note=${encodeURIComponent('完整PRD文档')}`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${pmAuth.pat}`, 'Content-Type': 'text/markdown' },
+        body: Buffer.from(longSpec, 'utf8')
+      }
+    );
+    assert.equal(upSpecRes.status, 201);
+    const upSpecBody = await upSpecRes.json();
+    const specArt = upSpecBody.artifact;
+    assert.ok(upSpecBody.mcp_prompt.includes('checkout-spec.md'));
+    assert.ok(upSpecBody.mcp_prompt.includes('get_shared_artifact'));
+
+    const mockPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x02]);
+    const upPngRes = await fetch(
+      `${instance.url}/api/v1/shares/${encodeURIComponent(share1.id)}/artifacts?filename=wireframe.png&mime_type=image%2Fpng`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${pmAuth.pat}`, 'Content-Type': 'image/png' },
+        body: mockPng
+      }
+    );
+    assert.equal(upPngRes.status, 201);
+    const pngArt = (await upPngRes.json()).artifact;
+
+    // 3. Designer lists shares via MCP -> sees 1 unacknowledged share with artifact-aware mcp_prompt
     const designList = await mcpCall(instance.url, designAuth.pat, 1, 'list_shared_sessions', {
       box: 'received',
       unacknowledged_only: true
@@ -370,8 +398,10 @@ test('Session sharing supports full PM -> Design -> Dev(subtree) -> PM+QA relay 
     assert.equal(designList.data.total, 1);
     assert.equal(designList.data.unacknowledged_count, 1);
     assert.equal(designList.data.shares[0].id, share1.id);
+    assert.ok(designList.data.shares[0].mcp_prompt.includes('checkout-spec.md'));
+    assert.ok(designList.data.shares[0].artifacts[0].download_url.startsWith(`${instance.url}/api/v1/shares/`));
 
-    // Designer fetches shared session via MCP -> receives memory_brief + chronological events
+    // Designer fetches shared session via MCP -> receives memory_brief + chronological events + hydrated download_url
     const designRead = await mcpCall(instance.url, designAuth.pat, 2, 'get_shared_session', {
       share_id: share1.id
     });
@@ -380,6 +410,44 @@ test('Session sharing supports full PM -> Design -> Dev(subtree) -> PM+QA relay 
     assert.equal(designRead.data.events[0].event_uid, 'evt-pm-1');
     assert.match(designRead.data.memory_brief, /新版收银台 PRD 规划/);
     assert.match(designRead.data.memory_brief, /5 种风控错误码/);
+    assert.match(designRead.data.memory_brief, /get_shared_artifact/);
+    assert.ok(designRead.data.artifacts[0].download_url.startsWith(`${instance.url}/api/v1/shares/`));
+    assert.ok(designRead.data.mcp_prompt.includes('wireframe.png'));
+
+    // Designer reads chunked text artifact via MCP get_shared_artifact
+    const readSpecPage1 = await mcpCall(instance.url, designAuth.pat, 21, 'get_shared_artifact', {
+      share_id: share1.id,
+      artifact_id: specArt.id,
+      offset: 0,
+      max_chars: 1000
+    });
+    assert.equal(readSpecPage1.isError, false);
+    assert.equal(readSpecPage1.data.is_text, true);
+    assert.equal(readSpecPage1.data.has_more, true);
+    assert.equal(readSpecPage1.data.next_offset, 1000);
+    assert.equal(readSpecPage1.data.content, longSpec.slice(0, 1000));
+
+    const readSpecPage2 = await mcpCall(instance.url, designAuth.pat, 22, 'get_shared_artifact', {
+      share_id: share1.id,
+      artifact_id: specArt.id,
+      offset: readSpecPage1.data.next_offset,
+      max_chars: 1000
+    });
+    assert.equal(readSpecPage2.isError, false);
+    assert.equal(readSpecPage2.data.has_more, false);
+    assert.equal(readSpecPage1.data.content + readSpecPage2.data.content, longSpec);
+
+    // Designer reads PNG artifact via MCP get_shared_artifact -> receives inline image block
+    const readPng = await mcpCall(instance.url, designAuth.pat, 23, 'get_shared_artifact', {
+      share_id: share1.id,
+      artifact_id: pngArt.id
+    });
+    assert.equal(readPng.isError, false);
+    assert.equal(readPng.data.is_image, true);
+    assert.equal(readPng.raw.result.content.length, 2);
+    assert.equal(readPng.raw.result.content[1].type, 'image');
+    assert.equal(readPng.raw.result.content[1].mimeType, 'image/png');
+    assert.equal(Buffer.from(readPng.raw.result.content[1].data, 'base64').equals(mockPng), true);
 
     // Designer acknowledges memory formation via MCP
     const designAck = await mcpCall(instance.url, designAuth.pat, 3, 'acknowledge_shared_session', {
@@ -623,7 +691,20 @@ test('mcp-stdio.js supports session sharing tools in remote SERVER_URL mode with
     const shareObj = pmStdio.responses[1].result.structuredContent;
     assert.ok(shareObj.id.startsWith('shr_'));
 
-    // Designer lists, reads, and acknowledges via stdio MCP
+    // PM attaches a local artifact onto shareObj before Designer reads via stdio MCP
+    const stdioArtText = 'Stdio artifact markdown body';
+    const upStdioArt = await fetch(
+      `${instance.url}/api/v1/shares/${encodeURIComponent(shareObj.id)}/artifacts?filename=stdio-notes.md&mime_type=text%2Fmarkdown`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${pmAuth.pat}`, 'Content-Type': 'text/markdown' },
+        body: Buffer.from(stdioArtText, 'utf8')
+      }
+    );
+    assert.equal(upStdioArt.status, 201);
+    const stdioArtId = (await upStdioArt.json()).artifact.id;
+
+    // Designer lists, reads session & artifact, and acknowledges via stdio MCP
     const designStdio = await runStdioMcpSession(
       { SERVER_URL: instance.url, ADMIN_API_KEY: designAuth.pat },
       [
@@ -639,6 +720,12 @@ test('mcp-stdio.js supports session sharing tools in remote SERVER_URL mode with
           jsonrpc: '2.0',
           id: 4,
           method: 'tools/call',
+          params: { name: 'get_shared_artifact', arguments: { share_id: shareObj.id, artifact_id: stdioArtId } }
+        },
+        {
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
           params: {
             name: 'acknowledge_shared_session',
             arguments: { share_id: shareObj.id, memory_note: 'stdio 记忆确认' }
@@ -646,10 +733,13 @@ test('mcp-stdio.js supports session sharing tools in remote SERVER_URL mode with
         }
       ]
     );
-    assert.equal(designStdio.responses.length, 4);
+    assert.equal(designStdio.responses.length, 5);
     assert.equal(designStdio.responses[1].result.structuredContent.total, 1);
     assert.equal(designStdio.responses[2].result.structuredContent.events.length, 2);
-    assert.equal(designStdio.responses[3].result.structuredContent.receipt.status, 'acknowledged');
+    assert.ok(designStdio.responses[2].result.structuredContent.artifacts[0].download_url.startsWith(`${instance.url}/api/v1/shares/`));
+    assert.equal(designStdio.responses[3].result.structuredContent.is_text, true);
+    assert.equal(designStdio.responses[3].result.structuredContent.content, stdioArtText);
+    assert.equal(designStdio.responses[4].result.structuredContent.receipt.status, 'acknowledged');
   } finally {
     await instance.stop();
     fs.rmSync(dir, { recursive: true, force: true });

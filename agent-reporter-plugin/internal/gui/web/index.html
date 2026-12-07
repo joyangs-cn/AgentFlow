@@ -739,9 +739,24 @@
             </div>
           </div>
           <div style="margin-top:12px;">
-            <label class="field-label">本轮交付产物（可选，单文件 ≤ 50MB）</label>
-            <div id="share-relay-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽本轮交付产物">
-              <div class="artifact-dropzone-text">拖拽文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+            <label class="field-label">当前会话产物与本地附件（可选，单文件 ≤ 50MB）</label>
+            <div id="share-relay-local-artifacts-box" class="local-artifacts-box">
+              <div class="local-artifacts-head">
+                <div class="row-gap">
+                  <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
+                  <span id="share-relay-local-count" class="badge badge-muted">0</span>
+                </div>
+                <div class="row-gap">
+                  <button type="button" id="share-relay-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+                  <button type="button" id="share-relay-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                </div>
+              </div>
+              <div id="share-relay-local-artifacts-list" class="local-artifacts-list">
+                <div class="muted-meta">正在扫描当前会话关联产物...</div>
+              </div>
+            </div>
+            <div id="share-relay-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽其他本地文件">
+              <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
               <input type="file" id="share-relay-files-input" multiple class="is-hidden" />
             </div>
             <div id="share-relay-staged-list" class="staged-artifact-list"></div>
@@ -751,7 +766,7 @@
           </div>
           <div id="share-relay-result" class="share-result-box is-hidden">
             <div class="row-between">
-              <strong>已创建接力分享！复制下方 MCP 提示词发送给同事：</strong>
+              <strong id="share-relay-result-title">已创建接力分享！复制下方 MCP 提示词发送给同事：</strong>
               <button type="button" id="share-copy-mcp-btn" class="btn btn-secondary btn-xs">复制 MCP 提示词</button>
             </div>
             <pre id="share-mcp-prompt-out" class="code-box"></pre>
@@ -780,9 +795,24 @@
             <input type="text" id="share-link-note" class="input input-sm" placeholder="仅限只读查看已脱敏会话记录" />
           </div>
           <div style="margin-top:12px;">
-            <label class="field-label">附带本轮产物（可选，单文件 ≤ 50MB）</label>
+            <label class="field-label">附带当前会话产物与本地文件（可选，单文件 ≤ 50MB）</label>
+            <div id="share-link-local-artifacts-box" class="local-artifacts-box">
+              <div class="local-artifacts-head">
+                <div class="row-gap">
+                  <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
+                  <span id="share-link-local-count" class="badge badge-muted">0</span>
+                </div>
+                <div class="row-gap">
+                  <button type="button" id="share-link-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+                  <button type="button" id="share-link-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                </div>
+              </div>
+              <div id="share-link-local-artifacts-list" class="local-artifacts-list">
+                <div class="muted-meta">正在扫描当前会话关联产物...</div>
+              </div>
+            </div>
             <div id="share-link-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽外链附带产物">
-              <div class="artifact-dropzone-text">拖拽文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+              <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
               <input type="file" id="share-link-files-input" multiple class="is-hidden" />
             </div>
             <div id="share-link-staged-list" class="staged-artifact-list"></div>

@@ -763,6 +763,7 @@ func TestRemoteClientShareArtifactsUploadDownloadDelete(t *testing.T) {
 				"file_size":    len(raw),
 				"text_preview": payload,
 			},
+			"mcp_prompt": "updated prompt with art_1",
 		})
 	})
 	mux.HandleFunc("GET /api/v1/shares/shr_1/artifacts/art_1/download", func(w http.ResponseWriter, r *http.Request) {
@@ -815,6 +816,18 @@ func TestRemoteClientShareArtifactsUploadDownloadDelete(t *testing.T) {
 	nilHTTPClient := &Client{ServerURL: srv.URL, APIKey: "mr_pat_test"}
 	if gotTimeout := nilHTTPClient.transferHTTPClient().Timeout; gotTimeout != 5*time.Minute {
 		t.Fatalf("expected 5m transfer timeout when HTTPClient==nil, got %v", gotTimeout)
+	}
+
+	detRes, err := nilHTTPClient.UploadShareArtifactDetailed(ctx, "shr_1", strings.NewReader(payload), UploadArtifactMeta{
+		FileName:    "设计方案.md",
+		MimeType:    "text/markdown",
+		ContentSize: int64(len(payload)),
+		Stage:       "product",
+		Note:        "v1",
+		RoundNumber: 2,
+	})
+	if err != nil || detRes.Artifact == nil || detRes.Artifact.ID != "art_1" || detRes.MCPPrompt != "updated prompt with art_1" {
+		t.Fatalf("UploadShareArtifactDetailed unexpected: res=%+v err=%v", detRes, err)
 	}
 
 	art, err := nilHTTPClient.UploadShareArtifact(ctx, "shr_1", strings.NewReader(payload), UploadArtifactMeta{

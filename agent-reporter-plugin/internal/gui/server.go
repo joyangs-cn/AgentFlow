@@ -472,9 +472,12 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/remote/shares/detail", s.handleRemoteShareDetail)
 	mux.HandleFunc("/api/local/remote/shares/ack", s.handleRemoteShareAck)
 	mux.HandleFunc("/api/local/remote/shares/artifacts", s.handleRemoteShareArtifacts)
+	mux.HandleFunc("/api/local/remote/shares/artifacts/from-path", s.handleRemoteShareArtifactFromPath)
 	mux.HandleFunc("/api/local/remote/shares/artifacts/download", s.handleRemoteShareArtifactDownload)
 	mux.HandleFunc("/api/local/remote/share-links", s.handleRemoteShareLinks)
 	mux.HandleFunc("/api/local/remote/share-links/artifacts", s.handleRemoteShareLinkArtifacts)
+	mux.HandleFunc("/api/local/remote/share-links/artifacts/from-path", s.handleRemoteShareLinkArtifactFromPath)
+	mux.HandleFunc("/api/local/sessions/artifacts", s.handleLocalSessionArtifacts)
 	mux.HandleFunc("/api/local/auth/login/start", s.handleAuthLoginStart)
 	mux.HandleFunc("/api/local/auth/config", s.handleAuthConfig)
 	mux.HandleFunc("/api/local/hooks/install", s.handleHooksInstall)
@@ -1763,6 +1766,9 @@ func enrichShareMCPPrompt(prompt, serverURL, apiKey string, includeAPIKey bool) 
 	}
 	if strings.Contains(trimmed, "【AgentReporter MCP 调用配置】") {
 		out := strings.ReplaceAll(trimmed, "<AgentReporter 服务地址>/mcp", endpoint)
+		if base != "" {
+			out = strings.ReplaceAll(out, "<AgentReporter 服务地址>", base)
+		}
 		out = strings.ReplaceAll(out, tokenPlaceholder, token)
 		return out
 	}
@@ -1850,13 +1856,23 @@ func (s *Server) handleRemoteShareDetail(w http.ResponseWriter, r *http.Request)
 		writeRemoteError(w, err)
 		return
 	}
-	shareID := strings.TrimSpace(r.URL.Query().Get("share_id"))
+	q := r.URL.Query()
+	shareID := strings.TrimSpace(q.Get("share_id"))
 	if shareID == "" {
 		writeError(w, http.StatusBadRequest, "share_id is required")
 		return
 	}
-	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
-	res, err := rc.GetShareDetail(r.Context(), shareID, remote.GetShareDetailOptions{Limit: limit})
+	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	opts := remote.GetShareDetailOptions{Limit: limit}
+	if rawInc := strings.TrimSpace(q.Get("include_events")); rawInc != "" {
+		val := rawInc != "false" && rawInc != "0"
+		opts.IncludeEvents = &val
+	}
+	if rawRec := strings.TrimSpace(q.Get("record_view")); rawRec != "" {
+		val := rawRec != "false" && rawRec != "0"
+		opts.RecordView = &val
+	}
+	res, err := rc.GetShareDetail(r.Context(), shareID, opts)
 	if err != nil {
 		writeRemoteError(w, err)
 		return
@@ -2050,7 +2066,236 @@ func (s *Server) handleRemoteShareArtifacts(w http.ResponseWriter, r *http.Reque
 		writeRemoteError(w, err)
 		return
 	}
+	if r.Method == http.MethodPost {
+		q := r.URL.Query()
+		shareID := strings.TrimSpace(q.Get("share_id"))
+		if shareID == "" {
+			writeError(w, http.StatusBadRequest, "share_id is required")
+			return
+		}
+		filename := strings.TrimSpace(q.Get("filename"))
+		if filename == "" {
+			filename = strings.TrimSpace(r.Header.Get("X-Artifact-Filename"))
+		}
+		if filename == "" {
+			writeError(w, http.StatusBadRequest, "filename is required")
+			return
+		}
+		if r.ContentLength > maxLocalArtifactBytes {
+			writeError(w, http.StatusRequestEntityTooLarge, "artifact exceeds 50MB limit")
+			return
+		}
+		mimeType := strings.TrimSpace(q.Get("mime_type"))
+		if mimeType == "" {
+			mimeType = strings.TrimSpace(r.Header.Get("Content-Type"))
+		}
+		roundNum, _ := strconv.Atoi(strings.TrimSpace(q.Get("round_number")))
+		bounded := &limitArtifactReader{
+			r:   io.LimitReader(r.Body, maxLocalArtifactBytes+1),
+			rem: maxLocalArtifactBytes,
+		}
+		res, err := rc.UploadShareArtifactDetailed(r.Context(), shareID, bounded, remote.UploadArtifactMeta{
+			FileName:    filename,
+			MimeType:    mimeType,
+			ContentSize: r.ContentLength,
+			Stage:       strings.TrimSpace(q.Get("stage")),
+			Note:        strings.TrimSpace(q.Get("note")),
+			RoundNumber: roundNum,
+		})
+		if err != nil {
+			if errors.Is(err, errLocalArtifactTooLarge) {
+				writeError(w, http.StatusRequestEntityTooLarge, "artifact exceeds 50MB limit")
+				return
+			}
+			writeRemoteError(w, err)
+			return
+		}
+		payload := map[string]any{"ok": true, "artifact": res.Artifact}
+		if strings.TrimSpace(res.MCPPrompt) != "" {
+			payload["mcp_prompt"] = enrichShareMCPPrompt(res.MCPPrompt, rc.ServerURL, rc.APIKey, false)
+		}
+		writeJSON(w, http.StatusCreated, payload)
+		return
+	}
 	s.handleArtifactUploadAndDelete(w, r, "share_id", rc.UploadShareArtifact, rc.DeleteShareArtifact)
+}
+
+func (s *Server) handleLocalSessionArtifacts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		SessionID     string   `json:"session_id"`
+		SessionIDs    []string `json:"session_ids"`
+		WorkspacePath string   `json:"workspace_path"`
+		FilesTouched  []string `json:"files_touched"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	sessionIDs := make([]string, 0, len(body.SessionIDs)+1)
+	if strings.TrimSpace(body.SessionID) != "" {
+		sessionIDs = append(sessionIDs, strings.TrimSpace(body.SessionID))
+	}
+	sessionIDs = append(sessionIDs, body.SessionIDs...)
+
+	cfg, _ := config.LoadFrom(s.homeDir)
+	rc, _ := s.remoteClient()
+	res := discoverSessionLocalArtifacts(r.Context(), discoverSessionArtifactsOptions{
+		HomeDir:       s.homeDir,
+		UserHome:      s.userHome,
+		Config:        cfg,
+		Now:           s.now,
+		SessionIDs:    sessionIDs,
+		WorkspacePath: body.WorkspacePath,
+		FilesTouched:  body.FilesTouched,
+		RemoteClient:  rc,
+	})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func openValidatedArtifactFile(rawPath string) (*os.File, os.FileInfo, string, int, string) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return nil, nil, "", http.StatusBadRequest, "path is required"
+	}
+	clean := filepath.Clean(trimmed)
+	if !filepath.IsAbs(clean) {
+		return nil, nil, "", http.StatusBadRequest, "path must be an absolute path"
+	}
+	info, err := os.Stat(clean)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, "", http.StatusNotFound, "artifact file does not exist"
+		}
+		return nil, nil, "", http.StatusBadRequest, err.Error()
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, "", http.StatusBadRequest, "path must refer to a regular file"
+	}
+	if info.Size() <= 0 {
+		return nil, nil, "", http.StatusBadRequest, "artifact file is empty"
+	}
+	if info.Size() > maxLocalArtifactBytes {
+		return nil, nil, "", http.StatusRequestEntityTooLarge, "artifact exceeds 50MB limit"
+	}
+	f, err := os.Open(clean)
+	if err != nil {
+		return nil, nil, "", http.StatusBadRequest, err.Error()
+	}
+	return f, info, clean, 0, ""
+}
+
+func (s *Server) handleRemoteShareArtifactFromPath(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	rc, err := s.remoteClient()
+	if err != nil {
+		writeRemoteError(w, err)
+		return
+	}
+	var body struct {
+		ShareID     string `json:"share_id"`
+		Path        string `json:"path"`
+		FileName    string `json:"filename"`
+		Stage       string `json:"stage"`
+		Note        string `json:"note"`
+		RoundNumber int    `json:"round_number"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	shareID := strings.TrimSpace(body.ShareID)
+	if shareID == "" {
+		writeError(w, http.StatusBadRequest, "share_id is required")
+		return
+	}
+	f, info, cleanPath, statusCode, msg := openValidatedArtifactFile(body.Path)
+	if statusCode != 0 {
+		writeError(w, statusCode, msg)
+		return
+	}
+	defer f.Close()
+
+	filename := strings.TrimSpace(body.FileName)
+	if filename == "" {
+		filename = filepath.Base(cleanPath)
+	}
+	res, err := rc.UploadShareArtifactDetailed(r.Context(), shareID, f, remote.UploadArtifactMeta{
+		FileName:    filename,
+		MimeType:    detectArtifactMimeType(cleanPath),
+		ContentSize: info.Size(),
+		Stage:       strings.TrimSpace(body.Stage),
+		Note:        strings.TrimSpace(body.Note),
+		RoundNumber: body.RoundNumber,
+	})
+	if err != nil {
+		writeRemoteError(w, err)
+		return
+	}
+	payload := map[string]any{"ok": true, "artifact": res.Artifact}
+	if strings.TrimSpace(res.MCPPrompt) != "" {
+		payload["mcp_prompt"] = enrichShareMCPPrompt(res.MCPPrompt, rc.ServerURL, rc.APIKey, false)
+	}
+	writeJSON(w, http.StatusCreated, payload)
+}
+
+func (s *Server) handleRemoteShareLinkArtifactFromPath(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	rc, err := s.remoteClient()
+	if err != nil {
+		writeRemoteError(w, err)
+		return
+	}
+	var body struct {
+		LinkID      string `json:"link_id"`
+		Path        string `json:"path"`
+		FileName    string `json:"filename"`
+		Stage       string `json:"stage"`
+		Note        string `json:"note"`
+		RoundNumber int    `json:"round_number"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	linkID := strings.TrimSpace(body.LinkID)
+	if linkID == "" {
+		writeError(w, http.StatusBadRequest, "link_id is required")
+		return
+	}
+	f, info, cleanPath, statusCode, msg := openValidatedArtifactFile(body.Path)
+	if statusCode != 0 {
+		writeError(w, statusCode, msg)
+		return
+	}
+	defer f.Close()
+
+	filename := strings.TrimSpace(body.FileName)
+	if filename == "" {
+		filename = filepath.Base(cleanPath)
+	}
+	art, err := rc.UploadShareLinkArtifact(r.Context(), linkID, f, remote.UploadArtifactMeta{
+		FileName:    filename,
+		MimeType:    detectArtifactMimeType(cleanPath),
+		ContentSize: info.Size(),
+		Stage:       strings.TrimSpace(body.Stage),
+		Note:        strings.TrimSpace(body.Note),
+		RoundNumber: body.RoundNumber,
+	})
+	if err != nil {
+		writeRemoteError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "artifact": art})
 }
 
 func (s *Server) handleRemoteShareLinkArtifacts(w http.ResponseWriter, r *http.Request) {

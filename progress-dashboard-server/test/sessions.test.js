@@ -275,7 +275,7 @@ test('Remote sessions API: list, detail, filtering, subagent folding, and RBAC/m
     // Verify restricted 3-platform DOWNLOAD_PLATFORMS entries in /downloads/manifest.json
     const manifestRes = await apiJson(instance.url, '/downloads/manifest.json');
     assert.equal(manifestRes.status, 200);
-    assert.equal(manifestRes.body.version, '0.2.10');
+    assert.equal(manifestRes.body.version, '0.2.11');
     assert.deepEqual(Object.keys(manifestRes.body.binaries).sort(), [
       'linux-amd64',
       'macos-dmg',
@@ -1372,8 +1372,34 @@ test('Share & Relay Deliverable Artifacts: streaming upload, download, text_prev
     assert.equal(art1.stage, 'product');
     assert.equal(art1.text_preview, prdMarkdown);
     assert.match(art1.sha256, /^[a-f0-9]{64}$/);
+    assert.ok(art1.download_url.startsWith(`${instance.url}/api/v1/shares/`));
+    assert.ok(typeof up1Body.mcp_prompt === 'string');
+    assert.ok(up1Body.mcp_prompt.includes('风控PRD.md'));
+    assert.ok(up1Body.mcp_prompt.includes(art1.id));
+    assert.ok(up1Body.mcp_prompt.includes('get_shared_artifact'));
+    assert.ok(up1Body.mcp_prompt.includes(`${instance.url}/api/v1/shares/${encodeURIComponent(round1Share.id)}/artifacts/${encodeURIComponent(art1.id)}/download`));
+    assert.ok(up1Body.mcp_prompt.includes('Authorization: Bearer <你的个人 API Key (mr_pat_...)>'));
     // Stored under artifactsDir inside volume
     assert.equal(fs.existsSync(artifactsDir), true);
+
+    // GET /api/v1/shares/:id/artifacts/:artifactId returns full text + pagination and enforces RBAC
+    const carolReadArt = await apiJson(
+      instance.url,
+      `/api/v1/shares/${encodeURIComponent(round1Share.id)}/artifacts/${encodeURIComponent(art1.id)}`,
+      { token: carol.pat }
+    );
+    assert.equal(carolReadArt.status, 403);
+
+    const bobReadArtPage1 = await apiJson(
+      instance.url,
+      `/api/v1/shares/${encodeURIComponent(round1Share.id)}/artifacts/${encodeURIComponent(art1.id)}?offset=0&max_chars=1000`,
+      { token: bob.pat }
+    );
+    assert.equal(bobReadArtPage1.status, 200);
+    assert.equal(bobReadArtPage1.body.is_text, true);
+    assert.equal(bobReadArtPage1.body.content, prdMarkdown);
+    assert.equal(bobReadArtPage1.body.has_more, false);
+    assert.ok(bobReadArtPage1.body.artifact.download_url.startsWith(`${instance.url}/api/v1/shares/`));
 
     // Unauthorized external Carol CANNOT upload or download
     const carolUp = await fetch(
@@ -1402,8 +1428,12 @@ test('Share & Relay Deliverable Artifacts: streaming upload, download, text_prev
     assert.equal(bobDetail1.body.artifacts.length, 1);
     assert.equal(bobDetail1.body.chain_artifacts.length, 1);
     assert.equal(bobDetail1.body.chain_artifacts[0].text_preview, prdMarkdown);
+    assert.ok(bobDetail1.body.chain_artifacts[0].download_url.startsWith(`${instance.url}/api/v1/shares/`));
     assert.match(bobDetail1.body.memory_brief, /风控PRD\.md/);
     assert.match(bobDetail1.body.memory_brief, /幂等锁 TTL 30s/);
+    assert.match(bobDetail1.body.memory_brief, /get_shared_artifact/);
+    assert.ok(bobDetail1.body.mcp_prompt.includes('风控PRD.md'));
+    assert.ok(bobDetail1.body.mcp_prompt.includes('get_shared_artifact'));
 
     // Bob can also directly append a QA feedback note artifact onto Round-1 share
     const bobAppendRes = await fetch(
@@ -1474,6 +1504,17 @@ test('Share & Relay Deliverable Artifacts: streaming upload, download, text_prev
     assert.equal(art2.round_number, 2);
     assert.equal(art2.text_preview, undefined);
 
+    const leadReadPng = await apiJson(
+      instance.url,
+      `/api/v1/shares/${encodeURIComponent(round2Share.id)}/artifacts/${encodeURIComponent(art2.id)}`,
+      { token: rdLead.pat }
+    );
+    assert.equal(leadReadPng.status, 200);
+    assert.equal(leadReadPng.body.is_text, false);
+    assert.equal(leadReadPng.body.is_image, true);
+    assert.equal(leadReadPng.body.image_mime_type, 'image/png');
+    assert.equal(Buffer.from(leadReadPng.body.image_base64, 'base64').equals(fakePng), true);
+
     // rdLead inspects Round-2 share -> sees accumulated chain_artifacts from Round 1 + Round 2 (3 artifacts!) and can download Round-1 art1
     const leadDetail = await apiJson(instance.url, `/api/v1/shares/${encodeURIComponent(round2Share.id)}`, {
       token: rdLead.pat
@@ -1506,6 +1547,8 @@ test('Share & Relay Deliverable Artifacts: streaming upload, download, text_prev
       { method: 'DELETE', token: alice.pat }
     );
     assert.equal(aliceDelArt.status, 200);
+    assert.ok(typeof aliceDelArt.body.mcp_prompt === 'string');
+    assert.equal(aliceDelArt.body.mcp_prompt.includes(art1.id), false);
 
     // 3. Public share link artifact upload + unauthenticated download + expired/revoked checks
     const linkCreate = await apiJson(instance.url, '/api/v1/shares/links', {
