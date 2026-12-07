@@ -12,7 +12,7 @@
         window.__snapConsentWindow = function snapConsentWindowBounds() {
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentFlow) return;
           var w = 380;
-          var h = 276;
+          var h = 244;
           var availL = typeof screen.availLeft === 'number' ? screen.availLeft : 0;
           var availT = typeof screen.availTop === 'number' ? screen.availTop : 0;
           var availW = screen.availWidth || screen.width || 1280;
@@ -83,14 +83,6 @@
           <div id="consent-workspace-path" class="consent-workspace-path" title="">-</div>
         </div>
 
-        <div class="consent-prompt-wrap">
-          <div class="consent-prompt-label">
-            <span>最新提示词（已脱敏）</span>
-            <span id="consent-model-pill" class="model-chip is-hidden"></span>
-          </div>
-          <pre id="consent-prompt-box" class="consent-prompt-box">正在加载会话详情...</pre>
-        </div>
-
         <label class="consent-checkbox-row" for="allow-project-checkbox">
           <input type="checkbox" id="allow-project-checkbox" checked />
           <span id="allow-project-label">允许此项目后续会话自动同步</span>
@@ -142,23 +134,23 @@
       </div>
 
       <nav class="sidebar-nav" role="tablist">
-        <button type="button" class="nav-item is-active" data-tab="overview" role="tab" aria-selected="true">
+        <button type="button" class="nav-item is-active" data-tab="relay" role="tab" aria-selected="true">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="m22 2-7 20-4-9-9-4Z"></path></svg>
+          <span>接力</span>
+          <span class="nav-badges">
+            <span id="nav-relay-badge" class="nav-badge nav-badge-info is-hidden">0</span>
+          </span>
+        </button>
+        <button type="button" class="nav-item" data-tab="sessions" role="tab" aria-selected="false">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+          <span>会话</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
           <span>概览</span>
           <span class="nav-badges">
             <span id="nav-pending-badge" class="nav-badge is-hidden">0</span>
             <span id="nav-queue-badge" class="nav-badge nav-badge-info is-hidden" title="待发送队列: 0">0</span>
-          </span>
-        </button>
-        <button type="button" class="nav-item" data-tab="sync" role="tab" aria-selected="false">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path></svg>
-          <span>本地会话</span>
-        </button>
-        <button type="button" class="nav-item" data-tab="remote" role="tab" aria-selected="false">
-          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>
-          <span>云端会话</span>
-          <span class="nav-badges">
-            <span id="nav-shares-badge" class="nav-badge nav-badge-info is-hidden">0</span>
           </span>
         </button>
         <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false">
@@ -171,7 +163,7 @@
         <div class="sidebar-spacer" aria-hidden="true"></div>
         <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-          <span>设置</span>
+          <span id="nav-settings-label">设置</span>
           <span class="nav-badges">
             <span id="nav-update-badge" class="nav-badge nav-badge-info is-hidden">新</span>
           </span>
@@ -180,8 +172,47 @@
     </aside>
 
     <main class="main-area">
-      <!-- Tab 1: Overview -->
-      <section id="tab-overview" class="tab-panel">
+      <!-- Tab 1: Relay Hero Page -->
+      <section id="tab-relay" class="tab-panel">
+        <div class="relay-header-bar">
+          <div class="subtab-bar relay-pill-tabs" role="tablist" aria-label="接力分类">
+            <button type="button" class="subtab-btn is-active" data-relay-tab="received" role="tab" aria-selected="true">
+              待我接力 <span id="relay-recv-count" class="pill-count is-hidden">0</span>
+            </button>
+            <button type="button" class="subtab-btn" data-relay-tab="sent" role="tab" aria-selected="false">
+              我发起的 <span id="relay-sent-count" class="pill-count is-hidden">0</span>
+            </button>
+            <button type="button" class="subtab-btn" data-relay-tab="links" role="tab" aria-selected="false">
+              只读外链 <span id="relay-links-count" class="pill-count is-hidden">0</span>
+            </button>
+          </div>
+          <div class="relay-header-actions">
+            <input type="search" id="relay-search-input" class="input input-sm relay-search-input" placeholder="搜索标题、说明、同事或项目..." aria-label="搜索接力" />
+            <select id="relay-stage-filter" class="input input-sm relay-stage-select" aria-label="按阶段筛选">
+              <option value="">全部阶段</option>
+              <option value="general">通用协作</option>
+              <option value="product">产品规划</option>
+              <option value="design">设计出图</option>
+              <option value="dev">开发实现</option>
+              <option value="qa">测试验收</option>
+              <option value="ops">发布运维</option>
+            </select>
+            <button type="button" id="relay-unack-toggle" class="relay-filter-pill" aria-pressed="false">仅未确认</button>
+            <button type="button" id="relay-refresh-btn" class="btn btn-secondary btn-sm">刷新</button>
+            <button type="button" id="relay-new-btn" class="btn btn-primary btn-sm">+ 发起接力</button>
+          </div>
+        </div>
+
+        <div id="relay-offline-banner" class="info-banner relay-offline-banner is-hidden">
+          <span>登录后即可查看同事发起的接力任务、发起新的团队接力与管理只读外链。</span>
+          <button type="button" id="relay-login-btn" class="btn btn-primary btn-xs">通过浏览器一键授权</button>
+        </div>
+
+        <div id="relay-list" class="relay-list"></div>
+      </section>
+
+      <!-- Tab 3: Overview -->
+      <section id="tab-overview" class="tab-panel is-hidden">
         <div id="paused-banner" class="paused-pill paused-banner-row is-hidden">
           <span id="paused-until-text">同步已暂停</span>
           <button type="button" id="paused-resume-btn" class="btn btn-xs btn-primary">立即恢复</button>
@@ -358,189 +389,75 @@
         </section>
       </section>
 
-      <!-- Tab 2: Local Scan & Selective Sync -->
-      <section id="tab-sync" class="tab-panel is-hidden">
+      <!-- Tab 2: Unified Sessions (Local + Cloud) -->
+      <section id="tab-sessions" class="tab-panel is-hidden">
         <div class="card filter-card">
           <div class="filter-row-time">
-            <div class="preset-group" id="sync-date-presets">
-              <button type="button" class="preset-btn" data-days="1">今天</button>
-              <button type="button" class="preset-btn" data-days="3">近3天</button>
-              <button type="button" class="preset-btn is-active" data-days="7">近7天</button>
-              <button type="button" class="preset-btn" data-days="14">近14天</button>
-              <button type="button" class="preset-btn" data-days="30">近30天</button>
-              <button type="button" class="preset-btn" data-days="90">近90天</button>
+            <div class="row-gap">
+              <div class="preset-group" id="sessions-date-presets">
+                <button type="button" class="preset-btn" data-days="1">今天</button>
+                <button type="button" class="preset-btn" data-days="3">近3天</button>
+                <button type="button" class="preset-btn is-active" data-days="7">近7天</button>
+                <button type="button" class="preset-btn" data-days="14">近14天</button>
+                <button type="button" class="preset-btn" data-days="30">近30天</button>
+                <button type="button" class="preset-btn" data-days="90">近90天</button>
+              </div>
+              <div class="date-range-inputs">
+                <input type="date" id="sessions-start-date" class="input input-sm" aria-label="开始日期" />
+                <span class="muted-meta">至</span>
+                <input type="date" id="sessions-end-date" class="input input-sm" aria-label="结束日期" />
+                <button type="button" id="sessions-refresh-btn" class="btn btn-primary btn-sm">刷新</button>
+              </div>
             </div>
-            <div class="date-range-inputs">
-              <input type="date" id="sync-start-date" class="input input-sm" aria-label="开始日期" />
-              <span class="muted-meta">至</span>
-              <input type="date" id="sync-end-date" class="input input-sm" aria-label="结束日期" />
-              <button type="button" id="sync-scan-btn" class="btn btn-primary btn-sm">重新扫描</button>
+            <div id="sessions-owner-scope-bar" class="owner-scope-bar is-hidden">
+              <div class="segmented-control owner-scope-control" role="group" aria-label="会话视角">
+                <button type="button" class="seg-btn is-active" data-sessions-scope="mine">我的会话</button>
+                <button type="button" class="seg-btn" data-sessions-scope="team">团队全部</button>
+              </div>
             </div>
           </div>
 
           <div class="filter-row-controls">
-            <select id="sync-agent-filter" class="input input-sm filter-select" aria-label="按 AI 工具筛选">
+            <select id="sessions-agent-filter" class="input input-sm filter-select" aria-label="按 AI 工具筛选">
               <option value="">全部 AI 工具</option>
             </select>
-            <select id="sync-project-filter" class="input input-sm filter-select" aria-label="按项目筛选">
+            <select id="sessions-project-filter" class="input input-sm filter-select" aria-label="按项目筛选">
               <option value="">全部项目</option>
             </select>
-            <select id="sync-status-filter" class="input input-sm filter-select-sm" aria-label="按同步状态筛选">
-              <option value="all">全部同步状态</option>
-              <option value="unsynced">未同步</option>
-              <option value="partial">有更新 / 部分同步</option>
+            <select id="sessions-status-filter" class="input input-sm filter-select-sm" aria-label="按状态筛选">
+              <option value="all">全部状态</option>
               <option value="synced">已同步</option>
+              <option value="partial">有更新</option>
+              <option value="unsynced">未同步</option>
             </select>
-            <input type="search" id="sync-search-input" class="input input-sm flex-1" placeholder="搜索会话标题、提示词、项目名或路径..." />
+            <input type="search" id="sessions-search-input" class="input input-sm flex-1" placeholder="搜索会话标题、提示词、项目名、路径或成员..." />
           </div>
         </div>
+
+        <div id="sessions-remote-hint" class="info-banner sessions-remote-hint is-hidden"></div>
 
         <div class="selection-toolbar">
           <div class="row-gap">
-            <button type="button" id="sync-select-all-btn" class="btn btn-secondary btn-sm">全选当前列表</button>
-            <button type="button" id="sync-select-pending-btn" class="btn btn-secondary btn-sm">仅勾选未同步/有更新</button>
-            <button type="button" id="sync-clear-sel-btn" class="btn btn-ghost btn-sm">清空勾选</button>
-            <button type="button" id="sync-expand-all-btn" class="btn btn-ghost btn-sm">展开全部</button>
-            <button type="button" id="sync-collapse-all-btn" class="btn btn-ghost btn-sm">折叠全部</button>
+            <button type="button" id="sessions-select-all-btn" class="btn btn-secondary btn-sm">全选</button>
+            <button type="button" id="sessions-select-pending-btn" class="btn btn-secondary btn-sm">仅选待同步</button>
+            <button type="button" id="sessions-clear-sel-btn" class="btn btn-ghost btn-sm">清空</button>
+            <button type="button" id="sessions-expand-all-btn" class="btn btn-ghost btn-sm">展开全部</button>
+            <button type="button" id="sessions-collapse-all-btn" class="btn btn-ghost btn-sm">折叠全部</button>
           </div>
-          <div id="sync-list-summary" class="muted-meta tabular">共 0 个本地会话</div>
+          <div id="sessions-list-summary" class="muted-meta tabular">共 0 个会话 · 0 已同步</div>
         </div>
 
-        <div id="sync-session-list" class="session-list"></div>
+        <div id="sessions-tree-list" class="session-list"></div>
 
-        <div id="sync-sticky-bar" class="sticky-sync-bar">
+        <div id="sessions-sticky-bar" class="sticky-sync-bar is-hidden">
           <div class="sticky-sync-info">
-            <strong id="sync-selected-count" class="tabular">已勾选 0 个会话</strong>
-            <span id="sync-selected-detail" class="muted-meta">只有勾选中的会话才会被脱敏并上传</span>
+            <strong id="sessions-selected-count" class="tabular">已选 0 个会话</strong>
+            <span id="sessions-selected-detail" class="muted-meta"></span>
           </div>
           <div class="row-gap">
-            <div class="switch-row-clean">
-              <label class="ui-switch ui-switch-sm" aria-label="同步后立即上传">
-                <input type="checkbox" id="sync-flush-checkbox" checked />
-                <span class="ui-switch-slider"></span>
-              </label>
-              <span>同步后立即上传</span>
-            </div>
-            <button type="button" id="sync-run-btn" class="btn btn-primary" disabled>同步已勾选会话 (0)</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- Tab 3: Remote Sessions & Collaboration -->
-      <section id="tab-remote" class="tab-panel is-hidden">
-        <div class="remote-top-bar">
-          <div class="subtab-bar" role="tablist">
-            <button type="button" class="subtab-btn is-active" data-remote-tab="sessions">云端会话列表</button>
-            <button type="button" class="subtab-btn" data-remote-tab="received">收到的协作分享 <span id="remote-recv-count" class="pill-count is-hidden">0</span></button>
-            <button type="button" class="subtab-btn" data-remote-tab="sent">我发出的分享与外链</button>
-          </div>
-          <div id="remote-owner-scope-bar" class="owner-scope-bar is-hidden">
-            <div class="segmented-control owner-scope-control" role="group" aria-label="云端视角">
-              <button type="button" class="seg-btn is-active" data-owner-scope="mine">仅我的云端</button>
-              <button type="button" class="seg-btn" data-owner-scope="team">团队全部（按成员分组）</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- Sub-tab 1: Cloud Sessions -->
-        <div id="remote-pane-sessions" class="remote-pane">
-          <div class="card filter-card">
-            <div class="filter-row-time">
-              <div class="preset-group" id="remote-date-presets">
-                <button type="button" class="preset-btn" data-days="1">今天</button>
-                <button type="button" class="preset-btn" data-days="3">近3天</button>
-                <button type="button" class="preset-btn" data-days="7">近7天</button>
-                <button type="button" class="preset-btn" data-days="14">近14天</button>
-                <button type="button" class="preset-btn is-active" data-days="30">近30天</button>
-                <button type="button" class="preset-btn" data-days="90">近90天</button>
-              </div>
-              <div class="date-range-inputs">
-                <input type="date" id="remote-start-date" class="input input-sm" aria-label="云端开始日期" />
-                <span class="muted-meta">至</span>
-                <input type="date" id="remote-end-date" class="input input-sm" aria-label="云端结束日期" />
-                <button type="button" id="remote-refresh-btn" class="btn btn-primary btn-sm">查询</button>
-              </div>
-            </div>
-
-            <div class="filter-row-controls">
-              <select id="remote-agent-filter" class="input input-sm filter-select" aria-label="筛选 AI 工具">
-                <option value="">全部 AI 工具</option>
-                <option value="claude-code">Claude Code</option>
-                <option value="codex">Codex</option>
-                <option value="antigravity">Antigravity</option>
-                <option value="workbuddy">WorkBuddy</option>
-                <option value="cursor">Cursor</option>
-              </select>
-              <select id="remote-project-filter" class="input input-sm filter-select" aria-label="筛选项目">
-                <option value="">全部项目</option>
-              </select>
-              <input type="search" id="remote-search-input" class="input input-sm flex-1" placeholder="搜索云端标题、摘要、成员..." />
-            </div>
-          </div>
-
-          <div class="selection-toolbar">
-            <div class="row-gap">
-              <button type="button" id="remote-select-all-btn" class="btn btn-secondary btn-sm">全选本页</button>
-              <button type="button" id="remote-clear-sel-btn" class="btn btn-ghost btn-sm">清空选择</button>
-              <button type="button" id="remote-batch-share-btn" class="btn btn-primary btn-sm" disabled>分享所选 (0)</button>
-              <button type="button" id="remote-batch-delete-btn" class="btn btn-danger-outline btn-sm" disabled>批量删除所选 (0)</button>
-              <button type="button" id="remote-expand-all-btn" class="btn btn-ghost btn-sm">展开全部</button>
-              <button type="button" id="remote-collapse-all-btn" class="btn btn-ghost btn-sm">折叠全部</button>
-            </div>
-            <div id="remote-sessions-summary" class="muted-meta tabular">共 0 个云端会话</div>
-          </div>
-
-          <div id="remote-session-list" class="session-list"></div>
-        </div>
-
-        <!-- Sub-tab 2: Received Collaboration Shares -->
-        <div id="remote-pane-received" class="remote-pane is-hidden">
-          <div class="card filter-card">
-            <div class="filter-row filter-row-inputs">
-              <select id="recv-stage-filter" class="input input-sm">
-                <option value="">全部接力阶段</option>
-                <option value="general">通用协作</option>
-                <option value="product">产品规划</option>
-                <option value="design">设计出图</option>
-                <option value="dev">开发实现</option>
-                <option value="qa">测试验收</option>
-                <option value="ops">发布运维</option>
-              </select>
-              <div class="switch-row-clean">
-                <label class="ui-switch ui-switch-sm" aria-label="仅看未确认">
-                  <input type="checkbox" id="recv-unack-only" />
-                  <span class="ui-switch-slider"></span>
-                </label>
-                <span>仅看未确认</span>
-              </div>
-              <input type="search" id="recv-search-input" class="input input-sm flex-1" placeholder="搜索分享标题、交接说明、分享人..." />
-              <button type="button" id="recv-refresh-btn" class="btn btn-primary btn-sm">刷新</button>
-            </div>
-          </div>
-          <div id="remote-received-list" class="session-list"></div>
-        </div>
-
-        <!-- Sub-tab 3: Sent Shares & External Links -->
-        <div id="remote-pane-sent" class="remote-pane is-hidden">
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">我发出的团队协作接力分享</h2>
-                <p class="card-desc">查看同事接收与确认进度，可复制 MCP 接力提示词或撤销分享</p>
-              </div>
-              <button type="button" id="sent-refresh-btn" class="btn btn-secondary btn-sm">刷新列表</button>
-            </div>
-            <div id="remote-sent-shares-list" class="session-list"></div>
-          </div>
-
-          <div class="card section-gap">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">只读分享外链</h2>
-                <p class="card-desc">无需登录即可查看脱敏会话详情的只读外链，可随时撤销</p>
-              </div>
-            </div>
-            <div id="remote-share-links-list" class="session-list"></div>
+            <button type="button" id="sessions-batch-relay-btn" class="btn btn-primary btn-sm">批量接力 (0)</button>
+            <button type="button" id="sessions-batch-sync-btn" class="btn btn-secondary btn-sm" disabled>同步到云端 (0)</button>
+            <button type="button" id="sessions-batch-delete-btn" class="btn btn-danger-outline btn-sm" disabled>删除云端 (0)</button>
           </div>
         </div>
       </section>
@@ -934,22 +851,34 @@
     </aside>
   </div>
 
-  <!-- Share Modal (Tab 1: Team Relay Share, Tab 2: Public Read-Only Share Link) -->
+  <!-- Share / Relay Modal (Tab 1: Team Relay, Tab 2: Public Read-Only Share Link) -->
   <div id="share-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
-    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+    <div class="modal-panel relay-modal-panel" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
       <header class="modal-header">
         <div>
-          <h2 id="share-modal-title" class="modal-title">分享会话</h2>
+          <h2 id="share-modal-title" class="modal-title">发起接力</h2>
           <p id="share-modal-subtitle" class="muted-meta"></p>
         </div>
         <button type="button" id="share-modal-close-btn" class="btn btn-ghost btn-sm">关闭</button>
       </header>
       <div class="subtab-bar modal-subtabs">
-        <button type="button" class="subtab-btn is-active" data-share-tab="relay">团队协作接力分享</button>
-        <button type="button" class="subtab-btn" data-share-tab="link">生成只读分享外链</button>
+        <button type="button" class="subtab-btn is-active" data-share-tab="relay">团队接力</button>
+        <button type="button" class="subtab-btn" data-share-tab="link">只读外链</button>
       </div>
       <div class="modal-body">
+        <!-- Session Picker (when opened directly via "+ 发起接力") -->
+        <div id="share-session-picker-box" class="relay-session-picker is-hidden">
+          <div class="relay-picker-head">
+            <span class="field-label" style="margin-bottom:0;">选择要接力的会话</span>
+            <input type="search" id="share-session-picker-search" class="input input-sm relay-picker-search" placeholder="搜索本地或云端会话..." />
+          </div>
+          <div id="share-session-picker-list" class="relay-picker-list"></div>
+        </div>
+
+        <!-- Compact Attached Summary Pill (when opened from session/project or continue relay) -->
+        <div id="share-attached-summary" class="relay-attached-summary is-hidden"></div>
         <div id="share-bundle-preview" class="share-bundle-preview is-hidden"></div>
+
         <!-- Tab 1: Team Relay -->
         <div id="share-pane-relay">
           <div id="share-relay-upstream-banner" class="relay-upstream-banner is-hidden"></div>
@@ -957,67 +886,80 @@
             <label class="field-label" for="share-relay-session-select">本轮关联会话（沿用上游或选择我已同步的会话）</label>
             <select id="share-relay-session-select" class="input input-sm"></select>
           </div>
-          <div class="form-grid-2">
-            <div>
-              <label class="field-label" for="share-relay-title">分享标题</label>
-              <input type="text" id="share-relay-title" class="input input-sm" placeholder="简要描述当前进展或待接力问题" />
+
+          <div class="relay-modal-section">
+            <div class="relay-section-head">
+              <span class="field-label" style="margin-bottom:0;">交给谁</span>
+              <input type="search" id="share-recipient-filter" class="input input-sm relay-recipient-filter" placeholder="快速筛选同事或部门..." />
             </div>
-            <div>
-              <label class="field-label" for="share-relay-stage">交接阶段</label>
-              <select id="share-relay-stage" class="input input-sm">
-                <option value="general">通用协作 (general)</option>
-                <option value="product">产品规划 (product)</option>
-                <option value="design">设计出图 (design)</option>
-                <option value="dev">开发实现 (dev)</option>
-                <option value="qa">测试验收 (qa)</option>
-                <option value="ops">发布运维 (ops)</option>
-              </select>
-            </div>
+            <div id="share-colleagues-list" class="recipient-chips-group">加载同事列表中...</div>
+            <div id="share-departments-list" class="recipient-chips-group" style="margin-top:6px;"></div>
           </div>
-          <div style="margin-top:12px;">
-            <label class="field-label" for="share-relay-note">交接备注 / 上下文说明</label>
-            <textarea id="share-relay-note" class="textarea" rows="3" placeholder="向接力同事或 AI 说明当前已完成部分、阻塞点或下一步要求..."></textarea>
-          </div>
-          <div class="form-grid-2" style="margin-top:12px;">
-            <div>
-              <div class="field-label">指定接收同事</div>
-              <div id="share-colleagues-list" class="checklist-box">加载同事列表中...</div>
+
+          <div class="relay-modal-section">
+            <div class="field-label">阶段</div>
+            <div id="share-relay-stage-pills" class="stage-pills-row" role="group" aria-label="交接阶段">
+              <button type="button" class="stage-pill is-active" data-stage="general">通用</button>
+              <button type="button" class="stage-pill" data-stage="product">产品</button>
+              <button type="button" class="stage-pill" data-stage="design">设计</button>
+              <button type="button" class="stage-pill" data-stage="dev">开发</button>
+              <button type="button" class="stage-pill" data-stage="qa">测试</button>
+              <button type="button" class="stage-pill" data-stage="ops">运维</button>
             </div>
-            <div>
-              <div class="field-label">指定接收部门</div>
-              <div id="share-departments-list" class="checklist-box">加载部门列表中...</div>
-            </div>
+            <select id="share-relay-stage" class="is-hidden" aria-hidden="true">
+              <option value="general">通用协作 (general)</option>
+              <option value="product">产品规划 (product)</option>
+              <option value="design">设计出图 (design)</option>
+              <option value="dev">开发实现 (dev)</option>
+              <option value="qa">测试验收 (qa)</option>
+              <option value="ops">发布运维 (ops)</option>
+            </select>
           </div>
-          <div style="margin-top:12px;">
-            <label class="field-label">当前会话产物与本地附件（可选，单文件 ≤ 50MB）</label>
-            <div id="share-relay-local-artifacts-box" class="local-artifacts-box">
-              <div class="local-artifacts-head">
-                <div class="row-gap">
-                  <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
-                  <span id="share-relay-local-count" class="badge badge-muted">0</span>
+
+          <div class="relay-modal-section">
+            <label class="field-label" for="share-relay-title">标题</label>
+            <input type="text" id="share-relay-title" class="input input-sm" placeholder="简要描述当前进展或待接力问题" />
+          </div>
+
+          <div class="relay-modal-section">
+            <label class="field-label" for="share-relay-note">交接说明</label>
+            <textarea id="share-relay-note" class="textarea" rows="2" placeholder="向接力同事或 AI 说明已完成部分、阻塞点或下一步要求..."></textarea>
+          </div>
+
+          <details id="share-relay-attachments-fold" class="relay-attachments-fold">
+            <summary id="share-relay-attachments-summary" class="relay-attachments-summary">附带会话产物或本地文件（已自动识别 0 个）</summary>
+            <div class="relay-attachments-body">
+              <div id="share-relay-local-artifacts-box" class="local-artifacts-box">
+                <div class="local-artifacts-head">
+                  <div class="row-gap">
+                    <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
+                    <span id="share-relay-local-count" class="badge badge-muted">0</span>
+                  </div>
+                  <div class="row-gap">
+                    <button type="button" id="share-relay-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+                    <button type="button" id="share-relay-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                  </div>
                 </div>
-                <div class="row-gap">
-                  <button type="button" id="share-relay-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
-                  <button type="button" id="share-relay-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                <div id="share-relay-local-artifacts-list" class="local-artifacts-list">
+                  <div class="muted-meta">正在扫描当前会话关联产物...</div>
                 </div>
               </div>
-              <div id="share-relay-local-artifacts-list" class="local-artifacts-list">
-                <div class="muted-meta">正在扫描当前会话关联产物...</div>
+              <div id="share-relay-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽其他本地文件">
+                <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+                <input type="file" id="share-relay-files-input" multiple class="is-hidden" />
               </div>
+              <div id="share-relay-staged-list" class="staged-artifact-list"></div>
             </div>
-            <div id="share-relay-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽其他本地文件">
-              <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
-              <input type="file" id="share-relay-files-input" multiple class="is-hidden" />
-            </div>
-            <div id="share-relay-staged-list" class="staged-artifact-list"></div>
-          </div>
+          </details>
+
           <div class="modal-actions-inline">
-            <button type="button" id="share-relay-submit-btn" class="btn btn-primary btn-sm">发起团队接力分享</button>
+            <button type="button" id="share-relay-submit-btn" class="btn btn-primary btn-sm">发起团队接力</button>
           </div>
+
           <div id="share-relay-result" class="share-result-box is-hidden">
             <div class="row-between">
-              <strong id="share-relay-result-title">已创建接力分享！复制下方 MCP 提示词发送给同事：</strong>
-              <button type="button" id="share-copy-mcp-btn" class="btn btn-secondary btn-xs">复制 MCP 提示词</button>
+              <strong id="share-relay-result-title">已创建接力！复制下方 MCP 提示词发送给同事：</strong>
+              <button type="button" id="share-copy-mcp-btn" class="btn btn-primary btn-xs">复制 MCP 接力提示词</button>
             </div>
             <pre id="share-mcp-prompt-out" class="code-box"></pre>
           </div>
@@ -1044,29 +986,31 @@
             <label class="field-label" for="share-link-note">外链说明（可选）</label>
             <input type="text" id="share-link-note" class="input input-sm" placeholder="仅限只读查看已脱敏会话记录" />
           </div>
-          <div style="margin-top:12px;">
-            <label class="field-label">附带当前会话产物与本地文件（可选，单文件 ≤ 50MB）</label>
-            <div id="share-link-local-artifacts-box" class="local-artifacts-box">
-              <div class="local-artifacts-head">
-                <div class="row-gap">
-                  <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
-                  <span id="share-link-local-count" class="badge badge-muted">0</span>
+          <details id="share-link-attachments-fold" class="relay-attachments-fold" style="margin-top:12px;">
+            <summary id="share-link-attachments-summary" class="relay-attachments-summary">附带会话产物或本地文件（已自动识别 0 个）</summary>
+            <div class="relay-attachments-body">
+              <div id="share-link-local-artifacts-box" class="local-artifacts-box">
+                <div class="local-artifacts-head">
+                  <div class="row-gap">
+                    <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
+                    <span id="share-link-local-count" class="badge badge-muted">0</span>
+                  </div>
+                  <div class="row-gap">
+                    <button type="button" id="share-link-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+                    <button type="button" id="share-link-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                  </div>
                 </div>
-                <div class="row-gap">
-                  <button type="button" id="share-link-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
-                  <button type="button" id="share-link-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                <div id="share-link-local-artifacts-list" class="local-artifacts-list">
+                  <div class="muted-meta">正在扫描当前会话关联产物...</div>
                 </div>
               </div>
-              <div id="share-link-local-artifacts-list" class="local-artifacts-list">
-                <div class="muted-meta">正在扫描当前会话关联产物...</div>
+              <div id="share-link-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽外链附带产物">
+                <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+                <input type="file" id="share-link-files-input" multiple class="is-hidden" />
               </div>
+              <div id="share-link-staged-list" class="staged-artifact-list"></div>
             </div>
-            <div id="share-link-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽外链附带产物">
-              <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
-              <input type="file" id="share-link-files-input" multiple class="is-hidden" />
-            </div>
-            <div id="share-link-staged-list" class="staged-artifact-list"></div>
-          </div>
+          </details>
           <div class="modal-actions-inline">
             <button type="button" id="share-link-submit-btn" class="btn btn-primary btn-sm">生成只读分享链接</button>
           </div>

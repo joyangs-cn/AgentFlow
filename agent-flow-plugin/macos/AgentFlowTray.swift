@@ -244,14 +244,22 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             button.image = makeTemplateTrayIcon()
             button.imagePosition = .imageLeft
             button.toolTip = "AgentFlow"
-            button.target = self
-            button.action = #selector(handleStatusItemClick(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
+
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: "打开控制台", action: #selector(openConsoleFromMenu), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let quitItem = NSMenuItem(title: "退出", action: #selector(quitApp), keyEquivalent: "")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
         refreshMenuUI()
     }
 
-    @objc private func handleStatusItemClick(_ sender: Any?) {
+    @objc private func openConsoleFromMenu() {
         openMainWindow(tab: "")
     }
 
@@ -814,9 +822,10 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             }
         } else {
             let cleanTab = tab.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-            let targetHash = cleanTab.isEmpty ? "overview" : cleanTab
-            let escaped = targetHash.replacingOccurrences(of: "'", with: "\\'")
-            mainWebView?.evaluateJavaScript("window.location.hash = '#\(escaped)';", completionHandler: nil)
+            if !cleanTab.isEmpty {
+                let escaped = cleanTab.replacingOccurrences(of: "'", with: "\\'")
+                mainWebView?.evaluateJavaScript("window.location.hash = '#\(escaped)';", completionHandler: nil)
+            }
         }
         NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
         NSApp.activate(ignoringOtherApps: true)
@@ -828,7 +837,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         if let panel = consentPanel {
             return panel
         }
-        let rect = NSRect(x: 0, y: 0, width: 368, height: 242)
+        let rect = NSRect(x: 0, y: 0, width: 368, height: 210)
         let panel = NSPanel(
             contentRect: rect,
             styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
@@ -861,7 +870,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
-        let frameSize = panel.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 368, height: 242)).size
+        let frameSize = panel.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 368, height: 210)).size
         let x = visible.maxX - frameSize.width - 14
         let y = visible.maxY - frameSize.height - 12
         panel.setFrame(NSRect(x: x, y: y, width: frameSize.width, height: frameSize.height), display: true)

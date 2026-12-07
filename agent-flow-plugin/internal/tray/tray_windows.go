@@ -20,7 +20,7 @@ import (
 
 const (
 	consentPopupLogicalWidth   = 380
-	consentPopupLogicalHeight  = 276
+	consentPopupLogicalHeight  = 244
 	consentWindowTitlePrefix   = "AgentFlow · 会话同步确认"
 	spiGetWorkArea             = 0x0030
 	swpNoActivate              = 0x0010
@@ -59,12 +59,7 @@ const (
 
 	niifInfo = 0x00000001
 
-	mfString    = 0x00000000
-	mfSeparator = 0x00000800
-	mfChecked   = 0x00000008
-	mfGrayed    = 0x00000001
-	mfDisabled  = 0x00000002
-	mfPopup     = 0x00000010
+	mfString = 0x00000000
 
 	tpmLeftAlign   = 0x0000
 	tpmRightButton = 0x0002
@@ -74,17 +69,8 @@ const (
 	dibRGBColors = 0
 	lcsSRGB      = 0x73524742
 
-	cmdOpenMain     = 1001
-	cmdOpenSync     = 1002
-	cmdOpenRemote   = 1003
-	cmdOpenPending  = 1004
-	cmdModeAsk      = 1005
-	cmdModeAuto     = 1006
-	cmdModeManual   = 1007
-	cmdTogglePause  = 1008
-	cmdToggleStart  = 1009
-	cmdQuit         = 1010
-	cmdOpenSettings = 1011
+	cmdOpenMain = 1001
+	cmdQuit     = 1010
 )
 
 var (
@@ -693,51 +679,13 @@ func (c *windowsController) cleanupTrayIcon(hwnd uintptr) {
 }
 
 func (c *windowsController) showContextMenu(hwnd uintptr) {
-	c.mu.Lock()
-	st := c.state
-	c.mu.Unlock()
-
 	hMenu, _, _ := procCreatePopupMenu.Call()
 	if hMenu == 0 {
 		return
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	statusLabel := "AgentFlow · 离线"
-	if st.ServerOnline {
-		statusLabel = "AgentFlow · 在线"
-	}
-	if st.Paused {
-		statusLabel += " (已暂停)"
-	}
-	appendMenuString(hMenu, mfGrayed|mfDisabled, 0, statusLabel)
-	appendMenuSeparator(hMenu)
-	appendMenuString(hMenu, 0, cmdOpenMain, "打开控制中心")
-	appendMenuString(hMenu, 0, cmdOpenSync, "本地会话...")
-	appendMenuString(hMenu, 0, cmdOpenRemote, "云端会话...")
-	appendMenuString(hMenu, 0, cmdOpenSettings, "设置...")
-	appendMenuString(hMenu, 0, cmdOpenPending, fmt.Sprintf("待确认会话 (%d)", st.PendingCount))
-	appendMenuSeparator(hMenu)
-
-	hModeMenu, _, _ := procCreatePopupMenu.Call()
-	if hModeMenu != 0 {
-		mode := st.UploadMode
-		if mode == "" {
-			mode = "ask"
-		}
-		appendMenuString(hModeMenu, checkedFlag(mode == "ask"), cmdModeAsk, "智能询问 (ask)")
-		appendMenuString(hModeMenu, checkedFlag(mode == "auto"), cmdModeAuto, "自动静默 (auto)")
-		appendMenuString(hModeMenu, checkedFlag(mode == "manual"), cmdModeManual, "仅手动 (manual)")
-		appendMenuSubmenu(hMenu, hModeMenu, "上传策略")
-	}
-
-	pauseLabel := "暂停同步 (1小时)"
-	if st.Paused {
-		pauseLabel = "恢复同步"
-	}
-	appendMenuString(hMenu, checkedFlag(st.Paused), cmdTogglePause, pauseLabel)
-	appendMenuString(hMenu, checkedFlag(st.AutoStart), cmdToggleStart, "开机自启动")
-	appendMenuSeparator(hMenu)
+	appendMenuString(hMenu, 0, cmdOpenMain, "打开控制台")
 	appendMenuString(hMenu, 0, cmdQuit, "退出")
 
 	var pt point
@@ -758,25 +706,7 @@ func (c *windowsController) showContextMenu(hwnd uintptr) {
 func (c *windowsController) handleCommand(cmdID uint32) {
 	switch cmdID {
 	case cmdOpenMain:
-		invokeOpenMain(c.cb, "overview")
-	case cmdOpenSync:
-		invokeOpenMain(c.cb, "sync")
-	case cmdOpenRemote:
-		invokeOpenMain(c.cb, "remote")
-	case cmdOpenSettings:
-		invokeOpenMain(c.cb, "settings")
-	case cmdOpenPending:
-		invokeOpenMain(c.cb, "overview")
-	case cmdModeAsk:
-		invokeSetUploadMode(c.cb, "ask")
-	case cmdModeAuto:
-		invokeSetUploadMode(c.cb, "auto")
-	case cmdModeManual:
-		invokeSetUploadMode(c.cb, "manual")
-	case cmdTogglePause:
-		invokeTogglePause(c.cb)
-	case cmdToggleStart:
-		invokeToggleAutoStart(c.cb)
+		invokeOpenMain(c.cb, "")
 	case cmdQuit:
 		invokeQuit(c.cb)
 		c.mu.Lock()
@@ -814,9 +744,9 @@ func winWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmTrayCallback:
 		event := uint32(lParam & 0xFFFF)
 		switch event {
-		case wmLButtonUp, wmLButtonDblClk:
+		case wmLButtonDblClk:
 			invokeOpenMain(ctrl.cb, "")
-		case wmRButtonUp, wmContextMenu:
+		case wmLButtonUp, wmRButtonUp, wmContextMenu:
 			ctrl.showContextMenu(hwnd)
 		case ninBalloonUserClick:
 			ctrl.mu.Lock()
@@ -1058,29 +988,10 @@ func copyUTF16(dst []uint16, s string) {
 	dst[len(encoded)] = 0
 }
 
-func checkedFlag(checked bool) uint32 {
-	if checked {
-		return mfChecked
-	}
-	return 0
-}
-
 func appendMenuString(hMenu uintptr, flags uint32, id uint32, label string) {
 	ptr, err := syscall.UTF16PtrFromString(label)
 	if err != nil {
 		return
 	}
 	procAppendMenuW.Call(hMenu, uintptr(mfString|flags), uintptr(id), uintptr(unsafe.Pointer(ptr)))
-}
-
-func appendMenuSubmenu(hMenu, subMenu uintptr, label string) {
-	ptr, err := syscall.UTF16PtrFromString(label)
-	if err != nil {
-		return
-	}
-	procAppendMenuW.Call(hMenu, uintptr(mfString|mfPopup), subMenu, uintptr(unsafe.Pointer(ptr)))
-}
-
-func appendMenuSeparator(hMenu uintptr) {
-	procAppendMenuW.Call(hMenu, uintptr(mfSeparator), 0, 0)
 }

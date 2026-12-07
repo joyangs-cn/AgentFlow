@@ -52,7 +52,7 @@ const (
 )
 
 // AppVersion is the running client version, optionally overridden at build time via -ldflags.
-var AppVersion = "0.2.13"
+var AppVersion = "0.2.14"
 
 type cachedRemoteAuth struct {
 	cacheKey  string
@@ -3243,7 +3243,7 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 			_ = ctrl.OpenAppWindow(srv.AppURL(tab), 1120, 760, false)
 		},
 		OnOpenConsent: func(sessionKey string) {
-			_ = ctrl.OpenAppWindow(srv.ConsentURL(sessionKey), 380, 276, true)
+			_ = ctrl.OpenAppWindow(srv.ConsentURL(sessionKey), 380, 244, true)
 		},
 		OnSetUploadMode: func(mode string) {
 			pol, pErr := policy.LoadFrom(opts.HomeDir)

@@ -164,8 +164,14 @@ func TestPrepareCommandAllEngines(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agy PrepareCommand: %v", err)
 	}
+	if hasExactArg(prepAgy.Args, "-p") {
+		t.Fatalf("agy args %v must not contain standalone -p", prepAgy.Args)
+	}
+	if !hasExactArg(prepAgy.Args, "-p=continue") {
+		t.Fatalf("agy args %v missing exact -p=continue", prepAgy.Args)
+	}
 	joinedAgy := strings.Join(prepAgy.Args, " ")
-	for _, want := range []string{"-p", "--output-format stream-json", "--resume conv-123", "--mode plan"} {
+	for _, want := range []string{"--output-format stream-json", "--resume conv-123", "--mode plan"} {
 		if !strings.Contains(joinedAgy, want) {
 			t.Fatalf("agy args %q missing %q", joinedAgy, want)
 		}
@@ -484,6 +490,48 @@ func TestAssistantHelperProcess(t *testing.T) {
 	fmt.Println(`{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"Part2"}}}`)
 	fmt.Println(`{"type":"result","session_id":"helper-sess-1","result":"Part1 Part2"}`)
 	os.Exit(0)
+}
+
+func TestPrepareCommandAntigravityPromptVerbatim(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	runner := NewRunner()
+	fakeBin := filepath.Join(t.TempDir(), "fake-cli")
+	if err := os.WriteFile(fakeBin, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := "- check --status\nline 2"
+	prep, err := runner.PrepareCommand(context.Background(), RunRequest{
+		Engine:      EngineAntigravity,
+		BinaryPath:  fakeBin,
+		Prompt:      prompt,
+		Permission:  ModeFull,
+		HomeDir:     homeDir,
+		UserHome:    userHome,
+		AutoSyncMCP: false,
+	})
+	if err != nil {
+		t.Fatalf("agy PrepareCommand: %v", err)
+	}
+	defer prep.Cleanup()
+
+	if hasExactArg(prep.Args, "-p") {
+		t.Fatalf("agy args %v must not contain standalone -p", prep.Args)
+	}
+	wantArg := "-p=" + prompt
+	if !hasExactArg(prep.Args, wantArg) {
+		t.Fatalf("agy args %v missing exact verbatim prompt arg %q", prep.Args, wantArg)
+	}
+}
+
+func hasExactArg(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }
 
 func hasEnvPair(env []string, key, want string) bool {

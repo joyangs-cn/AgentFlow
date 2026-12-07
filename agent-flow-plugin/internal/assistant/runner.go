@@ -188,7 +188,7 @@ func (r *Runner) PrepareCommand(ctx context.Context, req RunRequest) (PreparedCo
 		if req.MCP.Configured && req.AutoSyncMCP {
 			r.ensureManagedMCPSynced(ctx, EngineAntigravity, binPath, req.UserHome, req.MCP)
 		}
-		args = []string{"-p", "--output-format", "stream-json", "--dangerously-skip-permissions"}
+		args = []string{"--output-format", "stream-json", "--dangerously-skip-permissions"}
 		if sid := strings.TrimSpace(req.ExternalSessionID); sid != "" {
 			args = append(args, "--resume", sid)
 		}
@@ -197,7 +197,7 @@ func (r *Runner) PrepareCommand(ctx context.Context, req RunRequest) (PreparedCo
 		} else {
 			args = append(args, "--mode", "auto")
 		}
-		args = append(args, req.Prompt)
+		args = append(args, "-p="+req.Prompt)
 
 	case EngineCursor:
 		if req.MCP.Configured && req.AutoSyncMCP {
