@@ -100,11 +100,13 @@ func runNativeConsentDialog(ctx context.Context, ps policy.PendingSession, pol p
 }
 
 func isBoundDialogProject(ps policy.PendingSession) bool {
+	if policy.IsTemporaryProjectKey(ps.ProjectKey) {
+		return false
+	}
 	if strings.TrimSpace(ps.WorkspacePath) != "" {
 		return true
 	}
-	pk := strings.TrimSpace(ps.ProjectKey)
-	return pk != "" && pk != "general"
+	return strings.TrimSpace(ps.ProjectKey) != ""
 }
 
 func resolveDialogPrompt(ps policy.PendingSession) string {
@@ -200,25 +202,28 @@ func runWindowsDialog(ctx context.Context, ps policy.PendingSession, pol policy.
 	}
 
 	psScript := fmt.Sprintf(`
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'AgentReporter · 会话同步确认'
-$form.Size = New-Object System.Drawing.Size(470, 350)
-$form.StartPosition = 'CenterScreen'
+$form.Size = New-Object System.Drawing.Size(380, 255)
+$form.StartPosition = 'Manual'
+$wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.Location = New-Object System.Drawing.Point(([Math]::Max($wa.Left, $wa.Right - 380 - 16)), ([Math]::Max($wa.Top, $wa.Bottom - 255 - 16)))
 $form.TopMost = $true
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 
 $lbl = New-Object System.Windows.Forms.Label
-$lbl.Location = New-Object System.Drawing.Point(16, 14)
-$lbl.Size = New-Object System.Drawing.Size(425, 44)
+$lbl.Location = New-Object System.Drawing.Point(12, 10)
+$lbl.Size = New-Object System.Drawing.Size(344, 34)
 $lbl.Text = "AI 工具: %s`+"`n"+`项目目录: %s"
 $form.Controls.Add($lbl)
 
 $txt = New-Object System.Windows.Forms.TextBox
-$txt.Location = New-Object System.Drawing.Point(16, 66)
-$txt.Size = New-Object System.Drawing.Size(425, 130)
+$txt.Location = New-Object System.Drawing.Point(12, 48)
+$txt.Size = New-Object System.Drawing.Size(344, 82)
 $txt.Multiline = $true
 $txt.ReadOnly = $true
 $txt.ScrollBars = 'Vertical'
@@ -226,38 +231,38 @@ $txt.Text = %s
 $form.Controls.Add($txt)
 
 $cb = New-Object System.Windows.Forms.CheckBox
-$cb.Location = New-Object System.Drawing.Point(16, 206)
-$cb.Size = New-Object System.Drawing.Size(425, 24)
+$cb.Location = New-Object System.Drawing.Point(12, 138)
+$cb.Size = New-Object System.Drawing.Size(344, 22)
 $cb.Text = %s
 $cb.Checked = %s
 $form.Controls.Add($cb)
 
 $script:res = 'later'
 $btnAllow = New-Object System.Windows.Forms.Button
-$btnAllow.Text = '同步此会话'
-$btnAllow.Location = New-Object System.Drawing.Point(16, 245)
-$btnAllow.Size = New-Object System.Drawing.Size(96, 32)
+$btnAllow.Text = '同步会话'
+$btnAllow.Location = New-Object System.Drawing.Point(12, 168)
+$btnAllow.Size = New-Object System.Drawing.Size(82, 30)
 $btnAllow.Add_Click({ $script:res = if ($cb.Checked) { 'allow_project' } else { 'allow_once' }; $form.Close() })
 $form.Controls.Add($btnAllow)
 
 $btnSkip = New-Object System.Windows.Forms.Button
-$btnSkip.Text = '本次不同步'
-$btnSkip.Location = New-Object System.Drawing.Point(120, 245)
-$btnSkip.Size = New-Object System.Drawing.Size(96, 32)
+$btnSkip.Text = '本次跳过'
+$btnSkip.Location = New-Object System.Drawing.Point(100, 168)
+$btnSkip.Size = New-Object System.Drawing.Size(82, 30)
 $btnSkip.Add_Click({ $script:res = 'skip_once'; $form.Close() })
 $form.Controls.Add($btnSkip)
 
 $btnDeny = New-Object System.Windows.Forms.Button
-$btnDeny.Text = '项目忽略'
-$btnDeny.Location = New-Object System.Drawing.Point(224, 245)
-$btnDeny.Size = New-Object System.Drawing.Size(96, 32)
+$btnDeny.Text = '忽略项目'
+$btnDeny.Location = New-Object System.Drawing.Point(188, 168)
+$btnDeny.Size = New-Object System.Drawing.Size(82, 30)
 $btnDeny.Add_Click({ $script:res = 'deny_project'; $form.Close() })
 $form.Controls.Add($btnDeny)
 
 $btnLater = New-Object System.Windows.Forms.Button
-$btnLater.Text = '稍后决定'
-$btnLater.Location = New-Object System.Drawing.Point(328, 245)
-$btnLater.Size = New-Object System.Drawing.Size(96, 32)
+$btnLater.Text = '稍后'
+$btnLater.Location = New-Object System.Drawing.Point(276, 168)
+$btnLater.Size = New-Object System.Drawing.Size(80, 30)
 $btnLater.Add_Click({ $script:res = 'later'; $form.Close() })
 $form.Controls.Add($btnLater)
 

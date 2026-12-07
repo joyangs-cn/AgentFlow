@@ -26,10 +26,16 @@ const (
 
 // Options configures Install, Uninstall, and Doctor operations.
 type Options struct {
-	BinaryPath string
-	HomeDir    string
-	Targets    []Target
-	DryRun     bool
+	BinaryPath      string
+	HomeDir         string
+	Targets         []Target
+	DryRun          bool
+	Overrides       map[Target]TargetOverride
+	RequireDetected bool
+	EnableDiscovery bool
+	DeepScan        bool
+	AppSearchDirs   []string
+	Env             map[string]string
 }
 
 // ActionResult describes the outcome of Install or Uninstall for one target.
@@ -41,12 +47,19 @@ type ActionResult struct {
 	Message    string
 }
 
-// DoctorItem reports the installation state of one target.
+// DoctorItem reports the installation state and discovered locations of one target.
 type DoctorItem struct {
-	Target     Target
-	ConfigPath string
-	Installed  bool
-	Detail     string
+	Target           Target
+	ConfigPath       string
+	ConfigPaths      []string
+	AppPath          string
+	Variant          string
+	Detected         bool
+	IsCustom         bool
+	CustomAppPath    string
+	CustomConfigPath string
+	Installed        bool
+	Detail           string
 }
 
 type layoutKind int
@@ -161,7 +174,7 @@ func Install(opts Options) ([]ActionResult, error) {
 		if !ok {
 			return results, fmt.Errorf("unknown target %q", t)
 		}
-		res, err := installTarget(spec, homeDir, binaryPath, opts.DryRun)
+		res, err := installTarget(spec, homeDir, binaryPath, opts)
 		results = append(results, res)
 		if err != nil {
 			return results, err
@@ -183,7 +196,7 @@ func Uninstall(opts Options) ([]ActionResult, error) {
 		if !ok {
 			return results, fmt.Errorf("unknown target %q", t)
 		}
-		res, err := uninstallTarget(spec, homeDir, opts.DryRun)
+		res, err := uninstallTarget(spec, homeDir, opts)
 		results = append(results, res)
 		if err != nil {
 			return results, err
@@ -205,7 +218,7 @@ func Doctor(opts Options) ([]DoctorItem, error) {
 		if !ok {
 			return items, fmt.Errorf("unknown target %q", t)
 		}
-		items = append(items, doctorTarget(spec, homeDir))
+		items = append(items, doctorTarget(spec, homeDir, opts))
 	}
 	return items, nil
 }
@@ -267,32 +280,23 @@ func configPathFor(homeDir string, spec targetSpec) string {
 	return filepath.Join(parts...)
 }
 
-func secondaryConfigPathFor(homeDir string, spec targetSpec) string {
-	if spec.target == TargetWorkBuddy {
-		return filepath.Join(homeDir, ".codebuddy", "settings.json")
+func installTarget(spec targetSpec, homeDir, binaryPath string, opts Options) (ActionResult, error) {
+	det := resolveTargetDetection(spec, homeDir, opts)
+	cfgPaths := det.ConfigPaths
+	if len(cfgPaths) == 0 {
+		cfgPaths = []string{configPathFor(homeDir, spec)}
 	}
-	return ""
-}
-
-func shouldSyncSecondaryConfig(homeDir string, spec targetSpec) bool {
-	secPath := secondaryConfigPathFor(homeDir, spec)
-	if secPath == "" {
-		return false
-	}
-	if _, err := os.Stat(secPath); err == nil {
-		return true
-	}
-	if info, err := os.Stat(filepath.Dir(secPath)); err == nil && info.IsDir() {
-		return true
-	}
-	return false
-}
-
-func installTarget(spec targetSpec, homeDir, binaryPath string, dryRun bool) (ActionResult, error) {
-	cfgPath := configPathFor(homeDir, spec)
+	cfgPath := cfgPaths[0]
 	res := ActionResult{
 		Target:     spec.target,
 		ConfigPath: cfgPath,
+	}
+
+	if opts.RequireDetected && !det.Detected {
+		err := fmt.Errorf("未检测到 %s 的应用或配置目录，请先点击「全盘扫描检测」或「指定位置」后再连接", spec.target)
+		res.Status = "not_detected"
+		res.Message = err.Error()
+		return res, err
 	}
 
 	root, rawExisting, existed, err := readConfigObject(cfgPath)
@@ -309,18 +313,19 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, dryRun bool) (Ac
 		return res, err
 	}
 
-	syncSecondary := shouldSyncSecondaryConfig(homeDir, spec)
-	var secStatus string
-	if !dryRun && syncSecondary {
-		secPath := secondaryConfigPathFor(homeDir, spec)
-		secRoot, secRaw, secExisted, secErr := readConfigObject(secPath)
-		if secErr == nil {
+	var extraStatus string
+	if !opts.DryRun && len(cfgPaths) > 1 {
+		for _, extraPath := range cfgPaths[1:] {
+			secRoot, secRaw, secExisted, secErr := readConfigObject(extraPath)
+			if secErr != nil {
+				continue
+			}
 			if secChanged, secApplyErr := applyInstall(spec, secRoot, binaryPath); secApplyErr == nil && secChanged {
-				if _, wErr := writeConfigObject(secPath, secRoot, secRaw, secExisted); wErr == nil {
+				if _, wErr := writeConfigObject(extraPath, secRoot, secRaw, secExisted); wErr == nil {
 					if secExisted {
-						secStatus = "updated"
-					} else {
-						secStatus = "installed"
+						extraStatus = "updated"
+					} else if extraStatus == "" {
+						extraStatus = "installed"
 					}
 				}
 			}
@@ -328,8 +333,8 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, dryRun bool) (Ac
 	}
 
 	if !changed {
-		if secStatus != "" {
-			res.Status = secStatus
+		if extraStatus != "" {
+			res.Status = extraStatus
 			res.Message = "synced secondary config hooks"
 			return res, nil
 		}
@@ -338,7 +343,7 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, dryRun bool) (Ac
 		return res, nil
 	}
 
-	if dryRun {
+	if opts.DryRun {
 		res.Status = "dry-run"
 		if existed {
 			res.Message = fmt.Sprintf("would update %s (backup at %s.bak)", cfgPath, cfgPath)
@@ -382,36 +387,86 @@ func uninstallSingleConfig(spec targetSpec, cfgPath string, dryRun bool) (change
 	return changed, backupPath, fileExisted, err
 }
 
-func uninstallTarget(spec targetSpec, homeDir string, dryRun bool) (ActionResult, error) {
-	cfgPath := configPathFor(homeDir, spec)
+func appendUniquePath(paths []string, candidate string) []string {
+	c := strings.TrimSpace(candidate)
+	if c == "" {
+		return paths
+	}
+	clean := filepath.Clean(c)
+	for _, p := range paths {
+		if sameLocalPath(p, clean) {
+			return paths
+		}
+	}
+	return append(paths, clean)
+}
+
+func allUninstallCandidatePaths(spec targetSpec, homeDir string, det targetResolution) []string {
+	var paths []string
+	for _, p := range det.ConfigPaths {
+		paths = appendUniquePath(paths, p)
+	}
+	if homeDir != "" {
+		paths = appendUniquePath(paths, configPathFor(homeDir, spec))
+		if spec.target == TargetWorkBuddy {
+			paths = appendUniquePath(paths, filepath.Join(homeDir, ".workbuddy-ai", "settings.json"))
+			paths = appendUniquePath(paths, filepath.Join(homeDir, ".workbuddy", "settings.json"))
+			paths = appendUniquePath(paths, filepath.Join(homeDir, ".codebuddy", "settings.json"))
+		}
+	}
+	return paths
+}
+
+func uninstallTarget(spec targetSpec, homeDir string, opts Options) (ActionResult, error) {
+	det := resolveTargetDetection(spec, homeDir, opts)
+	candidates := allUninstallCandidatePaths(spec, homeDir, det)
+	primaryCfg := configPathFor(homeDir, spec)
+	if len(candidates) > 0 {
+		primaryCfg = candidates[0]
+	}
+
 	res := ActionResult{
 		Target:     spec.target,
-		ConfigPath: cfgPath,
+		ConfigPath: primaryCfg,
 	}
 
-	changed, backupPath, existed, err := uninstallSingleConfig(spec, cfgPath, dryRun)
-	if err != nil {
-		res.Status = "error"
-		res.Message = err.Error()
-		return res, err
-	}
+	anyChanged := false
+	anyExisted := false
+	firstBackup := ""
+	firstChangedPath := ""
 
-	secChanged := false
-	var secBackup string
-	if secPath := secondaryConfigPathFor(homeDir, spec); secPath != "" {
-		sc, sb, _, secErr := uninstallSingleConfig(spec, secPath, dryRun)
-		if secErr == nil && sc {
-			secChanged = true
-			secBackup = sb
-			if !changed {
-				res.ConfigPath = secPath
+	for i, cfgPath := range candidates {
+		changed, backupPath, existed, err := uninstallSingleConfig(spec, cfgPath, opts.DryRun)
+		if err != nil {
+			if i == 0 || !errors.Is(err, os.ErrNotExist) {
+				res.ConfigPath = cfgPath
+				res.Status = "error"
+				res.Message = err.Error()
+				return res, err
+			}
+			continue
+		}
+		if existed {
+			anyExisted = true
+		}
+		if changed {
+			anyChanged = true
+			if firstChangedPath == "" {
+				firstChangedPath = cfgPath
+			}
+			if firstBackup == "" && backupPath != "" {
+				firstBackup = backupPath
 			}
 		}
 	}
 
-	if !changed && !secChanged {
+	if firstChangedPath != "" {
+		res.ConfigPath = firstChangedPath
+	}
+
+	if !anyChanged {
 		res.Status = "not_installed"
-		if !existed {
+		if !anyExisted {
 			res.Message = "config file does not exist"
 		} else {
 			res.Message = "no agent-reporter hooks found"
@@ -419,18 +474,14 @@ func uninstallTarget(spec targetSpec, homeDir string, dryRun bool) (ActionResult
 		return res, nil
 	}
 
-	if dryRun {
+	if opts.DryRun {
 		res.Status = "dry-run"
 		res.Message = fmt.Sprintf("would remove agent-reporter hooks from %s (backup at %s.bak)", res.ConfigPath, res.ConfigPath)
 		return res, nil
 	}
 
 	res.Status = "uninstalled"
-	if backupPath != "" {
-		res.BackupPath = backupPath
-	} else {
-		res.BackupPath = secBackup
-	}
+	res.BackupPath = firstBackup
 	res.Message = "removed agent-reporter hooks"
 	return res, nil
 }
@@ -488,20 +539,47 @@ func doctorSingleConfig(spec targetSpec, cfgPath string) DoctorItem {
 	return item
 }
 
-func doctorTarget(spec targetSpec, homeDir string) DoctorItem {
-	primary := doctorSingleConfig(spec, configPathFor(homeDir, spec))
-	if primary.Installed {
-		return primary
+func doctorTarget(spec targetSpec, homeDir string, opts Options) DoctorItem {
+	det := resolveTargetDetection(spec, homeDir, opts)
+	checkPaths := allUninstallCandidatePaths(spec, homeDir, det)
+	if len(checkPaths) == 0 {
+		checkPaths = []string{configPathFor(homeDir, spec)}
 	}
-	if secPath := secondaryConfigPathFor(homeDir, spec); secPath != "" {
-		if _, err := os.Stat(secPath); err == nil {
-			secondary := doctorSingleConfig(spec, secPath)
-			if secondary.Installed {
-				return secondary
+
+	decorate := func(it DoctorItem) DoctorItem {
+		it.ConfigPaths = det.ConfigPaths
+		it.AppPath = det.AppPath
+		it.Variant = det.Variant
+		it.Detected = det.Detected || it.Installed
+		it.IsCustom = det.IsCustom
+		it.CustomAppPath = det.CustomAppPath
+		it.CustomConfigPath = det.CustomConfigPath
+		return it
+	}
+
+	primary := doctorSingleConfig(spec, checkPaths[0])
+	if primary.Installed {
+		return decorate(primary)
+	}
+	for _, candidate := range checkPaths[1:] {
+		if !pathExists(candidate) {
+			continue
+		}
+		alt := doctorSingleConfig(spec, candidate)
+		if alt.Installed {
+			return decorate(alt)
+		}
+	}
+	// If primary file doesn't exist yet, still surface error/detail from primary (or malformed file if found).
+	if strings.HasPrefix(primary.Detail, "config file not found") {
+		for _, candidate := range checkPaths[1:] {
+			if pathExists(candidate) {
+				alt := doctorSingleConfig(spec, candidate)
+				return decorate(alt)
 			}
 		}
 	}
-	return primary
+	return decorate(primary)
 }
 
 func applyInstall(spec targetSpec, root map[string]any, binaryPath string) (bool, error) {

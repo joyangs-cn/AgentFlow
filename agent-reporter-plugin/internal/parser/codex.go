@@ -216,7 +216,7 @@ func parseCodex(opts Options, rawEvent string, payload map[string]any, now time.
 		now,
 	)
 	userHome := resolveUserHome(opts.UserHome)
-	codexMeta := LoadCodexProjects(userHome)
+	codexMeta := LoadCodexProjects(userHome, opts.AgentConfigDir)
 	proj, tm := codexMeta.ResolveProject(sessionID, workspacePath)
 	ev.Project = proj
 	if tm.Name != "" {
@@ -234,8 +234,8 @@ func parseCodex(opts Options, rawEvent string, payload map[string]any, now time.
 	}
 
 	var fullMeta *CodexMetadata
-	if userHome != "" && (parentThreadID != "" || codexMeta.StateDBPath != "") {
-		fullMeta = LoadCodexMetadata(userHome)
+	if (userHome != "" || strings.TrimSpace(opts.AgentConfigDir) != "") && (parentThreadID != "" || codexMeta.StateDBPath != "") {
+		fullMeta = LoadCodexMetadata(userHome, opts.AgentConfigDir)
 		if parentThreadID == "" && sessionID != "" {
 			if p := fullMeta.Threads[sessionID].ParentThreadID; p != "" {
 				parentThreadID = p

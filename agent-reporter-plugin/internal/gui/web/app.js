@@ -26,7 +26,7 @@
   const MODE_HINTS = {
     ask: '未配置规则的项目将弹出确认卡片，避免隐私会话误上传。',
     auto: '除明确设为“忽略”的项目外，捕获的会话将自动脱敏并加入上传队列。',
-    manual: '已关闭实时 Hook 自动/弹窗上报，仅通过“本地历史扫描同步”手动上传。',
+    manual: '已关闭实时连接自动/弹窗上报，仅通过“本地历史扫描同步”手动上传。',
   };
 
   const STAGE_LABELS = {
@@ -525,10 +525,10 @@
       pathEl.textContent = session.workspace_path || session.project_key;
       pathEl.title = session.workspace_path || session.project_key || '';
       if (checkboxLabel) {
-        checkboxLabel.textContent = '默认允许当前项目（文件夹）的所有会话自动同步';
+        checkboxLabel.textContent = '允许此项目后续会话自动同步';
       }
       if (denyBtn) {
-        denyBtn.textContent = '此项目一律忽略';
+        denyBtn.textContent = '忽略项目';
       }
       checkbox.checked = state.policy ? state.policy.default_allow_project_box !== false : true;
     } else {
@@ -537,10 +537,10 @@
       pathEl.textContent = '当前会话未关联本地项目文件夹';
       pathEl.title = '';
       if (checkboxLabel) {
-        checkboxLabel.textContent = '默认允许所有「未绑定项目目录」的临时会话自动同步';
+        checkboxLabel.textContent = '允许所有临时会话自动同步';
       }
       if (denyBtn) {
-        denyBtn.textContent = '忽略此会话';
+        denyBtn.textContent = '忽略会话';
       }
       checkbox.checked = false;
     }
@@ -779,11 +779,33 @@
 
     const missing = [];
     if (!loggedIn) missing.push('登录团队账号');
-    if (hooksCount === 0) missing.push('开启至少一个 AI 工具 Hook');
+    if (hooksCount === 0) missing.push('连接至少一个 AI 工具');
 
     qs('ov-setup-banner-title').textContent = `还需完成：${missing.join(' + ')}`;
     qs('ov-setup-banner-desc').textContent =
-      '完成配置后即可自动/按需同步多端 AI 对话；关闭窗口时程序会常驻顶部状态栏 / 右下角托盘。';
+      '完成连接配置后即可自动/按需同步多端 AI 对话；关闭窗口时程序会常驻顶部状态栏 / 右下角托盘。';
+  }
+
+  function getHookTargetInfo(target) {
+    const hooks = Array.isArray(state.status?.hook_targets) ? state.status.hook_targets : [];
+    return hooks.find((h) => h.target === target) || null;
+  }
+
+  function agentDefaultPathHint(target) {
+    switch (target) {
+      case 'workbuddy':
+        return '自动识别国内版 ~/.workbuddy/settings.json、WorkBuddy AI 国际版 ~/.workbuddy-ai/settings.json、~/.codebuddy/settings.json，以及环境变量 WORKBUDDY_CONFIG_DIR / CODEBUDDY_CONFIG_DIR。若安装或配置在其他目录，可在下方手动指定。';
+      case 'claude-code':
+        return '默认配置为 ~/.claude/settings.json（支持环境变量 CLAUDE_CONFIG_DIR）；也可指定 Claude CLI / 扩展所在位置或自定义配置目录。';
+      case 'codex':
+        return '默认配置为 ~/.codex/hooks.json（支持环境变量 CODEX_HOME）；可指定 Codex 应用或自定义数据目录。';
+      case 'antigravity':
+        return '默认配置为 ~/.gemini/config/hooks.json（支持环境变量 ANTIGRAVITY_CONFIG_DIR / GEMINI_CONFIG_DIR）。';
+      case 'cursor':
+        return '默认配置为 ~/.cursor/hooks.json（支持环境变量 CURSOR_CONFIG_DIR）；也可指定 Cursor 安装位置或自定义配置目录。';
+      default:
+        return '可指定 AI 应用的可执行文件/安装目录，或直接指定配置目录 / JSON 配置文件。';
+    }
   }
 
   function syncOnboardingModalState() {
@@ -818,7 +840,7 @@
     const s2Badge = qs('ob-step2-badge');
     if (s2Badge) {
       s2Badge.className = `badge ${installedCount > 0 ? 'badge-success' : 'badge-muted'}`;
-      s2Badge.textContent = `${installedCount} / ${totalHooks} 已开启`;
+      s2Badge.textContent = `${installedCount} / ${totalHooks} 已连接`;
     }
 
     const hooksById = new Map(hooks.map((h) => [h.target, h]));
@@ -827,16 +849,23 @@
       checklistEl.innerHTML = AGENTS.map((agent) => {
         const info = hooksById.get(agent.id) || {};
         const installed = Boolean(info.installed);
+        const detected = Boolean(info.detected || installed);
+        const statusClass = installed ? 'badge-success' : detected ? 'badge-primary' : 'badge-muted';
+        const statusText = installed ? '已连接' : detected ? '已检测' : '未检测';
         return `
           <div class="ob-hook-item">
-            <span class="ob-hook-item-left">
+            <span class="ob-hook-item-left" style="flex-wrap:wrap;">
               <span>${escapeHtml(agent.label)}</span>
-              <span class="badge ${installed ? 'badge-success' : 'badge-muted'}">${installed ? '已开启' : '未开启'}</span>
+              ${info.variant ? `<span class="chip-muted" style="font-size:10.5px;padding:1px 6px;border-radius:999px;">${escapeHtml(info.variant)}</span>` : ''}
+              <span class="badge ${statusClass}">${statusText}</span>
             </span>
-            <label class="ui-switch" aria-label="切换 ${escapeHtml(agent.label)} Hook">
-              <input type="checkbox" data-ob-hook-switch="${escapeHtml(agent.id)}" ${installed ? 'checked' : ''} />
-              <span class="ui-switch-slider"></span>
-            </label>
+            <div class="row-gap" style="gap:6px;flex-shrink:0;">
+              <button type="button" class="btn btn-ghost btn-xs" data-config-agent-path="${escapeHtml(agent.id)}" title="指定应用或配置位置">${detected ? '位置' : '指定位置'}</button>
+              <label class="ui-switch" aria-label="切换 ${escapeHtml(agent.label)} 连接">
+                <input type="checkbox" data-ob-hook-switch="${escapeHtml(agent.id)}" ${installed ? 'checked' : ''} />
+                <span class="ui-switch-slider"></span>
+              </label>
+            </div>
           </div>
         `;
       }).join('');
@@ -908,6 +937,14 @@
 
   async function toggleHookTarget(target, enabled, checkboxEl) {
     if (!target) return;
+    const info = getHookTargetInfo(target);
+    if (enabled && (!info || (!info.detected && !info.installed))) {
+      if (checkboxEl) checkboxEl.checked = false;
+      showToast(`未检测到 ${agentLabel(target)}，请先全盘扫描或手动指定应用/配置位置`, 'info');
+      openAgentPathDrawer(target, { connectOnSave: true });
+      return;
+    }
+
     if (checkboxEl) checkboxEl.disabled = true;
     try {
       const endpoint = enabled ? '/api/local/hooks/install' : '/api/local/hooks/uninstall';
@@ -917,16 +954,206 @@
       });
       showToast(
         enabled
-          ? `${agentLabel(target)} Hook 已开启（新开终端/IDE 会话后生效）`
-          : `已关闭 ${agentLabel(target)} Hook`,
+          ? `${agentLabel(target)} 已连接（新开终端/IDE 会话后生效）`
+          : `已断开 ${agentLabel(target)} 连接`,
         'success'
       );
       await refreshStatusAndPending();
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled;
-      showToast(`切换 ${agentLabel(target)} Hook 失败: ${err.message}`, 'error');
+      showToast(`${enabled ? '连接' : '断开'} ${agentLabel(target)} 失败: ${err.message}`, 'error');
     } finally {
       if (checkboxEl) checkboxEl.disabled = false;
+    }
+  }
+
+  async function runAgentScan(deep = true, btnEl = null) {
+    const origText = btnEl ? btnEl.textContent : '';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = deep ? '正在全盘扫描...' : '正在检测...';
+    }
+    try {
+      const res = await apiFetch('/api/local/agents/detect', {
+        method: 'POST',
+        body: { deep },
+      });
+      if (state.status && Array.isArray(res?.hook_targets)) {
+        state.status.hook_targets = res.hook_targets;
+        applyStatusPayload(state.status);
+      } else {
+        await refreshStatusAndPending();
+      }
+      const count = Number(res?.detected_count || 0);
+      showToast(`扫描完成：已检测到 ${count} 款本地 AI 工具`, count > 0 ? 'success' : 'info');
+    } catch (err) {
+      showToast(`扫描检测失败: ${err.message}`, 'error');
+    } finally {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
+    }
+  }
+
+  async function resetAgentPath(target) {
+    if (!target) return;
+    try {
+      await apiFetch('/api/local/agents/config', {
+        method: 'POST',
+        body: { target, reset: true },
+      });
+      showToast(`已恢复 ${agentLabel(target)} 默认自动检测`, 'success');
+      await refreshStatusAndPending();
+    } catch (err) {
+      showToast(`恢复默认位置失败: ${err.message}`, 'error');
+    }
+  }
+
+  function openAgentPathDrawer(target, opts = {}) {
+    const info = getHookTargetInfo(target) || {};
+    const label = agentLabel(target);
+    const curApp = info.custom_app_path || info.app_path || '';
+    const curCfg = info.custom_config_path || (info.detected ? info.config_path : '') || '';
+
+    const bodyHtml = `
+      <div class="info-banner" style="margin-bottom:12px;">
+        <div style="flex:1;">${escapeHtml(agentDefaultPathHint(target))}</div>
+        <button type="button" id="agent-path-autoscan-btn" class="btn btn-secondary btn-xs" style="flex-shrink:0;">全盘扫描</button>
+      </div>
+
+      <div class="form-field" style="margin-bottom:14px;">
+        <label for="agent-path-app-input">应用安装位置（可执行文件 / .app / 安装目录）</label>
+        <input type="text" id="agent-path-app-input" class="input mono" placeholder="例如: D:\\Software\\WorkBuddy AI\\WorkBuddy AI.exe 或 /Applications/WorkBuddy AI.app" value="${escapeHtml(curApp)}" />
+        <div class="row-gap" style="margin-top:6px;">
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="app" data-pick-target-input="agent-path-app-input">选择应用文件...</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="dir" data-pick-target-input="agent-path-app-input">选择安装目录...</button>
+        </div>
+      </div>
+
+      <div class="form-field" style="margin-bottom:10px;">
+        <label for="agent-path-cfg-input">配置目录或配置文件（.json）</label>
+        <input type="text" id="agent-path-cfg-input" class="input mono" placeholder="例如: ${escapeHtml(info.config_path || '~/.workbuddy-ai/settings.json')}" value="${escapeHtml(curCfg)}" />
+        <div class="row-gap" style="margin-top:6px;">
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="dir" data-pick-target-input="agent-path-cfg-input">选择配置目录...</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="file" data-pick-target-input="agent-path-cfg-input">选择配置文件...</button>
+        </div>
+      </div>
+
+      <div id="agent-path-error" class="info-banner is-hidden" style="background: var(--rose-soft); border-color: #fecaca; color: var(--rose); margin-top:10px;"></div>
+    `;
+
+    const footerHtml = `
+      <div class="row-between" style="width:100%; gap:8px; flex-wrap:wrap;">
+        <div>
+          ${info.is_custom ? '<button type="button" id="agent-path-reset-btn" class="btn btn-ghost btn-sm">恢复自动检测</button>' : ''}
+        </div>
+        <div class="row-gap">
+          <button type="button" id="agent-path-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+          <button type="button" id="agent-path-save-btn" class="btn btn-secondary btn-sm">仅保存位置</button>
+          <button type="button" id="agent-path-connect-btn" class="btn btn-primary btn-sm">保存并立即连接</button>
+        </div>
+      </div>
+    `;
+
+    openDrawer('工具位置与连接配置', `${label} · 位置检测与连接`, bodyHtml, footerHtml);
+
+    const errBox = qs('agent-path-error');
+    const showErr = (msg) => {
+      if (!errBox) return;
+      errBox.textContent = msg || '';
+      errBox.classList.toggle('is-hidden', !msg);
+    };
+
+    qs('agent-path-cancel-btn')?.addEventListener('click', closeDrawer);
+
+    qs('agent-path-autoscan-btn')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      await runAgentScan(true, btn);
+      const updated = getHookTargetInfo(target);
+      if (updated) {
+        if (updated.app_path && qs('agent-path-app-input')) {
+          qs('agent-path-app-input').value = updated.app_path;
+        }
+        if (updated.detected && updated.config_path && qs('agent-path-cfg-input')) {
+          qs('agent-path-cfg-input').value = updated.config_path;
+        }
+      }
+    });
+
+    qs('drawer-body')?.querySelectorAll('[data-pick-kind]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const kind = btn.dataset.pickKind;
+        const inputId = btn.dataset.pickTargetInput;
+        const orig = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '选择中...';
+        showErr('');
+        try {
+          const res = await apiFetch('/api/local/agents/pick-path', {
+            method: 'POST',
+            body: { kind, title: `${label} · ${orig.replace(/\.\.\.$/, '')}` },
+          });
+          if (!res.cancelled && res.path && qs(inputId)) {
+            qs(inputId).value = res.path;
+          }
+        } catch (err) {
+          showErr(`打开系统选择器失败，可直接手动粘贴路径: ${err.message}`);
+        } finally {
+          btn.disabled = false;
+          btn.textContent = orig;
+        }
+      });
+    });
+
+    const submitConfig = async (connect, triggerBtn) => {
+      const appPath = (qs('agent-path-app-input')?.value || '').trim();
+      const cfgPath = (qs('agent-path-cfg-input')?.value || '').trim();
+      if (!appPath && !cfgPath) {
+        showErr('请至少填写或选择一个应用位置或配置位置');
+        return;
+      }
+      showErr('');
+      const orig = triggerBtn ? triggerBtn.textContent : '';
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = connect ? '连接中...' : '保存中...';
+      }
+      try {
+        await apiFetch('/api/local/agents/config', {
+          method: 'POST',
+          body: {
+            target,
+            app_path: appPath,
+            config_path: cfgPath,
+            connect,
+          },
+        });
+        closeDrawer();
+        showToast(
+          connect ? `${label} 位置已保存并完成连接（新开会话后生效）` : `${label} 自定义位置已保存`,
+          'success'
+        );
+        await refreshStatusAndPending();
+      } catch (err) {
+        showErr(err.message);
+      } finally {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = orig;
+        }
+      }
+    };
+
+    qs('agent-path-save-btn')?.addEventListener('click', (ev) => submitConfig(false, ev.currentTarget));
+    qs('agent-path-connect-btn')?.addEventListener('click', (ev) => submitConfig(true, ev.currentTarget));
+    qs('agent-path-reset-btn')?.addEventListener('click', async () => {
+      await resetAgentPath(target);
+      closeDrawer();
+    });
+
+    if (opts.connectOnSave) {
+      showErr(`未在默认路径发现 ${label}，请先「全盘扫描」或选择应用/配置位置后点击「保存并立即连接」。`);
     }
   }
 
@@ -3643,27 +3870,51 @@
     const targets = Array.isArray(st.hook_targets) ? st.hook_targets : [];
     const listEl = qs('set-hooks-list');
     if (targets.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">暂未获取到 Hook 检测信息。</div>';
+      listEl.innerHTML = '<div class="empty-state">暂未获取到 AI 工具检测信息。</div>';
     } else {
       listEl.innerHTML = targets
         .map((item) => {
           const target = escapeHtml(item.target);
           const installed = Boolean(item.installed);
+          const detected = Boolean(item.detected || installed);
+          const statusBadge = installed
+            ? '<span class="badge badge-success">已连接</span>'
+            : detected
+              ? '<span class="badge badge-primary">已检测到 · 未连接</span>'
+              : '<span class="badge badge-muted">未检测到应用</span>';
+          const cfgText = Array.isArray(item.config_paths) && item.config_paths.length > 1
+            ? item.config_paths.join(' ; ')
+            : item.config_path || '-';
           return `
             <div class="hook-card">
               <div class="row-between">
-                <div class="row-gap">
+                <div class="row-gap" style="flex-wrap:wrap;">
                   ${agentBadgeHtml(item.target)}
-                  <span class="badge ${installed ? 'badge-success' : 'badge-muted'}">${installed ? '已开启' : '未开启'}</span>
-                  ${item.warning ? '<span class="badge badge-warn">路径异常</span>' : ''}
+                  ${item.variant ? `<span class="chip-muted" style="font-size:11px;padding:2px 7px;border-radius:999px;">${escapeHtml(item.variant)}</span>` : ''}
+                  ${statusBadge}
+                  ${item.is_custom ? '<span class="badge badge-warn">自定义位置</span>' : ''}
+                  ${item.warning ? '<span class="badge badge-danger">连接异常</span>' : ''}
                 </div>
-                <label class="ui-switch" aria-label="切换 ${escapeHtml(agentLabel(item.target))} Hook">
+                <label class="ui-switch" aria-label="切换 ${escapeHtml(agentLabel(item.target))} 连接">
                   <input type="checkbox" data-set-hook-switch="${target}" ${installed ? 'checked' : ''} />
                   <span class="ui-switch-slider"></span>
                 </label>
               </div>
-              <div class="mono muted-meta" style="word-break:break-all;">${escapeHtml(item.config_path || '-')}</div>
+              <div class="hook-card-paths">
+                <div class="hook-card-path-row">
+                  <span class="hook-card-path-label">应用</span>
+                  <span class="mono" style="word-break:break-all;">${escapeHtml(item.app_path || '未检测到安装路径')}</span>
+                </div>
+                <div class="hook-card-path-row">
+                  <span class="hook-card-path-label">配置</span>
+                  <span class="mono" style="word-break:break-all;">${escapeHtml(cfgText)}</span>
+                </div>
+              </div>
               ${item.warning ? `<div class="muted-meta" style="color: var(--amber); font-weight: 500;">${escapeHtml(item.warning)}</div>` : ''}
+              <div class="hook-card-actions">
+                <button type="button" class="btn btn-ghost btn-xs" data-config-agent-path="${target}">${detected ? '修改位置' : '指定位置'}</button>
+                ${item.is_custom ? `<button type="button" class="btn btn-ghost btn-xs" data-reset-agent-path="${target}">恢复默认</button>` : ''}
+              </div>
             </div>
           `;
         })
@@ -4436,15 +4687,31 @@
       savePolicyPatch({ default_allow_project_box: ev.target.checked }, '弹窗默认选项已更新');
     });
 
-    // Settings Tab (Clean Auth + Switch Hooks + Autostart)
+    // Settings Tab (Clean Auth + Switch Connections + Scan/Config + Autostart)
     qs('set-browser-login-btn')?.addEventListener('click', () => {
       triggerBrowserLogin(qs('set-login-pending-banner'));
+    });
+
+    qs('set-scan-agents-btn')?.addEventListener('click', (ev) => {
+      runAgentScan(true, ev.currentTarget);
     });
 
     qs('set-hooks-list')?.addEventListener('change', (ev) => {
       const sw = ev.target.closest('[data-set-hook-switch]');
       if (!sw) return;
       toggleHookTarget(sw.dataset.setHookSwitch, sw.checked, sw);
+    });
+
+    qs('set-hooks-list')?.addEventListener('click', (ev) => {
+      const cfgBtn = ev.target.closest('[data-config-agent-path]');
+      if (cfgBtn) {
+        openAgentPathDrawer(cfgBtn.dataset.configAgentPath);
+        return;
+      }
+      const resetBtn = ev.target.closest('[data-reset-agent-path]');
+      if (resetBtn) {
+        resetAgentPath(resetBtn.dataset.resetAgentPath);
+      }
     });
 
     qs('set-autostart-toggle')?.addEventListener('change', (ev) => {
@@ -4478,10 +4745,19 @@
     qs('ob-browser-login-btn')?.addEventListener('click', () => {
       triggerBrowserLogin(qs('ob-login-pending-hint'));
     });
+    qs('ob-scan-agents-btn')?.addEventListener('click', (ev) => {
+      runAgentScan(true, ev.currentTarget);
+    });
     qs('ob-hooks-checklist')?.addEventListener('change', (ev) => {
       const sw = ev.target.closest('[data-ob-hook-switch]');
       if (!sw) return;
       toggleHookTarget(sw.dataset.obHookSwitch, sw.checked, sw);
+    });
+    qs('ob-hooks-checklist')?.addEventListener('click', (ev) => {
+      const cfgBtn = ev.target.closest('[data-config-agent-path]');
+      if (!cfgBtn) return;
+      ev.preventDefault();
+      openAgentPathDrawer(cfgBtn.dataset.configAgentPath);
     });
     document.querySelectorAll('.ob-mode-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -4513,9 +4789,14 @@
     if (view === 'consent') {
       state.mode = 'consent';
       state.consentSessionKey = (params.get('session_key') || '').trim();
+      document.title = 'AgentReporter · 会话同步确认';
       document.body.className = 'mode-consent';
       qs('consent-view').classList.remove('is-hidden');
       qs('app-shell').classList.add('is-hidden');
+      if (typeof window.__snapConsentWindow === 'function') {
+        window.__snapConsentWindow();
+        requestAnimationFrame(() => window.__snapConsentWindow());
+      }
       bindConsentActions();
       connectSSE();
       loadConsentSession(state.consentSessionKey);

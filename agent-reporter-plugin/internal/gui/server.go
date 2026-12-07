@@ -94,11 +94,18 @@ type sseMessage struct {
 }
 
 type hookTargetDTO struct {
-	Target     installer.Target `json:"target"`
-	ConfigPath string           `json:"config_path"`
-	Installed  bool             `json:"installed"`
-	Detail     string           `json:"detail"`
-	Warning    string           `json:"warning,omitempty"`
+	Target           installer.Target `json:"target"`
+	ConfigPath       string           `json:"config_path"`
+	ConfigPaths      []string         `json:"config_paths,omitempty"`
+	AppPath          string           `json:"app_path,omitempty"`
+	Variant          string           `json:"variant,omitempty"`
+	Detected         bool             `json:"detected"`
+	IsCustom         bool             `json:"is_custom,omitempty"`
+	CustomAppPath    string           `json:"custom_app_path,omitempty"`
+	CustomConfigPath string           `json:"custom_config_path,omitempty"`
+	Installed        bool             `json:"installed"`
+	Detail           string           `json:"detail"`
+	Warning          string           `json:"warning,omitempty"`
 }
 
 type hookResultDTO struct {
@@ -468,6 +475,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/auth/config", s.handleAuthConfig)
 	mux.HandleFunc("/api/local/hooks/install", s.handleHooksInstall)
 	mux.HandleFunc("/api/local/hooks/uninstall", s.handleHooksUninstall)
+	mux.HandleFunc("/api/local/agents/detect", s.handleAgentsDetect)
+	mux.HandleFunc("/api/local/agents/config", s.handleAgentsConfig)
+	mux.HandleFunc("/api/local/agents/pick-path", s.handleAgentsPickPath)
 	mux.HandleFunc("/api/local/autostart", s.handleAutoStart)
 	mux.HandleFunc("/api/local/quit", s.handleQuit)
 	mux.HandleFunc("/api/local/notify/consent", s.handleNotifyConsent)
@@ -586,7 +596,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 func writeRemoteError(w http.ResponseWriter, err error) {
 	if errors.Is(err, remote.ErrNoServerURL) {
-		writeError(w, http.StatusBadRequest, "尚未配置服务端地址，请先在“账号与 Hook 设置”中登录或配置 Server URL")
+		writeError(w, http.StatusBadRequest, "尚未配置服务端地址，请先在“账号与连接设置”中登录或配置 Server URL")
 		return
 	}
 	var apiErr *remote.APIError
@@ -677,12 +687,71 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 // Status & Policy Handlers
 // =========================================================
 
-func (s *Server) doctorDTOs() []hookTargetDTO {
-	items, err := installer.Doctor(installer.Options{
-		HomeDir: s.userHome,
-		Targets: installer.AllTargets(),
-	})
-	if err != nil {
+func policyOverridesToInstaller(pol policy.Policy) map[installer.Target]installer.TargetOverride {
+	if len(pol.AgentOverrides) == 0 {
+		return nil
+	}
+	out := make(map[installer.Target]installer.TargetOverride, len(pol.AgentOverrides))
+	for k, ov := range pol.AgentOverrides {
+		t := installer.Target(strings.ToLower(strings.TrimSpace(k)))
+		if t == "" {
+			continue
+		}
+		out[t] = installer.TargetOverride{
+			AppPath:    ov.AppPath,
+			ConfigPath: ov.ConfigPath,
+			IsCustom:   !ov.AutoScan && (strings.TrimSpace(ov.AppPath) != "" || strings.TrimSpace(ov.ConfigPath) != ""),
+		}
+	}
+	return out
+}
+
+func shouldEnableSystemDiscovery(userHome string) bool {
+	trimmed := strings.TrimSpace(userHome)
+	if trimmed == "" {
+		return true
+	}
+	osHome, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(osHome) == "" {
+		return false
+	}
+	return equalFilePath(trimmed, osHome)
+}
+
+func customAgentConfigDirFromPolicy(pol policy.Policy, agent model.AgentType) string {
+	if len(pol.AgentOverrides) == 0 {
+		return ""
+	}
+	ov, ok := pol.AgentOverrides[strings.ToLower(strings.TrimSpace(string(agent)))]
+	if !ok {
+		return ""
+	}
+	cfgPath := strings.TrimSpace(ov.ConfigPath)
+	if cfgPath == "" {
+		return ""
+	}
+	dir := filepath.Clean(cfgPath)
+	if strings.HasSuffix(strings.ToLower(dir), ".json") {
+		dir = filepath.Dir(dir)
+	}
+	if agent == model.AgentAntigravity && strings.EqualFold(filepath.Base(dir), "config") {
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
+func (s *Server) installerOptions(targets []installer.Target) installer.Options {
+	pol, _ := policy.LoadFrom(s.homeDir)
+	return installer.Options{
+		HomeDir:         s.userHome,
+		Targets:         targets,
+		Overrides:       policyOverridesToInstaller(pol),
+		EnableDiscovery: shouldEnableSystemDiscovery(s.userHome),
+	}
+}
+
+func doctorItemsToDTOs(items []installer.DoctorItem) []hookTargetDTO {
+	if len(items) == 0 {
 		return []hookTargetDTO{}
 	}
 	out := make([]hookTargetDTO, len(items))
@@ -693,20 +762,35 @@ func (s *Server) doctorDTOs() []hookTargetDTO {
 		} else if it.Installed {
 			for _, p := range installer.ExtractBinaryPathsFromDetail(it.Detail) {
 				if installer.IsAppTranslocationOrBundlePath(p) {
-					warning = "检测到 Hook 指向临时或应用包内路径（易受 macOS 隔离限制失效），请点击修复/重装至 ~/.local/bin"
+					warning = "检测到连接配置指向临时或应用包内路径（易受系统隔离限制失效），请重新开关连接以自动修复"
 					break
 				}
 			}
 		}
 		out[i] = hookTargetDTO{
-			Target:     it.Target,
-			ConfigPath: it.ConfigPath,
-			Installed:  it.Installed,
-			Detail:     it.Detail,
-			Warning:    warning,
+			Target:           it.Target,
+			ConfigPath:       it.ConfigPath,
+			ConfigPaths:      it.ConfigPaths,
+			AppPath:          it.AppPath,
+			Variant:          it.Variant,
+			Detected:         it.Detected,
+			IsCustom:         it.IsCustom,
+			CustomAppPath:    it.CustomAppPath,
+			CustomConfigPath: it.CustomConfigPath,
+			Installed:        it.Installed,
+			Detail:           it.Detail,
+			Warning:          warning,
 		}
 	}
 	return out
+}
+
+func (s *Server) doctorDTOs() []hookTargetDTO {
+	items, err := installer.Doctor(s.installerOptions(installer.AllTargets()))
+	if err != nil {
+		return []hookTargetDTO{}
+	}
+	return doctorItemsToDTOs(items)
 }
 
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
@@ -2196,9 +2280,15 @@ func healAndSyncHooksWithSource(userHome, mrHome, cliBin string, autoInstallIfNo
 	}
 	cleanStable := filepath.Clean(stableBin)
 
+	pol, _ := policy.LoadFrom(mrHome)
+	overrides := policyOverridesToInstaller(pol)
+	enableDisc := shouldEnableSystemDiscovery(userHome)
+
 	items, docErr := installer.Doctor(installer.Options{
-		HomeDir: userHome,
-		Targets: installer.AllTargets(),
+		HomeDir:         userHome,
+		Targets:         installer.AllTargets(),
+		Overrides:       overrides,
+		EnableDiscovery: enableDisc,
 	})
 	if docErr != nil {
 		return
@@ -2206,7 +2296,11 @@ func healAndSyncHooksWithSource(userHome, mrHome, cliBin string, autoInstallIfNo
 
 	installedCount := 0
 	var targetsToReinstall []installer.Target
+	var detectedTargets []installer.Target
 	for _, it := range items {
+		if it.Detected {
+			detectedTargets = append(detectedTargets, it.Target)
+		}
 		if !it.Installed {
 			continue
 		}
@@ -2229,17 +2323,21 @@ func healAndSyncHooksWithSource(userHome, mrHome, cliBin string, autoInstallIfNo
 
 	if len(targetsToReinstall) > 0 {
 		_, _ = installer.Install(installer.Options{
-			BinaryPath: stableBin,
-			HomeDir:    userHome,
-			Targets:    targetsToReinstall,
+			BinaryPath:      stableBin,
+			HomeDir:         userHome,
+			Targets:         targetsToReinstall,
+			Overrides:       overrides,
+			EnableDiscovery: enableDisc,
 		})
 		return
 	}
-	if installedCount == 0 && autoInstallIfNone {
+	if installedCount == 0 && autoInstallIfNone && len(detectedTargets) > 0 {
 		_, _ = installer.Install(installer.Options{
-			BinaryPath: stableBin,
-			HomeDir:    userHome,
-			Targets:    installer.AllTargets(),
+			BinaryPath:      stableBin,
+			HomeDir:         userHome,
+			Targets:         detectedTargets,
+			Overrides:       overrides,
+			EnableDiscovery: enableDisc,
 		})
 	}
 }
@@ -2251,6 +2349,7 @@ func (s *Server) handleHooksInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Targets []string `json:"targets"`
+		Force   bool     `json:"force"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -2275,13 +2374,16 @@ func (s *Server) handleHooksInstall(w http.ResponseWriter, r *http.Request) {
 			binPath = stable
 		}
 	}
-	results, err := installer.Install(installer.Options{
-		BinaryPath: binPath,
-		HomeDir:    s.userHome,
-		Targets:    targets,
-	})
+	opts := s.installerOptions(targets)
+	opts.BinaryPath = binPath
+	opts.RequireDetected = !body.Force
+	results, err := installer.Install(opts)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "未检测到") || (len(results) > 0 && results[len(results)-1].Status == "not_detected") {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
 		return
 	}
 	healAndSyncHooks(s.userHome, s.homeDir, false)
@@ -2324,10 +2426,7 @@ func (s *Server) handleHooksUninstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	results, err := installer.Uninstall(installer.Options{
-		HomeDir: s.userHome,
-		Targets: targets,
-	})
+	results, err := installer.Uninstall(s.installerOptions(targets))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -2347,6 +2446,183 @@ func (s *Server) handleHooksUninstall(w http.ResponseWriter, r *http.Request) {
 		"ok":           true,
 		"results":      dtos,
 		"hook_targets": s.doctorDTOs(),
+	})
+}
+
+func (s *Server) handleAgentsDetect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Deep bool `json:"deep"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	opts := s.installerOptions(installer.AllTargets())
+	var items []installer.DoctorItem
+	var err error
+	if body.Deep {
+		scanCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		var discovered map[installer.Target]installer.TargetOverride
+		items, discovered, err = installer.DeepScanTargets(scanCtx, opts)
+		cancel()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if len(discovered) > 0 {
+			pol, _ := policy.LoadFrom(s.homeDir)
+			changed := false
+			for t, ov := range discovered {
+				key := strings.ToLower(strings.TrimSpace(string(t)))
+				if existing, has := pol.AgentOverrides[key]; has && !existing.AutoScan && (existing.AppPath != "" || existing.ConfigPath != "") {
+					continue
+				}
+				policy.UpsertAgentOverride(&pol, key, policy.AgentOverride{
+					AppPath:    ov.AppPath,
+					ConfigPath: ov.ConfigPath,
+					AutoScan:   true,
+				})
+				changed = true
+			}
+			if changed {
+				_ = policy.Save(s.homeDir, pol)
+				healAndSyncHooks(s.userHome, s.homeDir, false)
+			}
+		}
+	} else {
+		items, err = installer.Doctor(opts)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
+	dtos := doctorItemsToDTOs(items)
+	detectedCount := 0
+	for _, it := range dtos {
+		if it.Detected {
+			detectedCount++
+		}
+	}
+	s.notifyStateChanged()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"deep":           body.Deep,
+		"detected_count": detectedCount,
+		"hook_targets":   dtos,
+	})
+}
+
+func (s *Server) handleAgentsConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Target     string `json:"target"`
+		AppPath    string `json:"app_path"`
+		ConfigPath string `json:"config_path"`
+		Reset      bool   `json:"reset"`
+		Connect    bool   `json:"connect"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	targets, err := installer.ParseTargets(body.Target)
+	if err != nil || len(targets) != 1 || strings.EqualFold(strings.TrimSpace(body.Target), "all") {
+		writeError(w, http.StatusBadRequest, "请指定单个有效的 AI 工具 target")
+		return
+	}
+	target := targets[0]
+
+	pol, err := policy.LoadFrom(s.homeDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if body.Reset {
+		policy.RemoveAgentOverride(&pol, string(target))
+	} else {
+		resolved, resErr := installer.ResolveTargetOverride(target, s.userHome, body.AppPath, body.ConfigPath)
+		if resErr != nil {
+			writeError(w, http.StatusBadRequest, resErr.Error())
+			return
+		}
+		policy.UpsertAgentOverride(&pol, string(target), policy.AgentOverride{
+			AppPath:    resolved.AppPath,
+			ConfigPath: resolved.ConfigPath,
+			AutoScan:   false,
+		})
+	}
+
+	if err := policy.Save(s.homeDir, pol); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if body.Connect && !body.Reset {
+		binPath, bErr := resolveCLIBinaryPath()
+		if bErr != nil {
+			writeError(w, http.StatusInternalServerError, bErr.Error())
+			return
+		}
+		if !isGoTestBinary(binPath) {
+			if stable, sErr := installer.EnsureStableBinary(s.userHome, s.homeDir, binPath); sErr == nil && stable != "" {
+				binPath = stable
+			}
+		}
+		instOpts := s.installerOptions([]installer.Target{target})
+		instOpts.BinaryPath = binPath
+		instOpts.RequireDetected = true
+		if _, instErr := installer.Install(instOpts); instErr != nil {
+			writeError(w, http.StatusBadRequest, instErr.Error())
+			return
+		}
+		healAndSyncHooks(s.userHome, s.homeDir, false)
+	}
+
+	s.notifyStateChanged()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"hook_targets": s.doctorDTOs(),
+		"policy":       pol,
+	})
+}
+
+func (s *Server) handleAgentsPickPath(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Kind  string `json:"kind"`
+		Title string `json:"title"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+
+	selected, cancelled, err := pickLocalPath(ctx, body.Kind, body.Title)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"cancelled": cancelled,
+		"path":      selected,
 	})
 }
 
@@ -2655,7 +2931,7 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 			_ = ctrl.OpenAppWindow(srv.AppURL(tab), 1120, 760, false)
 		},
 		OnOpenConsent: func(sessionKey string) {
-			_ = ctrl.OpenAppWindow(srv.ConsentURL(sessionKey), 470, 390, true)
+			_ = ctrl.OpenAppWindow(srv.ConsentURL(sessionKey), 380, 276, true)
 		},
 		OnSetUploadMode: func(mode string) {
 			pol, pErr := policy.LoadFrom(opts.HomeDir)
@@ -2799,16 +3075,18 @@ func ExecuteHookCommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 	}
 
 	cfg, _ := config.LoadFrom(deps.HomeDir)
+	pol, _ := policy.LoadFrom(deps.HomeDir)
 	stStore, _ := state.NewStore(deps.HomeDir)
 
 	res, parseErr := parser.Parse(parser.Options{
-		Agent:      agent,
-		RawEvent:   rawEvent,
-		Stdin:      stdinBytes,
-		Config:     cfg,
-		StateStore: stStore,
-		Now:        deps.Now,
-		UserHome:   deps.UserHome,
+		Agent:          agent,
+		RawEvent:       rawEvent,
+		Stdin:          stdinBytes,
+		Config:         cfg,
+		StateStore:     stStore,
+		Now:            deps.Now,
+		UserHome:       deps.UserHome,
+		AgentConfigDir: customAgentConfigDirFromPolicy(pol, agent),
 	})
 
 	outJSON := res.StdoutJSON
@@ -2822,7 +3100,6 @@ func ExecuteHookCommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 			res.Event.Employee.Org = cfg.Org
 		}
 
-		pol, _ := policy.LoadFrom(deps.HomeDir)
 		if len(pol.CustomRedactTerms) > 0 {
 			res.Event.Prompt = redact.TextWithTerms(res.Event.Prompt, pol.CustomRedactTerms)
 			res.Event.ResponseSummary = redact.TextWithTerms(res.Event.ResponseSummary, pol.CustomRedactTerms)
@@ -2972,11 +3249,14 @@ func ExecuteInstallCommand(args []string, stdout, stderr io.Writer, deps CLIDeps
 		}
 	}
 
+	pol, _ := policy.LoadFrom(deps.HomeDir)
 	results, err := installer.Install(installer.Options{
-		BinaryPath: binPath,
-		HomeDir:    homeDir,
-		Targets:    targets,
-		DryRun:     *dryRun,
+		BinaryPath:      binPath,
+		HomeDir:         homeDir,
+		Targets:         targets,
+		DryRun:          *dryRun,
+		Overrides:       policyOverridesToInstaller(pol),
+		EnableDiscovery: shouldEnableSystemDiscovery(homeDir),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "install failed: %v\n", err)
@@ -3015,10 +3295,13 @@ func ExecuteUninstallCommand(args []string, stdout, stderr io.Writer, deps CLIDe
 		return 1
 	}
 
+	pol, _ := policy.LoadFrom(deps.HomeDir)
 	results, err := installer.Uninstall(installer.Options{
-		HomeDir: homeDir,
-		Targets: targets,
-		DryRun:  *dryRun,
+		HomeDir:         homeDir,
+		Targets:         targets,
+		DryRun:          *dryRun,
+		Overrides:       policyOverridesToInstaller(pol),
+		EnableDiscovery: shouldEnableSystemDiscovery(homeDir),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "uninstall failed: %v\n", err)
@@ -3067,9 +3350,12 @@ func ExecuteDoctorCommand(args []string, stdout, stderr io.Writer, deps CLIDeps)
 		fmt.Fprintf(stdout, "queue: %d pending event(s) (%s)\n", cnt, q.Dir())
 	}
 
+	pol, _ := policy.LoadFrom(deps.HomeDir)
 	items, err := installer.Doctor(installer.Options{
-		HomeDir: homeDir,
-		Targets: targets,
+		HomeDir:         homeDir,
+		Targets:         targets,
+		Overrides:       policyOverridesToInstaller(pol),
+		EnableDiscovery: shouldEnableSystemDiscovery(homeDir),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "doctor failed: %v\n", err)

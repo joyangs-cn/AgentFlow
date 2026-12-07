@@ -21,6 +21,7 @@ import (
 	"modelreporter/agent-reporter/internal/installer"
 	"modelreporter/agent-reporter/internal/model"
 	"modelreporter/agent-reporter/internal/parser"
+	"modelreporter/agent-reporter/internal/policy"
 	"modelreporter/agent-reporter/internal/queue"
 	"modelreporter/agent-reporter/internal/state"
 )
@@ -105,6 +106,8 @@ func Run(opts Options) (Summary, error) {
 		}
 	}
 
+	pol, _ := policy.LoadFrom(opts.HomeDir)
+
 	summary := Summary{
 		Days:    days,
 		ByAgent: make(map[model.AgentType]AgentStats),
@@ -115,19 +118,20 @@ func Run(opts Options) (Summary, error) {
 		if agent == "" {
 			continue
 		}
+		customDir := customAgentConfigDir(pol.AgentOverrides, agent)
 		var agMeta *parser.AntigravityMetadata
 		var wbMeta *parser.WorkBuddyMetadata
 		var codexMeta *parser.CodexMetadata
 		processedCodexSessions := make(map[string]bool)
 		switch agent {
 		case model.AgentAntigravity:
-			agMeta = parser.LoadAntigravityMetadata(userHome)
+			agMeta = parser.LoadAntigravityMetadata(userHome, customDir)
 		case model.AgentWorkBuddy:
-			wbMeta = parser.LoadWorkBuddyMetadata(userHome)
+			wbMeta = parser.LoadWorkBuddyMetadata(userHome, customDir)
 		case model.AgentCodex:
-			codexMeta = parser.LoadCodexMetadata(userHome)
+			codexMeta = parser.LoadCodexMetadata(userHome, customDir)
 		}
-		files := discoverTranscriptFiles(userHome, agent, cutoff)
+		files := discoverTranscriptFilesWithOverrides(userHome, agent, cutoff, pol.AgentOverrides)
 		stats := summary.ByAgent[agent]
 
 		for _, file := range files {
@@ -228,45 +232,99 @@ func targetToAgent(t installer.Target) model.AgentType {
 	}
 }
 
+func customAgentConfigDir(overrides map[string]policy.AgentOverride, agent model.AgentType) string {
+	if len(overrides) == 0 {
+		return ""
+	}
+	ov, ok := overrides[strings.ToLower(strings.TrimSpace(string(agent)))]
+	if !ok {
+		return ""
+	}
+	cfgPath := strings.TrimSpace(ov.ConfigPath)
+	if cfgPath == "" {
+		return ""
+	}
+	dir := filepath.Clean(cfgPath)
+	if strings.HasSuffix(strings.ToLower(dir), ".json") {
+		dir = filepath.Dir(dir)
+	}
+	if agent == model.AgentAntigravity && strings.EqualFold(filepath.Base(dir), "config") {
+		dir = filepath.Dir(dir)
+	}
+	return dir
+}
+
 func discoverTranscriptFiles(userHome string, agent model.AgentType, cutoff time.Time) []string {
+	return discoverTranscriptFilesWithOverrides(userHome, agent, cutoff, nil)
+}
+
+func discoverTranscriptFilesWithOverrides(userHome string, agent model.AgentType, cutoff time.Time, overrides map[string]policy.AgentOverride) []string {
 	var roots []string
 	var nameFilter func(path string, d fs.DirEntry) bool
+	customDir := customAgentConfigDir(overrides, agent)
 
 	switch agent {
 	case model.AgentClaude:
-		roots = []string{filepath.Join(userHome, ".claude", "projects")}
+		if customDir != "" {
+			roots = append(roots, filepath.Join(customDir, "projects"))
+		}
+		roots = append(roots, filepath.Join(userHome, ".claude", "projects"))
 		nameFilter = func(p string, d fs.DirEntry) bool {
 			return strings.HasSuffix(d.Name(), ".jsonl") && !strings.HasPrefix(d.Name(), "agent-")
 		}
 	case model.AgentCodex:
-		roots = []string{
+		if customDir != "" {
+			roots = append(roots,
+				filepath.Join(customDir, "sessions"),
+				filepath.Join(customDir, "archived_sessions"),
+			)
+		}
+		roots = append(roots,
 			filepath.Join(userHome, ".codex", "sessions"),
 			filepath.Join(userHome, ".codex", "archived_sessions"),
-		}
+		)
 		nameFilter = func(p string, d fs.DirEntry) bool {
 			return strings.HasSuffix(d.Name(), ".jsonl")
 		}
 	case model.AgentAntigravity:
-		roots = []string{
+		if customDir != "" {
+			roots = append(roots,
+				filepath.Join(customDir, "antigravity", "brain"),
+				filepath.Join(customDir, "antigravity-cli", "brain"),
+				filepath.Join(customDir, "antigravity-ide", "brain"),
+			)
+		}
+		roots = append(roots,
 			filepath.Join(userHome, ".gemini", "antigravity", "brain"),
 			filepath.Join(userHome, ".gemini", "antigravity-cli", "brain"),
 			filepath.Join(userHome, ".gemini", "antigravity-ide", "brain"),
-		}
+		)
 		nameFilter = func(p string, d fs.DirEntry) bool {
 			return d.Name() == "transcript.jsonl"
 		}
 	case model.AgentWorkBuddy:
-		roots = []string{
+		if customDir != "" {
+			roots = append(roots,
+				filepath.Join(customDir, "projects"),
+				filepath.Join(customDir, "sessions"),
+			)
+		}
+		roots = append(roots,
+			filepath.Join(userHome, ".workbuddy-ai", "projects"),
+			filepath.Join(userHome, ".workbuddy-ai", "sessions"),
 			filepath.Join(userHome, ".workbuddy", "projects"),
 			filepath.Join(userHome, ".workbuddy", "sessions"),
 			filepath.Join(userHome, ".codebuddy", "projects"),
 			filepath.Join(userHome, ".codebuddy", "sessions"),
-		}
+		)
 		nameFilter = func(p string, d fs.DirEntry) bool {
 			return strings.HasSuffix(d.Name(), ".jsonl")
 		}
 	case model.AgentCursor:
-		roots = []string{filepath.Join(userHome, ".cursor", "projects")}
+		if customDir != "" {
+			roots = append(roots, filepath.Join(customDir, "projects"))
+		}
+		roots = append(roots, filepath.Join(userHome, ".cursor", "projects"))
 		nameFilter = func(p string, d fs.DirEntry) bool {
 			return strings.HasSuffix(d.Name(), ".jsonl") && strings.Contains(filepath.ToSlash(p), "/agent-transcripts/")
 		}
@@ -1089,7 +1147,7 @@ func normalizeAntigravityCandidatePath(raw string) string {
 	}
 	clean := filepath.Clean(p)
 	slashed := strings.ToLower(filepath.ToSlash(clean))
-	for _, ignored := range []string{"/.gemini/", "/.claude/", "/.codex/", "/.cursor/", "/.workbuddy/"} {
+	for _, ignored := range []string{"/.gemini/", "/.claude/", "/.codex/", "/.cursor/", "/.workbuddy/", "/.workbuddy-ai/", "/.codebuddy/"} {
 		if strings.Contains(slashed, ignored) {
 			return ""
 		}

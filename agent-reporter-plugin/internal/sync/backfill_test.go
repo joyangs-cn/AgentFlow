@@ -13,6 +13,7 @@ import (
 	"modelreporter/agent-reporter/internal/installer"
 	"modelreporter/agent-reporter/internal/model"
 	"modelreporter/agent-reporter/internal/parser"
+	"modelreporter/agent-reporter/internal/policy"
 	"modelreporter/agent-reporter/internal/queue"
 	"modelreporter/agent-reporter/internal/state"
 )
@@ -727,4 +728,72 @@ func itoa64(v int64) string {
 		v /= 10
 	}
 	return string(buf[i:])
+}
+
+func TestRunWorkBuddyInternationalAndCustomOverrideBackfill(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	customClaudeDir := filepath.Join(t.TempDir(), "relocated-claude")
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+
+	// 1. WorkBuddy AI International session under ~/.workbuddy-ai/projects/ + workspace-display-names.json
+	intlRoot := filepath.Join(userHome, ".workbuddy-ai")
+	writeFile(t, filepath.Join(intlRoot, "workspace-display-names.json"), `{
+  "workspaces": {
+    "ws-1": {"id": "ws-1", "path": "/tmp/intl-proj", "displayName": "WorkBuddy国际版项目"}
+  }
+}`)
+	wbIntlTx := filepath.Join(intlRoot, "projects", "-tmp-intl-proj", "wb-intl-1.jsonl")
+	writeFile(t, wbIntlTx, strings.Join([]string{
+		`{"type":"message","role":"user","cwd":"/tmp/intl-proj","timestamp":"` + now.Add(-20*time.Minute).Format(time.RFC3339) + `","content":[{"type":"input_text","text":"Optimize detection"}]}`,
+		`{"type":"message","role":"assistant","timestamp":"` + now.Add(-19*time.Minute).Format(time.RFC3339) + `","providerData":{"model":"claude-sonnet-4.5","usage":{"inputTokens":120,"outputTokens":45}},"content":[{"type":"output_text","text":"Detection updated"}]}`,
+	}, "\n")+"\n")
+
+	// 2. Relocated Claude config dir configured via policy.AgentOverrides
+	pol := policy.Policy{FrontendEnabled: true, UploadMode: policy.ModeAsk}
+	policy.UpsertAgentOverride(&pol, "claude-code", policy.AgentOverride{
+		ConfigPath: filepath.Join(customClaudeDir, "settings.json"),
+	})
+	if err := policy.Save(homeDir, pol); err != nil {
+		t.Fatal(err)
+	}
+	claudeTx := filepath.Join(customClaudeDir, "projects", "-tmp-custom-cl", "cl-custom-1.jsonl")
+	writeFile(t, claudeTx, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-custom-1","cwd":"/tmp/custom-cl","timestamp":"` + now.Add(-10*time.Minute).Format(time.RFC3339) + `","message":{"content":"Check relocated Claude dir"}}`,
+		`{"type":"assistant","timestamp":"` + now.Add(-9*time.Minute).Format(time.RFC3339) + `","message":{"id":"m1","model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":30},"content":[{"type":"text","text":"Looks good"}]}}`,
+	}, "\n")+"\n")
+
+	summary, err := Run(Options{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   config.Config{Employee: model.Employee{ID: "emp-002", Name: "Alice"}},
+		Days:     30,
+		Targets:  []installer.Target{installer.TargetWorkBuddy, installer.TargetClaude},
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if summary.SessionsScanned != 2 || summary.EventsQueued != 2 {
+		t.Fatalf("expected 2 sessions/events from .workbuddy-ai and custom override, got %+v", summary)
+	}
+
+	q, _ := queue.New(homeDir)
+	items, _ := q.List()
+	var sawWBIntl, sawClaudeCustom bool
+	for _, it := range items {
+		switch it.Event.AgentType {
+		case model.AgentWorkBuddy:
+			if it.Event.Project.Name == "WorkBuddy国际版项目" && it.Event.Prompt == "Optimize detection" {
+				sawWBIntl = true
+			}
+		case model.AgentClaude:
+			if it.Event.SessionID == "cl-custom-1" && it.Event.Prompt == "Check relocated Claude dir" {
+				sawClaudeCustom = true
+			}
+		}
+	}
+	if !sawWBIntl || !sawClaudeCustom {
+		t.Fatalf("missing expected events: sawWBIntl=%v sawClaudeCustom=%v items=%+v", sawWBIntl, sawClaudeCustom, items)
+	}
 }

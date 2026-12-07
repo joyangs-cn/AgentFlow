@@ -66,6 +66,14 @@ type SessionDecision struct {
 	UpdatedAt     string       `json:"updated_at,omitempty"`
 }
 
+// AgentOverride stores detected or user-specified installation and config paths for one AI agent target.
+type AgentOverride struct {
+	AppPath    string `json:"app_path,omitempty"`
+	ConfigPath string `json:"config_path,omitempty"`
+	AutoScan   bool   `json:"auto_scan,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
+}
+
 // Policy holds persisted upload governance, redaction terms, and per-project/session rules.
 type Policy struct {
 	FrontendEnabled        bool                       `json:"frontend_enabled"`
@@ -77,6 +85,7 @@ type Policy struct {
 	CustomRedactTerms      []string                   `json:"custom_redact_terms,omitempty"`
 	ProjectRules           []ProjectRule              `json:"project_rules,omitempty"`
 	SessionDecisions       map[string]SessionDecision `json:"session_decisions,omitempty"`
+	AgentOverrides         map[string]AgentOverride   `json:"agent_overrides,omitempty"`
 }
 
 func resolveHomeDir(homeDir string) (string, error) {
@@ -285,7 +294,81 @@ func SanitizePolicy(p *Policy) bool {
 			}
 		}
 	}
+	if cleanAgentOverrides(p) {
+		changed = true
+	}
 	return changed
+}
+
+func cleanAgentOverrides(p *Policy) bool {
+	if p == nil || len(p.AgentOverrides) == 0 {
+		return false
+	}
+	changed := false
+	for k, ov := range p.AgentOverrides {
+		normKey := strings.ToLower(strings.TrimSpace(k))
+		appPath := cleanRulePath(ov.AppPath)
+		cfgPath := cleanRulePath(ov.ConfigPath)
+		if normKey == "" || (appPath == "" && cfgPath == "") {
+			delete(p.AgentOverrides, k)
+			changed = true
+			continue
+		}
+		if normKey != k || appPath != ov.AppPath || cfgPath != ov.ConfigPath {
+			delete(p.AgentOverrides, k)
+			ov.AppPath = appPath
+			ov.ConfigPath = cfgPath
+			p.AgentOverrides[normKey] = ov
+			changed = true
+		}
+	}
+	if len(p.AgentOverrides) == 0 {
+		p.AgentOverrides = nil
+	}
+	return changed
+}
+
+// UpsertAgentOverride stores or updates a per-agent app/config path override in Policy.
+func UpsertAgentOverride(p *Policy, target string, ov AgentOverride) {
+	if p == nil {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(target))
+	if key == "" {
+		return
+	}
+	ov.AppPath = cleanRulePath(ov.AppPath)
+	ov.ConfigPath = cleanRulePath(ov.ConfigPath)
+	if ov.AppPath == "" && ov.ConfigPath == "" {
+		RemoveAgentOverride(p, key)
+		return
+	}
+	if strings.TrimSpace(ov.UpdatedAt) == "" {
+		ov.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	if p.AgentOverrides == nil {
+		p.AgentOverrides = make(map[string]AgentOverride)
+	}
+	p.AgentOverrides[key] = ov
+}
+
+// RemoveAgentOverride deletes a stored per-agent path override from Policy.
+func RemoveAgentOverride(p *Policy, target string) bool {
+	if p == nil || len(p.AgentOverrides) == 0 {
+		return false
+	}
+	key := strings.ToLower(strings.TrimSpace(target))
+	if key == "" {
+		return false
+	}
+	if _, ok := p.AgentOverrides[key]; !ok {
+		return false
+	}
+	delete(p.AgentOverrides, key)
+	if len(p.AgentOverrides) == 0 {
+		p.AgentOverrides = nil
+	}
+	return true
 }
 
 // UpsertProjectRule inserts or updates a ProjectRule matched by cleaned Path (or ProjectKey when Path is empty).

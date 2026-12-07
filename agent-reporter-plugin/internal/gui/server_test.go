@@ -902,9 +902,17 @@ func TestAutoHealAppTranslocationHooksAndFirstRunInstall(t *testing.T) {
 		}
 	}
 
-	// 4. Empty userHome2 with autoInstallIfNone=true installs all 5 targets pointing to stable binary
+	// 4. userHome2 with only Claude and WorkBuddy AI (International) detected:
+	// autoInstallIfNone=true auto-installs ONLY detected targets pointing to stable binary,
+	// without creating orphan configs for undetected agents.
 	userHome2 := t.TempDir()
 	mrHome2 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(userHome2, ".claude", "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(userHome2, ".workbuddy-ai"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	healAndSyncHooksWithSource(userHome2, mrHome2, srcBin, true)
 	wantStable2 := installer.StableBinaryPath(userHome2, mrHome2)
 	items2, err := installer.Doctor(installer.Options{HomeDir: userHome2, Targets: installer.AllTargets()})
@@ -915,12 +923,20 @@ func TestAutoHealAppTranslocationHooksAndFirstRunInstall(t *testing.T) {
 		t.Fatalf("expected 5 targets, got %d", len(items2))
 	}
 	for _, it := range items2 {
-		if !it.Installed {
-			t.Fatalf("expected first-run auto-install for %s, got %+v", it.Target, it)
+		wantInstalled := it.Target == installer.TargetClaude || it.Target == installer.TargetWorkBuddy
+		if it.Installed != wantInstalled {
+			t.Fatalf("target %s installed=%v, want %v (%+v)", it.Target, it.Installed, wantInstalled, it)
 		}
-		paths := installer.ExtractBinaryPathsFromDetail(it.Detail)
-		if len(paths) == 0 || filepath.Clean(paths[0]) != filepath.Clean(wantStable2) {
-			t.Fatalf("expected %s pointing to %s, got %v (%q)", it.Target, wantStable2, paths, it.Detail)
+		if wantInstalled {
+			paths := installer.ExtractBinaryPathsFromDetail(it.Detail)
+			if len(paths) == 0 || filepath.Clean(paths[0]) != filepath.Clean(wantStable2) {
+				t.Fatalf("expected %s pointing to %s, got %v (%q)", it.Target, wantStable2, paths, it.Detail)
+			}
+			if it.Target == installer.TargetWorkBuddy && !strings.Contains(it.ConfigPath, ".workbuddy-ai") {
+				t.Fatalf("expected WorkBuddy auto-installed into .workbuddy-ai, got %q", it.ConfigPath)
+			}
+		} else if _, statErr := os.Stat(it.ConfigPath); !os.IsNotExist(statErr) {
+			t.Fatalf("expected no orphan config created for undetected %s at %s", it.Target, it.ConfigPath)
 		}
 	}
 }
@@ -1549,5 +1565,113 @@ func TestHealAndSyncHooksMigratesLegacyManagedBinaryAndWindowsPaths(t *testing.T
 
 	if !equalFilePath(`C:\Users\Alice\.model-reporter\bin\agent-reporter.exe`, "c:/users/alice/.model-reporter/bin/agent-reporter.exe") {
 		t.Fatalf("expected equalFilePath to match case-insensitively across Windows slash styles")
+	}
+}
+
+func TestAgentDetectionConfigPickPathAndInstallGating(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	// Create WorkBuddy AI International dir under userHome so WorkBuddy is auto-detected.
+	if err := os.MkdirAll(filepath.Join(userHome, ".workbuddy-ai"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+	doReq := func(method, path string, body any) (int, map[string]any) {
+		t.Helper()
+		var rBody io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rBody = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, rBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Local-Token", srv.Token())
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. /api/local/agents/detect (fast) detects .workbuddy-ai as 国际版 while cursor stays undetected.
+	code, detRes := doReq(http.MethodPost, "/api/local/agents/detect", map[string]any{"deep": false})
+	if code != http.StatusOK {
+		t.Fatalf("detect status=%d body=%v", code, detRes)
+	}
+	rawTargets, _ := json.Marshal(detRes["hook_targets"])
+	var dtos []hookTargetDTO
+	_ = json.Unmarshal(rawTargets, &dtos)
+	byTarget := make(map[installer.Target]hookTargetDTO)
+	for _, d := range dtos {
+		byTarget[d.Target] = d
+	}
+	if !byTarget[installer.TargetWorkBuddy].Detected || byTarget[installer.TargetWorkBuddy].Variant != "国际版" {
+		t.Fatalf("expected workbuddy detected as 国际版, got %+v", byTarget[installer.TargetWorkBuddy])
+	}
+	if byTarget[installer.TargetCursor].Detected {
+		t.Fatalf("expected cursor undetected in clean userHome, got %+v", byTarget[installer.TargetCursor])
+	}
+
+	// 2. /api/local/hooks/install rejects undetected Cursor with HTTP 400.
+	code, errBody := doReq(http.MethodPost, "/api/local/hooks/install", map[string]any{"targets": []string{"cursor"}})
+	if code != http.StatusBadRequest || !strings.Contains(errBody["error"].(string), "未检测到") {
+		t.Fatalf("expected 400 未检测到 for cursor install, got status=%d body=%v", code, errBody)
+	}
+
+	// 3. Configure custom Cursor directory via /api/local/agents/config with connect=true.
+	customCursorDir := filepath.Join(t.TempDir(), "custom-cursor")
+	if err := os.MkdirAll(customCursorDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, cfgRes := doReq(http.MethodPost, "/api/local/agents/config", map[string]any{
+		"target":      "cursor",
+		"config_path": customCursorDir,
+		"connect":     true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("agents/config connect status=%d body=%v", code, cfgRes)
+	}
+	wantCursorCfg := filepath.Join(customCursorDir, "hooks.json")
+	if _, err := os.Stat(wantCursorCfg); err != nil {
+		t.Fatalf("expected custom cursor hooks.json created at %s: %v", wantCursorCfg, err)
+	}
+
+	// Uninstall cleans up custom cursor hooks.json cleanly.
+	code, _ = doReq(http.MethodPost, "/api/local/hooks/uninstall", map[string]any{"targets": []string{"cursor"}})
+	if code != http.StatusOK {
+		t.Fatalf("uninstall cursor status=%d", code)
+	}
+
+	// Reset custom cursor override removes it from policy.json.
+	code, resetRes := doReq(http.MethodPost, "/api/local/agents/config", map[string]any{
+		"target": "cursor",
+		"reset":  true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("agents/config reset status=%d body=%v", code, resetRes)
+	}
+	pol, _ := policy.LoadFrom(homeDir)
+	if len(pol.AgentOverrides) != 0 {
+		t.Fatalf("expected empty AgentOverrides after reset, got %+v", pol.AgentOverrides)
+	}
+
+	// 4. /api/local/agents/pick-path with stubbed pathPickerRunner.
+	origPicker := pathPickerRunner
+	defer func() { pathPickerRunner = origPicker }()
+	pathPickerRunner = func(ctx context.Context, kind, title string) (string, bool, error) {
+		return "/custom/picked/" + kind, false, nil
+	}
+	code, pickRes := doReq(http.MethodPost, "/api/local/agents/pick-path", map[string]any{"kind": "dir", "title": "选择目录"})
+	if code != http.StatusOK || pickRes["path"] != "/custom/picked/dir" {
+		t.Fatalf("pick-path failed: status=%d body=%v", code, pickRes)
 	}
 }

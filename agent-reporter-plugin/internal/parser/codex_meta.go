@@ -143,17 +143,47 @@ type codexGlobalStateFile struct {
 	ProjectlessThreadIDs []string `json:"projectless-thread-ids"`
 }
 
-// LoadCodexProjects reads ~/.codex/.codex-global-state.json and session_index.jsonl using pure Go (fast for live hooks).
-func LoadCodexProjects(userHome string) *CodexMetadata {
+// LoadCodexProjects reads .codex-global-state.json and session_index.jsonl using pure Go (fast for live hooks).
+func LoadCodexProjects(userHome string, extraConfigDirs ...string) *CodexMetadata {
 	home := resolveUserHome(userHome)
 	meta := newCodexMetadata(home)
-	if home == "" {
+
+	var codexDirs []string
+	seen := make(map[string]bool)
+	addDir := func(d string) {
+		trimmed := strings.TrimSpace(d)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		k := strings.ToLower(clean)
+		if !seen[k] {
+			seen[k] = true
+			codexDirs = append(codexDirs, clean)
+		}
+	}
+	for _, extra := range extraConfigDirs {
+		addDir(extra)
+	}
+	if home != "" {
+		addDir(filepath.Join(home, ".codex"))
+	}
+	if len(codexDirs) == 0 {
 		return meta
 	}
 
-	codexDir := filepath.Join(home, ".codex")
-	meta.StateDBPath = findLatestVersionedSQLite(codexDir, "state_")
-	meta.HistoryDBPath = findLatestVersionedSQLite(codexDir, "thread_history_")
+	codexDir := codexDirs[0]
+	for _, d := range codexDirs {
+		if meta.StateDBPath == "" {
+			meta.StateDBPath = findLatestVersionedSQLite(d, "state_")
+		}
+		if meta.HistoryDBPath == "" {
+			meta.HistoryDBPath = findLatestVersionedSQLite(d, "thread_history_")
+		}
+		if _, err := os.Stat(filepath.Join(d, ".codex-global-state.json")); err == nil && codexDir == codexDirs[0] {
+			codexDir = d
+		}
+	}
 
 	if raw, err := os.ReadFile(filepath.Join(codexDir, ".codex-global-state.json")); err == nil {
 		var gs codexGlobalStateFile
@@ -236,9 +266,9 @@ func loadCodexSessionIndex(indexPath string, meta *CodexMetadata) {
 }
 
 // LoadCodexMetadata loads Codex global state plus projects, threads, and spawn edges from state_*.sqlite.
-func LoadCodexMetadata(userHome string) *CodexMetadata {
-	meta := LoadCodexProjects(userHome)
-	if meta.UserHome == "" || meta.StateDBPath == "" {
+func LoadCodexMetadata(userHome string, extraConfigDirs ...string) *CodexMetadata {
+	meta := LoadCodexProjects(userHome, extraConfigDirs...)
+	if meta.StateDBPath == "" {
 		return meta
 	}
 

@@ -949,3 +949,194 @@ func TestWindowsHookCommandFormattingAndCodeBuddySync(t *testing.T) {
 		t.Fatalf("expected .codebuddy/settings.json hooks removed after uninstall, got %+v", cbAfter)
 	}
 }
+
+func TestWorkBuddyInternationalEditionAndDualSync(t *testing.T) {
+	home := t.TempDir()
+	bin := createDummyBinary(t, t.TempDir(), "agent-reporter")
+
+	// 1. Standalone ~/.workbuddy-ai directory (WorkBuddy AI International)
+	intlDir := filepath.Join(home, ".workbuddy-ai")
+	if err := os.MkdirAll(intlDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	docs, err := Doctor(Options{HomeDir: home, Targets: []Target{TargetWorkBuddy}})
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("Doctor failed: docs=%+v err=%v", docs, err)
+	}
+	if !docs[0].Detected || docs[0].Installed || docs[0].Variant != "国际版" {
+		t.Fatalf("unexpected WorkBuddy Intl doctor before install: %+v", docs[0])
+	}
+	if !strings.Contains(docs[0].ConfigPath, ".workbuddy-ai") {
+		t.Fatalf("expected primary ConfigPath in .workbuddy-ai, got %q", docs[0].ConfigPath)
+	}
+
+	results, err := Install(Options{
+		BinaryPath:      bin,
+		HomeDir:         home,
+		Targets:         []Target{TargetWorkBuddy},
+		RequireDetected: true,
+	})
+	if err != nil || len(results) != 1 || results[0].Status != "installed" {
+		t.Fatalf("Install WorkBuddy Intl failed: res=%+v err=%v", results, err)
+	}
+	if !strings.Contains(results[0].ConfigPath, ".workbuddy-ai") {
+		t.Fatalf("expected installed ConfigPath in .workbuddy-ai, got %q", results[0].ConfigPath)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".workbuddy", "settings.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected domestic .workbuddy/settings.json NOT created when only .workbuddy-ai exists")
+	}
+
+	// 2. Dual edition: add domestic .workbuddy & .codebuddy, reinstall & verify all 3 synced + uninstalled
+	for _, dir := range []string{filepath.Join(home, ".workbuddy"), filepath.Join(home, ".codebuddy")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Install(Options{BinaryPath: bin, HomeDir: home, Targets: []Target{TargetWorkBuddy}}); err != nil {
+		t.Fatalf("Dual install failed: %v", err)
+	}
+	docs2, err := Doctor(Options{HomeDir: home, Targets: []Target{TargetWorkBuddy}})
+	if err != nil || len(docs2) != 1 {
+		t.Fatal(err)
+	}
+	if !docs2[0].Installed || docs2[0].Variant != "国际版 + 国内版" || len(docs2[0].ConfigPaths) != 3 {
+		t.Fatalf("unexpected dual WorkBuddy doctor: %+v", docs2[0])
+	}
+	for _, cfg := range []string{
+		filepath.Join(home, ".workbuddy-ai", "settings.json"),
+		filepath.Join(home, ".workbuddy", "settings.json"),
+		filepath.Join(home, ".codebuddy", "settings.json"),
+	} {
+		parsed := readJSONFile(t, cfg)
+		if _, ok := parsed["hooks"]; !ok {
+			t.Fatalf("expected hooks written in %s", cfg)
+		}
+	}
+
+	unRes, err := Uninstall(Options{HomeDir: home, Targets: []Target{TargetWorkBuddy}})
+	if err != nil || len(unRes) != 1 || unRes[0].Status != "uninstalled" {
+		t.Fatalf("Dual uninstall failed: %+v err=%v", unRes, err)
+	}
+	for _, cfg := range []string{
+		filepath.Join(home, ".workbuddy-ai", "settings.json"),
+		filepath.Join(home, ".workbuddy", "settings.json"),
+		filepath.Join(home, ".codebuddy", "settings.json"),
+	} {
+		parsed := readJSONFile(t, cfg)
+		if _, ok := parsed["hooks"]; ok {
+			t.Fatalf("expected hooks removed from %s after uninstall, got %+v", cfg, parsed)
+		}
+	}
+}
+
+func TestFreshWorkBuddyIntlAppDetectionBeforeConfigExists(t *testing.T) {
+	home := t.TempDir()
+	appsDir := t.TempDir()
+	bin := createDummyBinary(t, t.TempDir(), "agent-reporter")
+
+	// Simulate WorkBuddy AI desktop app installed before ~/.workbuddy-ai exists.
+	appBundle := filepath.Join(appsDir, "WorkBuddy AI.app", "Contents", "MacOS")
+	if err := os.MkdirAll(appBundle, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := Doctor(Options{
+		HomeDir:       home,
+		Targets:       []Target{TargetWorkBuddy, TargetCursor},
+		AppSearchDirs: []string{appsDir},
+	})
+	if err != nil || len(items) != 2 {
+		t.Fatalf("Doctor failed: items=%+v err=%v", items, err)
+	}
+	wb := items[0]
+	if !wb.Detected || wb.Variant != "国际版" || !strings.Contains(wb.AppPath, "WorkBuddy AI.app") {
+		t.Fatalf("expected WorkBuddy AI app detected as 国际版, got %+v", wb)
+	}
+	if !strings.Contains(wb.ConfigPath, ".workbuddy-ai") {
+		t.Fatalf("expected ConfigPath to default to .workbuddy-ai for WorkBuddy AI app, got %q", wb.ConfigPath)
+	}
+	cursor := items[1]
+	if cursor.Detected {
+		t.Fatalf("expected undetected Cursor when neither app nor config exists, got %+v", cursor)
+	}
+
+	// RequireDetected allows WorkBuddy AI while blocking undetected Cursor.
+	if _, err := Install(Options{
+		BinaryPath:      bin,
+		HomeDir:         home,
+		Targets:         []Target{TargetCursor},
+		AppSearchDirs:   []string{appsDir},
+		RequireDetected: true,
+	}); err == nil {
+		t.Fatalf("expected RequireDetected install on undetected Cursor to fail")
+	}
+
+	res, err := Install(Options{
+		BinaryPath:      bin,
+		HomeDir:         home,
+		Targets:         []Target{TargetWorkBuddy},
+		AppSearchDirs:   []string{appsDir},
+		RequireDetected: true,
+	})
+	if err != nil || len(res) != 1 || res[0].Status != "installed" || !strings.Contains(res[0].ConfigPath, ".workbuddy-ai") {
+		t.Fatalf("expected WorkBuddy AI install into .workbuddy-ai, got res=%+v err=%v", res, err)
+	}
+}
+
+func TestResolveTargetOverrideAndEnvDetection(t *testing.T) {
+	home := t.TempDir()
+	customCfgDir := filepath.Join(t.TempDir(), "custom-wb-config")
+	if err := os.MkdirAll(customCfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	customExe := createDummyBinary(t, t.TempDir(), "WorkBuddy AI.exe")
+
+	// Passing config dir in rawConfigPath resolves to <dir>/settings.json
+	ov1, err := ResolveTargetOverride(TargetWorkBuddy, home, customExe, customCfgDir)
+	if err != nil {
+		t.Fatalf("ResolveTargetOverride failed: %v", err)
+	}
+	if ov1.AppPath != customExe || ov1.ConfigPath != filepath.Join(customCfgDir, "settings.json") {
+		t.Fatalf("unexpected resolved override: %+v", ov1)
+	}
+
+	// Smart auto-classification when user swaps app/config into the other field
+	ov2, err := ResolveTargetOverride(TargetWorkBuddy, home, customCfgDir, customExe)
+	if err != nil {
+		t.Fatalf("ResolveTargetOverride swapped failed: %v", err)
+	}
+	if ov2.AppPath != customExe {
+		t.Fatalf("expected swapped app path auto-classified, got %+v", ov2)
+	}
+
+	// Env var overrides (CLAUDE_CONFIG_DIR, CODEX_HOME, WORKBUDDY_CONFIG_DIR)
+	envClaude := filepath.Join(t.TempDir(), "claude-env")
+	envCodex := filepath.Join(t.TempDir(), "codex-env")
+	envWB := filepath.Join(t.TempDir(), "wb-env")
+	for _, d := range []string{envClaude, envCodex, envWB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := createDummyBinary(t, t.TempDir(), "agent-reporter")
+	res, err := Install(Options{
+		BinaryPath: bin,
+		HomeDir:    home,
+		Targets:    []Target{TargetClaude, TargetCodex, TargetWorkBuddy},
+		RequireDetected: true,
+		Env: map[string]string{
+			"CLAUDE_CONFIG_DIR":    envClaude,
+			"CODEX_HOME":           envCodex,
+			"WORKBUDDY_CONFIG_DIR": envWB,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Install with env overrides failed: %v", err)
+	}
+	if res[0].ConfigPath != filepath.Join(envClaude, "settings.json") ||
+		res[1].ConfigPath != filepath.Join(envCodex, "hooks.json") ||
+		res[2].ConfigPath != filepath.Join(envWB, "settings.json") {
+		t.Fatalf("unexpected env override config paths: %+v", res)
+	}
+}

@@ -345,13 +345,14 @@ func scanAllLocalSessions(opts ScanOptions) (scanWindow, []scannedSession, error
 		var codexMeta *parser.CodexMetadata
 		processedCodexSessions := make(map[string]bool)
 
+		customDir := customAgentConfigDir(pol.AgentOverrides, agent)
 		switch agent {
 		case model.AgentAntigravity:
-			agMeta = parser.LoadAntigravityMetadata(userHome)
+			agMeta = parser.LoadAntigravityMetadata(userHome, customDir)
 		case model.AgentWorkBuddy:
-			wbMeta = parser.LoadWorkBuddyMetadata(userHome)
+			wbMeta = parser.LoadWorkBuddyMetadata(userHome, customDir)
 		case model.AgentCodex:
-			codexMeta = parser.LoadCodexMetadata(userHome)
+			codexMeta = parser.LoadCodexMetadata(userHome, customDir)
 		}
 
 		var rawSources []rawParsedSource
@@ -383,7 +384,7 @@ func scanAllLocalSessions(opts ScanOptions) (scanWindow, []scannedSession, error
 			})
 		}
 
-		files := discoverTranscriptFiles(userHome, agent, win.cutoff)
+		files := discoverTranscriptFilesWithOverrides(userHome, agent, win.cutoff, pol.AgentOverrides)
 		for _, file := range files {
 			info, statErr := os.Stat(file)
 			if statErr != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxFileSizeByte {

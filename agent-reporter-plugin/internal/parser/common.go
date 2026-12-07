@@ -35,13 +35,14 @@ var (
 
 // Options configures a single hook parse invocation.
 type Options struct {
-	Agent      model.AgentType
-	RawEvent   string
-	Stdin      []byte
-	Config     config.Config
-	StateStore *state.Store
-	Now        func() time.Time
-	UserHome   string // optional user home override for metadata lookup
+	Agent          model.AgentType
+	RawEvent       string
+	Stdin          []byte
+	Config         config.Config
+	StateStore     *state.Store
+	Now            func() time.Time
+	UserHome       string // optional user home override for metadata lookup
+	AgentConfigDir string // optional agent config directory override (from policy.AgentOverrides)
 }
 
 // ParseResult contains the normalized event (if one should be queued) and strict stdout JSON.

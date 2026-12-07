@@ -4,6 +4,31 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentReporter Desktop</title>
+  <script>
+    (function () {
+      try {
+        if (!/[?&]view=consent(?:&|$)/.test(window.location.search)) return;
+        document.title = 'AgentReporter · 会话同步确认';
+        window.__snapConsentWindow = function snapConsentWindowBounds() {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentReporter) return;
+          var w = 380;
+          var h = 276;
+          var availL = typeof screen.availLeft === 'number' ? screen.availLeft : 0;
+          var availT = typeof screen.availTop === 'number' ? screen.availTop : 0;
+          var availW = screen.availWidth || screen.width || 1280;
+          var availH = screen.availHeight || screen.height || 800;
+          var isMac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+          var x = Math.max(availL, Math.round(availL + availW - w - 16));
+          var y = isMac
+            ? Math.max(availT, Math.round(availT + 16))
+            : Math.max(availT, Math.round(availT + availH - h - 16));
+          try { window.resizeTo(w, h); } catch (e) {}
+          try { window.moveTo(x, y); } catch (e) {}
+        };
+        window.__snapConsentWindow();
+      } catch (e) {}
+    })();
+  </script>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='6' y1='58' x2='58' y2='6' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%230B132B'/%3E%3Cstop offset='38%25' stop-color='%231E3A8A'/%3E%3Cstop offset='72%25' stop-color='%232563EB'/%3E%3Cstop offset='100%25' stop-color='%2306B6D4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='4' y='4' width='56' height='56' rx='14' fill='url(%23g)'/%3E%3Cpath d='M40 17 A17 17 0 1 0 48 26' stroke='%23E0F2FE' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='45' cy='21' r='3.5' fill='%2367E8F9'/%3E%3Crect x='21' y='31' width='5.2' height='12' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='29.4' y='25' width='5.2' height='18' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='37.8' y='20' width='5.2' height='23' rx='2.6' fill='%23FFFFFF'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -14,7 +39,7 @@
       <header class="consent-header">
         <div class="consent-title-group">
           <div class="consent-logo" aria-hidden="true">
-            <svg width="34" height="34" viewBox="0 0 64 64" fill="none">
+            <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
               <defs>
                 <linearGradient id="pcBgConsent" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" stop-color="#0B132B"/>
@@ -60,7 +85,7 @@
 
         <div class="consent-prompt-wrap">
           <div class="consent-prompt-label">
-            <span>最新提示词预览（已自动脱敏）</span>
+            <span>最新提示词（已脱敏）</span>
             <span id="consent-model-pill" class="model-chip is-hidden"></span>
           </div>
           <pre id="consent-prompt-box" class="consent-prompt-box">正在加载会话详情...</pre>
@@ -68,15 +93,15 @@
 
         <label class="consent-checkbox-row" for="allow-project-checkbox">
           <input type="checkbox" id="allow-project-checkbox" checked />
-          <span id="allow-project-label">默认允许当前项目（文件夹）的所有会话自动同步</span>
+          <span id="allow-project-label">允许此项目后续会话自动同步</span>
         </label>
       </div>
 
       <footer class="consent-actions">
-        <button type="button" id="consent-btn-allow" class="btn btn-primary">同步此会话</button>
-        <button type="button" id="consent-btn-skip" class="btn btn-secondary">本次不同步</button>
-        <button type="button" id="consent-btn-deny" class="btn btn-danger-outline">此项目一律忽略</button>
-        <button type="button" id="consent-btn-later" class="btn btn-ghost">稍后决定</button>
+        <button type="button" id="consent-btn-allow" class="btn btn-primary">同步会话</button>
+        <button type="button" id="consent-btn-skip" class="btn btn-secondary">本次跳过</button>
+        <button type="button" id="consent-btn-deny" class="btn btn-danger-outline">忽略项目</button>
+        <button type="button" id="consent-btn-later" class="btn btn-ghost">稍后</button>
       </footer>
 
       <div id="consent-empty-state" class="consent-empty is-hidden">
@@ -156,7 +181,7 @@
             <div class="setup-banner-badge">新手引导</div>
             <div>
               <h2 id="ov-setup-banner-title" class="setup-banner-title">尚未完成团队账号与 AI 工具接入</h2>
-              <p id="ov-setup-banner-desc" class="setup-banner-desc">请先登录团队账号并开启至少一个 AI 编程助手 Hook，之后即可无感追踪与一键分享。</p>
+              <p id="ov-setup-banner-desc" class="setup-banner-desc">请先登录团队账号并连接至少一个 AI 编程助手，之后即可无感追踪与一键分享。</p>
             </div>
           </div>
           <div class="setup-banner-actions">
@@ -178,11 +203,11 @@
               <div class="kv-row"><span>服务地址</span><strong id="ov-server-url" class="mono">-</strong></div>
               <div class="kv-row"><span>企业 / 组织</span><strong id="ov-org">-</strong></div>
               <div class="kv-row"><span>汇报身份</span><strong id="ov-employee">-</strong></div>
-              <div class="kv-row"><span>Hook 安装数</span><strong id="ov-hooks-summary" class="tabular">0 / 5</strong></div>
+              <div class="kv-row"><span>已连接工具</span><strong id="ov-hooks-summary" class="tabular">0 / 5</strong></div>
             </div>
             <div id="ov-auth-error" class="info-banner is-hidden" style="background: var(--rose-soft); border-color: #fecaca; color: var(--rose); margin: 10px 0 0; padding: 7px 10px; font-size: 12px;"></div>
             <div class="card-actions">
-              <button type="button" id="ov-goto-settings-btn" class="btn btn-secondary btn-sm">配置账号与 Hook</button>
+              <button type="button" id="ov-goto-settings-btn" class="btn btn-secondary btn-sm">配置账号与连接</button>
             </div>
           </div>
 
@@ -190,7 +215,7 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">实时 Hook 上传模式</h2>
+                <h2 class="card-title">实时连接上传模式</h2>
                 <p class="card-desc">控制新会话产生时的自动同步行为</p>
               </div>
               <span id="ov-mode-badge" class="badge badge-primary">询问模式</span>
@@ -225,11 +250,11 @@
           </div>
         </div>
 
-        <!-- Pending Hook Sessions (auto-hidden when empty) -->
+        <!-- Pending Sessions (auto-hidden when empty) -->
         <div id="ov-pending-card" class="card section-gap is-hidden">
           <div class="card-header">
             <div>
-              <h2 class="card-title">待确认 Hook 会话 <span id="ov-pending-count-pill" class="pill-count">0</span></h2>
+              <h2 class="card-title">待确认会话 <span id="ov-pending-count-pill" class="pill-count">0</span></h2>
               <p class="card-desc">来自尚未加入项目规则目录的实时编码会话，确认后才会加入上传队列</p>
             </div>
           </div>
@@ -509,7 +534,7 @@
         </div>
       </section>
 
-      <!-- Tab 4: Settings (Auth, Hooks, Autostart & Privacy Policy) -->
+      <!-- Tab 4: Settings (Auth, Connections, Autostart & Privacy Policy) -->
       <section id="tab-settings" class="tab-panel is-hidden">
         <div id="settings-auth-card" class="card">
           <div class="row-between">
@@ -530,8 +555,11 @@
         <div id="settings-hooks-card" class="card section-gap">
           <div class="card-header">
             <div>
-              <h2 class="card-title">Hook 管理</h2>
-              <p class="card-desc">点击右侧开关即可即时开启或关闭对应 AI 编程助手的本地 Hook（新开终端/IDE 会话后生效）</p>
+              <h2 class="card-title">AI 工具连接管理</h2>
+              <p class="card-desc">先检测本地 AI 编程助手安装与配置位置，再开启连接（支持国际版目录与自定义配置路径，新开终端/IDE 会话后生效）</p>
+            </div>
+            <div class="row-gap">
+              <button type="button" id="set-scan-agents-btn" class="btn btn-secondary btn-sm">全盘扫描检测</button>
             </div>
           </div>
           <div id="set-hooks-list" class="hooks-grid"></div>
@@ -564,7 +592,7 @@
             <div class="card-header" style="margin-bottom: 4px;">
               <div>
                 <h2 class="card-title">默认同步策略与弹窗行为</h2>
-                <p class="card-desc">选择后即时自动保存，控制 Hook 捕获后的默认处理模式与弹窗习惯</p>
+                <p class="card-desc">选择后即时自动保存，控制已连接工具捕获会话后的默认处理模式与弹窗习惯</p>
               </div>
             </div>
             <div class="settings-item-list">
@@ -788,7 +816,7 @@
       <div class="modal-body">
         <p id="delete-modal-desc" class="delete-warning-text"></p>
         <div class="delete-warning-box">
-          删除后将永久清除服务端该会话的所有事件记录，自动撤销关联的团队分享与只读外链，并标记本地策略避免 Hook 再次自动重复上报。
+          删除后将永久清除服务端该会话的所有事件记录，自动撤销关联的团队分享与只读外链，并标记本地策略避免再次自动重复上报。
         </div>
       </div>
       <footer class="modal-footer">
@@ -816,7 +844,7 @@
           </svg>
           <div>
             <h2 id="onboarding-title" class="onboarding-title">欢迎使用 AgentReporter</h2>
-            <p class="onboarding-subtitle">两步完成团队账号登录与 AI 工具 Hook 启用 · 关闭窗口后将常驻顶部状态栏 / 右下角托盘</p>
+            <p class="onboarding-subtitle">两步完成团队账号登录与 AI 工具连接 · 关闭窗口后将常驻顶部状态栏 / 右下角托盘</p>
           </div>
         </div>
         <button type="button" id="ob-close-btn" class="btn btn-ghost btn-sm" aria-label="关闭接入向导">✕</button>
@@ -830,7 +858,7 @@
         <div class="ob-step-sep"></div>
         <div id="ob-ind-2" class="ob-step-pill">
           <span class="ob-step-num">2</span>
-          <span>开启 AI 工具 Hook</span>
+          <span>连接 AI 工具</span>
         </div>
         <div class="ob-step-sep"></div>
         <div id="ob-ind-3" class="ob-step-pill">
@@ -859,14 +887,17 @@
           <div id="ob-login-account-summary" class="ob-account-summary is-hidden"></div>
         </section>
 
-        <!-- Step 2: Hook Switches -->
+        <!-- Step 2: Agent Connections -->
         <section class="ob-step-card">
           <div class="ob-step-head">
             <div>
-              <h3 class="ob-step-title">第 2 步 · 开启本地 AI 工具 Hook</h3>
-              <p class="ob-step-desc">点击右侧开关即可即时启用或关闭对应工具的自动捕获，无需额外重启应用。</p>
+              <h3 class="ob-step-title">第 2 步 · 检测并连接本地 AI 工具</h3>
+              <p class="ob-step-desc">已自动检测本机安装的 AI 工具，开启开关即可连接；若使用国际版或自定义目录，可全盘扫描或手动指定位置。</p>
             </div>
-            <span id="ob-step2-badge" class="badge badge-muted">0 / 5 已开启</span>
+            <div class="row-gap">
+              <button type="button" id="ob-scan-agents-btn" class="btn btn-ghost btn-xs">全盘扫描</button>
+              <span id="ob-step2-badge" class="badge badge-muted">0 / 5 已连接</span>
+            </div>
           </div>
           <div id="ob-hooks-checklist" class="ob-hooks-grid"></div>
         </section>

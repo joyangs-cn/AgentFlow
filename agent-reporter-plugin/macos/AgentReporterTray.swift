@@ -760,15 +760,16 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         if let panel = consentPanel {
             return panel
         }
-        let rect = NSRect(x: 0, y: 0, width: 480, height: 420)
+        let rect = NSRect(x: 0, y: 0, width: 368, height: 242)
         let panel = NSPanel(
             contentRect: rect,
-            styleMask: [.titled, .closable],
+            styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         panel.title = "AgentReporter · 会话同步确认"
         panel.isFloatingPanel = true
+        panel.becomesKeyOnlyIfNeeded = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
@@ -792,11 +793,10 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let mouse = NSEvent.mouseLocation
         let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
         guard let visible = screen?.visibleFrame else { return }
-        let width: CGFloat = 480
-        let height: CGFloat = 420
-        let x = visible.maxX - width - 20
-        let y = visible.maxY - height - 16
-        panel.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
+        let frameSize = panel.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 368, height: 242)).size
+        let x = visible.maxX - frameSize.width - 14
+        let y = visible.maxY - frameSize.height - 12
+        panel.setFrame(NSRect(x: x, y: y, width: frameSize.width, height: frameSize.height), display: true)
     }
 
     private func showConsentPanel(sessionKey: String) {
@@ -806,9 +806,6 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         if let url = buildAppURL(view: "consent", sessionKey: sessionKey, cacheBust: true) {
             consentWebView?.load(URLRequest(url: url))
         }
-        NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
     }
 

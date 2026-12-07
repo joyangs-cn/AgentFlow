@@ -233,12 +233,12 @@ func parseWorkBuddy(opts Options, rawEvent string, payload map[string]any, now t
 	if userHome == "" {
 		userHome, _ = os.UserHomeDir()
 	}
-	if userHome != "" {
+	if userHome != "" || strings.TrimSpace(opts.AgentConfigDir) != "" {
 		var wbMeta *WorkBuddyMetadata
 		if workspacePath == "" || isWorkBuddyPlaygroundDir(workspacePath) {
-			wbMeta = LoadWorkBuddyMetadata(userHome)
+			wbMeta = LoadWorkBuddyMetadata(userHome, opts.AgentConfigDir)
 		} else {
-			wbMeta = LoadWorkBuddyDisplayNames(userHome)
+			wbMeta = LoadWorkBuddyDisplayNames(userHome, opts.AgentConfigDir)
 		}
 		if wbMeta != nil {
 			resolvedProj, sessMeta := wbMeta.ResolveProject(sessionID, workspacePath, aiTitle)

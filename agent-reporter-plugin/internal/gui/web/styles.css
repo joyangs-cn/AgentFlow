@@ -327,7 +327,7 @@ body {
 }
 
 /* =========================================================
-   1. Consent Popup Mode (470x370)
+   1. Consent Popup Mode (Compact 368x240 corner toast card)
    ========================================================= */
 body.mode-consent {
   overflow: hidden;
@@ -337,7 +337,7 @@ body.mode-consent {
 .consent-shell {
   width: 100vw;
   height: 100vh;
-  padding: 12px;
+  padding: 6px;
   display: flex;
   align-items: stretch;
   justify-content: center;
@@ -350,33 +350,33 @@ body.mode-consent {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
-  padding: 14px 16px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content: flex-start;
+  gap: 6px;
   overflow: hidden;
 }
 
 .consent-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
 .consent-title-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
 .consent-logo {
   flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
   background: transparent;
   display: flex;
   align-items: center;
@@ -386,7 +386,7 @@ body.mode-consent {
 .consent-session-title {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text);
   overflow: hidden;
@@ -396,21 +396,19 @@ body.mode-consent {
 
 .consent-heading {
   margin: 0;
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--text);
 }
 
 .consent-sub {
-  margin: 1px 0 0;
-  font-size: 11.5px;
-  color: var(--text-muted);
+  display: none;
 }
 
 .consent-badges {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  flex-direction: row;
+  align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
@@ -420,34 +418,35 @@ body.mode-consent {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .consent-project-box {
   background: var(--surface-muted);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  padding: 6px 8px;
 }
 
 .consent-project-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .consent-project-label {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   color: var(--text-muted);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 4px;
-  padding: 1px 6px;
+  padding: 1px 5px;
+  flex-shrink: 0;
 }
 
 .consent-project-name {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--text);
   overflow: hidden;
@@ -456,9 +455,9 @@ body.mode-consent {
 }
 
 .consent-workspace-path {
-  margin-top: 3px;
+  margin-top: 2px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -466,32 +465,34 @@ body.mode-consent {
 }
 
 .consent-prompt-wrap {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .consent-prompt-label {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
 }
 
 .consent-prompt-box {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
+  min-height: 38px;
+  max-height: 64px;
   margin: 0;
-  padding: 8px 10px;
+  padding: 6px 8px;
   background: var(--surface-muted);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   font-family: var(--font-sans);
-  font-size: 12.5px;
-  line-height: 1.45;
+  font-size: 12px;
+  line-height: 1.38;
   color: var(--text);
   white-space: pre-wrap;
   word-break: break-word;
@@ -501,9 +502,9 @@ body.mode-consent {
 .consent-checkbox-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 2px;
-  font-size: 12.5px;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--text);
   cursor: pointer;
@@ -511,14 +512,15 @@ body.mode-consent {
 }
 
 .consent-actions {
+  margin-top: auto;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 }
 
 .consent-actions .btn {
-  padding: 7px 6px;
-  font-size: 12px;
+  padding: 5px 4px;
+  font-size: 11.5px;
 }
 
 .consent-empty {
@@ -1387,11 +1389,39 @@ body.mode-consent {
   gap: 8px;
 }
 
-/* Drawer */
+.hook-card-paths {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hook-card-path-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.hook-card-path-label {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.hook-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+/* Drawer (rendered above onboarding modal when configuring paths from wizard) */
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 50;
+  z-index: 70;
   background: rgba(15, 23, 42, 0.35);
   display: flex;
   justify-content: flex-end;

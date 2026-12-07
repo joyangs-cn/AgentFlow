@@ -802,3 +802,61 @@ func TestWindowsCaseInsensitiveProjectRules(t *testing.T) {
 		t.Fatalf("expected 0 remaining rules, got %+v", p.ProjectRules)
 	}
 }
+
+func TestAgentOverridesPersistenceAndSanitize(t *testing.T) {
+	homeDir := t.TempDir()
+	pol := Policy{
+		FrontendEnabled: true,
+		UploadMode:      ModeAsk,
+	}
+
+	UpsertAgentOverride(&pol, "WorkBuddy", AgentOverride{
+		AppPath:    `D:\Software/WorkBuddy AI\WorkBuddy AI.exe`,
+		ConfigPath: `D:\Configs\.workbuddy-ai/settings.json`,
+		AutoScan:   false,
+	})
+	UpsertAgentOverride(&pol, "claude-code", AgentOverride{
+		AppPath:    "/Applications/Claude.app/",
+		ConfigPath: "/Users/dev/custom-claude/settings.json/",
+		AutoScan:   true,
+	})
+
+	if err := Save(homeDir, pol); err != nil {
+		t.Fatalf("Save agent overrides failed: %v", err)
+	}
+
+	loaded, err := LoadFrom(homeDir)
+	if err != nil {
+		t.Fatalf("LoadFrom failed: %v", err)
+	}
+	wb, ok := loaded.AgentOverrides["workbuddy"]
+	if !ok {
+		t.Fatalf("expected workbuddy override normalized key, got %+v", loaded.AgentOverrides)
+	}
+	if wb.AppPath != `D:\Software\WorkBuddy AI\WorkBuddy AI.exe` {
+		t.Fatalf("unexpected cleaned Windows AppPath: %q", wb.AppPath)
+	}
+	if wb.ConfigPath != `D:\Configs\.workbuddy-ai\settings.json` {
+		t.Fatalf("unexpected cleaned Windows ConfigPath: %q", wb.ConfigPath)
+	}
+	if wb.AutoScan || wb.UpdatedAt == "" {
+		t.Fatalf("unexpected override metadata: %+v", wb)
+	}
+
+	cc := loaded.AgentOverrides["claude-code"]
+	if cc.AppPath != "/Applications/Claude.app" || cc.ConfigPath != "/Users/dev/custom-claude/settings.json" || !cc.AutoScan {
+		t.Fatalf("unexpected POSIX override: %+v", cc)
+	}
+
+	// Upserting empty paths removes the entry cleanly.
+	UpsertAgentOverride(&loaded, "claude-code", AgentOverride{})
+	if _, exists := loaded.AgentOverrides["claude-code"]; exists {
+		t.Fatalf("expected empty upsert to remove claude-code override")
+	}
+	if !RemoveAgentOverride(&loaded, "workbuddy") {
+		t.Fatalf("expected RemoveAgentOverride to return true")
+	}
+	if loaded.AgentOverrides != nil {
+		t.Fatalf("expected nil AgentOverrides map after removing last entry, got %+v", loaded.AgentOverrides)
+	}
+}

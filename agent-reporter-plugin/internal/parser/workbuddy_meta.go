@@ -58,48 +58,72 @@ type workbuddyDisplayNamesFile struct {
 	} `json:"workspaces"`
 }
 
-// LoadWorkBuddyDisplayNames reads ~/.workbuddy/workspace-display-names.json using pure Go (fast for live hooks).
-func LoadWorkBuddyDisplayNames(userHome string) *WorkBuddyMetadata {
-	meta := newWorkBuddyMetadata()
-	home := strings.TrimSpace(userHome)
-	if home == "" {
-		return meta
-	}
-
-	raw, err := os.ReadFile(filepath.Join(home, ".workbuddy", "workspace-display-names.json"))
-	if err != nil {
-		return meta
-	}
-
-	var doc workbuddyDisplayNamesFile
-	if json.Unmarshal(StripBOM(raw), &doc) != nil {
-		return meta
-	}
-
-	for key, entry := range doc.Workspaces {
-		p := strings.TrimSpace(entry.Path)
-		if p == "" {
-			p = strings.TrimSpace(key)
+func workBuddyConfigRoots(userHome string, extraConfigDirs ...string) []string {
+	var roots []string
+	seen := make(map[string]bool)
+	add := func(dir string) {
+		d := strings.TrimSpace(dir)
+		if d == "" {
+			return
 		}
-		name := strings.TrimSpace(entry.DisplayName)
-		if p == "" || name == "" {
+		clean := filepath.Clean(d)
+		key := strings.ToLower(clean)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		roots = append(roots, clean)
+	}
+	for _, extra := range extraConfigDirs {
+		add(extra)
+	}
+	home := strings.TrimSpace(userHome)
+	if home != "" {
+		add(filepath.Join(home, ".workbuddy-ai"))
+		add(filepath.Join(home, ".workbuddy"))
+		add(filepath.Join(home, ".codebuddy"))
+	}
+	return roots
+}
+
+// LoadWorkBuddyDisplayNames reads workspace-display-names.json from WorkBuddy config roots
+// (~/.workbuddy-ai, ~/.workbuddy, ~/.codebuddy, and any extra custom config dir) using pure Go.
+func LoadWorkBuddyDisplayNames(userHome string, extraConfigDirs ...string) *WorkBuddyMetadata {
+	meta := newWorkBuddyMetadata()
+	roots := workBuddyConfigRoots(userHome, extraConfigDirs...)
+	for _, root := range roots {
+		raw, err := os.ReadFile(filepath.Join(root, "workspace-display-names.json"))
+		if err != nil {
 			continue
 		}
-		meta.DisplayNamesByPath[filepath.Clean(p)] = name
+		var doc workbuddyDisplayNamesFile
+		if json.Unmarshal(StripBOM(raw), &doc) != nil {
+			continue
+		}
+		for key, entry := range doc.Workspaces {
+			p := strings.TrimSpace(entry.Path)
+			if p == "" {
+				p = strings.TrimSpace(key)
+			}
+			name := strings.TrimSpace(entry.DisplayName)
+			if p == "" || name == "" {
+				continue
+			}
+			cleanP := filepath.Clean(p)
+			if _, exists := meta.DisplayNamesByPath[cleanP]; !exists {
+				meta.DisplayNamesByPath[cleanP] = name
+			}
+		}
 	}
 	return meta
 }
 
-// LoadWorkBuddyMetadata loads ~/.workbuddy/workspace-display-names.json and ~/.workbuddy/workbuddy.db.
-func LoadWorkBuddyMetadata(userHome string) *WorkBuddyMetadata {
-	meta := LoadWorkBuddyDisplayNames(userHome)
-	home := strings.TrimSpace(userHome)
-	if home == "" {
-		return meta
-	}
-
-	dbPath := filepath.Join(home, ".workbuddy", "workbuddy.db")
-	if _, err := os.Stat(dbPath); err != nil {
+// LoadWorkBuddyMetadata loads workspace-display-names.json and workbuddy.db across
+// ~/.workbuddy-ai (International), ~/.workbuddy, ~/.codebuddy, and any custom config dir.
+func LoadWorkBuddyMetadata(userHome string, extraConfigDirs ...string) *WorkBuddyMetadata {
+	meta := LoadWorkBuddyDisplayNames(userHome, extraConfigDirs...)
+	roots := workBuddyConfigRoots(userHome, extraConfigDirs...)
+	if len(roots) == 0 {
 		return meta
 	}
 
@@ -108,8 +132,14 @@ func LoadWorkBuddyMetadata(userHome string) *WorkBuddyMetadata {
 		return meta
 	}
 
-	loadWorkBuddySpaces(sqliteBin, dbPath, meta)
-	loadWorkBuddySessions(sqliteBin, dbPath, meta)
+	for _, root := range roots {
+		dbPath := filepath.Join(root, "workbuddy.db")
+		if _, err := os.Stat(dbPath); err != nil {
+			continue
+		}
+		loadWorkBuddySpaces(sqliteBin, dbPath, meta)
+		loadWorkBuddySessions(sqliteBin, dbPath, meta)
+	}
 	return meta
 }
 
@@ -324,5 +354,8 @@ func isWorkBuddyPlaygroundDir(workspacePath string) bool {
 		return false
 	}
 	parentBase := filepath.Base(filepath.Dir(clean))
-	return strings.EqualFold(parentBase, "WorkBuddy")
+	return strings.EqualFold(parentBase, "WorkBuddy") ||
+		strings.EqualFold(parentBase, "WorkBuddy AI") ||
+		strings.EqualFold(parentBase, "workbuddy-ai") ||
+		strings.EqualFold(parentBase, "CodeBuddy")
 }

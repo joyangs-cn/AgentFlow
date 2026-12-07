@@ -70,15 +70,49 @@ type antigravityProjectFile struct {
 	} `json:"sidecar"`
 }
 
-// LoadAntigravityProjects reads ~/.gemini/config/projects/*.json using pure Go (fast for live hooks).
-func LoadAntigravityProjects(userHome string) *AntigravityMetadata {
+func antigravityGeminiRoots(userHome string, extraConfigDirs ...string) []string {
+	var roots []string
+	seen := make(map[string]bool)
+	add := func(d string) {
+		trimmed := strings.TrimSpace(d)
+		if trimmed == "" {
+			return
+		}
+		clean := filepath.Clean(trimmed)
+		if strings.EqualFold(filepath.Base(clean), "config") {
+			clean = filepath.Dir(clean)
+		}
+		k := strings.ToLower(clean)
+		if !seen[k] {
+			seen[k] = true
+			roots = append(roots, clean)
+		}
+	}
+	for _, extra := range extraConfigDirs {
+		add(extra)
+	}
+	if home := strings.TrimSpace(userHome); home != "" {
+		add(filepath.Join(home, ".gemini"))
+	}
+	return roots
+}
+
+// LoadAntigravityProjects reads config/projects/*.json using pure Go (fast for live hooks).
+func LoadAntigravityProjects(userHome string, extraConfigDirs ...string) *AntigravityMetadata {
 	meta := newAntigravityMetadata()
-	home := strings.TrimSpace(userHome)
-	if home == "" {
+	geminiRoots := antigravityGeminiRoots(userHome, extraConfigDirs...)
+	if len(geminiRoots) == 0 {
 		return meta
 	}
 
-	projectsDir := filepath.Join(home, ".gemini", "config", "projects")
+	projectsDir := filepath.Join(geminiRoots[0], "config", "projects")
+	for _, gr := range geminiRoots {
+		cand := filepath.Join(gr, "config", "projects")
+		if _, err := os.Stat(cand); err == nil {
+			projectsDir = cand
+			break
+		}
+	}
 	entries, err := os.ReadDir(projectsDir)
 	if err != nil {
 		return meta
@@ -142,17 +176,20 @@ func LoadAntigravityProjects(userHome string) *AntigravityMetadata {
 
 // LoadAntigravityMetadata loads ~/.gemini/config/projects/*.json, filesystem subagent descriptors,
 // and conversation_summaries.db across Antigravity roots, resolving parent-child inheritance and project bindings.
-func LoadAntigravityMetadata(userHome string) *AntigravityMetadata {
-	meta := LoadAntigravityProjects(userHome)
-	home := strings.TrimSpace(userHome)
-	if home == "" {
+func LoadAntigravityMetadata(userHome string, extraConfigDirs ...string) *AntigravityMetadata {
+	meta := LoadAntigravityProjects(userHome, extraConfigDirs...)
+	geminiRoots := antigravityGeminiRoots(userHome, extraConfigDirs...)
+	if len(geminiRoots) == 0 {
 		return meta
 	}
 
-	roots := []string{
-		filepath.Join(home, ".gemini", "antigravity"),
-		filepath.Join(home, ".gemini", "antigravity-cli"),
-		filepath.Join(home, ".gemini", "antigravity-ide"),
+	var roots []string
+	for _, gr := range geminiRoots {
+		roots = append(roots,
+			filepath.Join(gr, "antigravity"),
+			filepath.Join(gr, "antigravity-cli"),
+			filepath.Join(gr, "antigravity-ide"),
+		)
 	}
 
 	loadAntigravitySubagentsFromFS(roots, meta)
@@ -174,18 +211,21 @@ func LoadAntigravityMetadata(userHome string) *AntigravityMetadata {
 
 // LoadAntigravityConversationByID loads ~/.gemini/config/projects/*.json plus metadata for a single
 // conversation (and up to 8 parent hops) for fast live-hook enrichment.
-func LoadAntigravityConversationByID(userHome, conversationID string) *AntigravityMetadata {
-	meta := LoadAntigravityProjects(userHome)
-	home := strings.TrimSpace(userHome)
+func LoadAntigravityConversationByID(userHome, conversationID string, extraConfigDirs ...string) *AntigravityMetadata {
+	meta := LoadAntigravityProjects(userHome, extraConfigDirs...)
 	cid := strings.TrimSpace(conversationID)
-	if home == "" || cid == "" {
+	geminiRoots := antigravityGeminiRoots(userHome, extraConfigDirs...)
+	if len(geminiRoots) == 0 || cid == "" {
 		return meta
 	}
 
-	roots := []string{
-		filepath.Join(home, ".gemini", "antigravity"),
-		filepath.Join(home, ".gemini", "antigravity-cli"),
-		filepath.Join(home, ".gemini", "antigravity-ide"),
+	var roots []string
+	for _, gr := range geminiRoots {
+		roots = append(roots,
+			filepath.Join(gr, "antigravity"),
+			filepath.Join(gr, "antigravity-cli"),
+			filepath.Join(gr, "antigravity-ide"),
+		)
 	}
 
 	sqliteBin, sqlErr := exec.LookPath("sqlite3")

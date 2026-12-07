@@ -13,11 +13,19 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 )
 
 const (
+	consentPopupLogicalWidth   = 380
+	consentPopupLogicalHeight  = 276
+	consentWindowTitlePrefix   = "AgentReporter · 会话同步确认"
+	spiGetWorkArea             = 0x0030
+	swpNoActivate              = 0x0010
+	swpShowWindow              = 0x0040
+
 	wmNull           = 0x0000
 	wmDestroy        = 0x0002
 	wmCommand        = 0x0111
@@ -108,6 +116,12 @@ var (
 	procLoadIconW             = user32.NewProc("LoadIconW")
 	procSetTimer              = user32.NewProc("SetTimer")
 	procKillTimer             = user32.NewProc("KillTimer")
+	procSystemParametersInfoW = user32.NewProc("SystemParametersInfoW")
+	procSetWindowPos          = user32.NewProc("SetWindowPos")
+	procEnumWindows           = user32.NewProc("EnumWindows")
+	procGetWindowTextW        = user32.NewProc("GetWindowTextW")
+	procIsWindowVisible       = user32.NewProc("IsWindowVisible")
+	procGetDpiForWindow       = user32.NewProc("GetDpiForWindow")
 
 	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 
@@ -201,13 +215,23 @@ type iconInfo struct {
 	HbmColor uintptr
 }
 
+type winRect struct {
+	Left   int32
+	Top    int32
+	Right  int32
+	Bottom int32
+}
+
 var (
-	winCreateMu      sync.Mutex
-	winCtrlMu        sync.RWMutex
-	winControllers   = make(map[uintptr]*windowsController)
-	pendingCtrl      *windowsController
-	wndProcPtr       = syscall.NewCallback(winWndProc)
-	taskbarCreatedID uint32
+	winCreateMu       sync.Mutex
+	winCtrlMu         sync.RWMutex
+	winControllers    = make(map[uintptr]*windowsController)
+	pendingCtrl       *windowsController
+	wndProcPtr        = syscall.NewCallback(winWndProc)
+	findConsentMu     sync.Mutex
+	findConsentTarget uintptr
+	findConsentProc   = syscall.NewCallback(enumConsentWindowCallback)
+	taskbarCreatedID  uint32
 )
 
 type balloonPayload struct {
@@ -380,21 +404,115 @@ func (c *windowsController) PopupConsent(sessionKey, title, projectPath string) 
 	c.mu.Lock()
 	c.lastConsentKey = sessionKey
 	c.pendingBalloon = &balloonPayload{
-		title: "AgentReporter · 新会话待确认",
+		title: consentWindowTitlePrefix,
 		body:  body,
 	}
 	hwnd := c.hwnd
 	stopped := c.stopped
 	c.mu.Unlock()
 
-	if hwnd != 0 && !stopped {
+	if existing := findConsentWindow(); existing != 0 {
+		snapConsentHWNDToBottomRight(existing)
+		return
+	}
+
+	if hwnd != 0 && !stopped && findWindowsAppBrowser() == "" {
 		procPostMessageW.Call(hwnd, wmAppBalloon, 0, 0)
 	}
 
 	consentURL := buildConsentURL(c.localURL, c.localToken, sessionKey)
 	if consentURL != "" {
-		_ = c.OpenAppWindow(consentURL, 470, 390, true)
+		_ = c.OpenAppWindow(consentURL, consentPopupLogicalWidth, consentPopupLogicalHeight, true)
+		go func() {
+			for i := 0; i < 45; i++ {
+				if h := findConsentWindow(); h != 0 {
+					snapConsentHWNDToBottomRight(h)
+					time.Sleep(150 * time.Millisecond)
+					snapConsentHWNDToBottomRight(h)
+					return
+				}
+				time.Sleep(60 * time.Millisecond)
+			}
+		}()
 	}
+}
+
+func enumConsentWindowCallback(hwnd, lParam uintptr) uintptr {
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	var buf [256]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return 1
+	}
+	title := syscall.UTF16ToString(buf[:n])
+	if strings.Contains(title, consentWindowTitlePrefix) {
+		findConsentTarget = hwnd
+		return 0
+	}
+	return 1
+}
+
+func findConsentWindow() uintptr {
+	findConsentMu.Lock()
+	defer findConsentMu.Unlock()
+	findConsentTarget = 0
+	procEnumWindows.Call(findConsentProc, 0)
+	return findConsentTarget
+}
+
+func primaryWorkArea() (winRect, bool) {
+	var rc winRect
+	ret, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&rc)), 0)
+	if ret == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
+		return rc, false
+	}
+	return rc, true
+}
+
+func windowDPI(hwnd uintptr) int32 {
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		dpi, _, _ := procGetDpiForWindow.Call(hwnd)
+		if dpi >= 96 && dpi <= 480 {
+			return int32(dpi)
+		}
+	}
+	return 96
+}
+
+func snapConsentHWNDToBottomRight(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	rc, ok := primaryWorkArea()
+	if !ok {
+		return false
+	}
+	dpi := windowDPI(hwnd)
+	w := consentPopupLogicalWidth * dpi / 96
+	h := consentPopupLogicalHeight * dpi / 96
+	margin := int32(16) * dpi / 96
+	x := rc.Right - w - margin
+	if x < rc.Left {
+		x = rc.Left
+	}
+	y := rc.Bottom - h - margin
+	if y < rc.Top {
+		y = rc.Top
+	}
+	hwndTopMost := ^uintptr(0)
+	ret, _, _ := procSetWindowPos.Call(
+		hwnd,
+		hwndTopMost,
+		uintptr(x),
+		uintptr(y),
+		uintptr(w),
+		uintptr(h),
+		swpNoActivate|swpShowWindow,
+	)
+	return ret != 0
 }
 
 func (c *windowsController) OpenAppWindow(targetURL string, width, height int, floating bool) error {
@@ -415,7 +533,18 @@ func (c *windowsController) OpenAppWindow(targetURL string, width, height int, f
 			"--new-window",
 		}
 		if floating {
-			args = append(args, "--window-position=80,80")
+			posX, posY := int32(80), int32(80)
+			if rc, ok := primaryWorkArea(); ok {
+				posX = rc.Right - int32(width) - 16
+				if posX < rc.Left {
+					posX = rc.Left
+				}
+				posY = rc.Bottom - int32(height) - 16
+				if posY < rc.Top {
+					posY = rc.Top
+				}
+			}
+			args = append(args, fmt.Sprintf("--window-position=%d,%d", posX, posY))
 		}
 		cmd := exec.Command(browser, args...)
 		if err := cmd.Start(); err == nil {

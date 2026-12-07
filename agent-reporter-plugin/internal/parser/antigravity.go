@@ -173,12 +173,12 @@ func parseAntigravity(opts Options, rawEvent string, payload map[string]any, now
 	if userHome == "" {
 		userHome, _ = os.UserHomeDir()
 	}
-	if userHome != "" {
+	if userHome != "" || strings.TrimSpace(opts.AgentConfigDir) != "" {
 		var agMeta *AntigravityMetadata
 		if sessionID != "" {
-			agMeta = LoadAntigravityConversationByID(userHome, sessionID)
+			agMeta = LoadAntigravityConversationByID(userHome, sessionID, opts.AgentConfigDir)
 		} else if workspacePath != "" {
-			agMeta = LoadAntigravityProjects(userHome)
+			agMeta = LoadAntigravityProjects(userHome, opts.AgentConfigDir)
 		}
 		if agMeta != nil {
 			resolvedProj, resolvedMeta := agMeta.ResolveProject(sessionID, workspacePath)
