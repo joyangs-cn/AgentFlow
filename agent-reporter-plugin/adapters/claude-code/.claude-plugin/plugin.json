@@ -1,9 +1,0 @@
-{
-  "name": "model-reporter",
-  "version": "0.1.0",
-  "description": "Report Claude Code prompts, assistant turns, token usage, and project progress to AgentReporter.",
-  "author": {
-    "name": "AgentReporter"
-  },
-  "hooks": "./hooks/hooks.json"
-}

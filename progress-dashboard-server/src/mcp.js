@@ -391,6 +391,8 @@ function hydrateMcpShareUrls(data, baseUrl) {
   const mcpUrl = `${cleanBase}/mcp`;
   const patchPrompt = (text) =>
     text
+      .replaceAll('<AgentFlow 服务地址>/mcp', mcpUrl)
+      .replaceAll('<AgentFlow 服务地址>', cleanBase)
       .replaceAll('<AgentReporter 服务地址>/mcp', mcpUrl)
       .replaceAll('<AgentReporter 服务地址>', cleanBase);
   const patchArtifact = (art) => {
@@ -661,7 +663,7 @@ export function createMcpHandler(service) {
           tools: { listChanged: false }
         },
         serverInfo: {
-          name: 'agent-reporter-mcp',
+          name: 'agent-flow-mcp',
           version: VERSION
         }
       });

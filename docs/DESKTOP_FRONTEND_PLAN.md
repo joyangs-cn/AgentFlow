@@ -1,16 +1,16 @@
-# ModelReporter Desktop Frontend Architecture & Implementation Plan
+# AgentFlow Desktop Frontend Architecture & Implementation Plan
 
 ## 1. Overview
 
-ModelReporter Desktop Frontend adds a lightweight, cross-platform (macOS + Windows, with Linux fallback) local control center and real-time consent popup on top of `agent-reporter`.
+AgentFlow Desktop Frontend adds a lightweight, cross-platform (macOS + Windows, with Linux fallback) local collaboration workbench and privacy-first project consent popup on top of `agent-flow`.
 
 ### Design Goals
 - **Zero Electron / Zero External Runtime Bloat**:
   - Go local loopback HTTP + SSE server (`internal/gui`) serves an embedded vanilla HTML/CSS/JS SPA (`internal/gui/web` via `go:embed`), requiring no Node.js runtime or external CDN assets on user machines.
-  - **macOS**: Native Swift Cocoa + `WKWebView` menu bar app (`AgentReporter.app`, `LSUIElement = true` so no Dock icon clutters the desktop) with monochrome template menu bar icon, floating topmost `NSPanel` (`470x370`) for consent popups, and `1120x760` Control Center window.
-  - **Windows**: Pure Go (`CGO_ENABLED=0`) `agent-reporter-gui.exe` (`-H=windowsgui` subsystem, no console flash) using Win32 `Shell_NotifyIconW` system tray icon, native Win32 popup menu, balloon notifications, and Microsoft Edge/Chrome `--app=` chromeless floating/main windows.
+  - **macOS**: Native Swift Cocoa + `WKWebView` menu bar app (`AgentFlow.app`, `LSUIElement = true` so no Dock icon clutters the desktop) with monochrome template menu bar icon, floating topmost `NSPanel` (`470x370`) for consent popups, and `1120x760` Control Center window.
+  - **Windows**: Pure Go (`CGO_ENABLED=0`) `agent-flow-gui.exe` (`-H=windowsgui` subsystem, no console flash) using Win32 `Shell_NotifyIconW` system tray icon, native Win32 popup menu, balloon notifications, and Microsoft Edge/Chrome `--app=` chromeless floating/main windows.
 - **CLI Backward Compatibility**:
-  - When `policy.json` has `frontend_enabled: false` (or does not exist), `agent-reporter hook` preserves pure CLI automatic upload behavior.
+  - When `policy.json` has `frontend_enabled: false` (or does not exist), `agent-flow hook` preserves pure CLI automatic upload behavior.
   - Launching the desktop frontend initializes `policy.json` with `frontend_enabled: true`, `upload_mode: "ask"`, and `default_allow_project_box: true`.
 - **Privacy-First Synchronization**:
   - Every hook event is evaluated against local policy (`session_decisions` -> `paused_until` -> `upload_mode` -> `project_rules`).
@@ -22,10 +22,10 @@ ModelReporter Desktop Frontend adds a lightweight, cross-platform (macOS + Windo
 ## 2. Package & File Architecture
 
 ```text
-agent-reporter-plugin/
+agent-flow-plugin/
 ├── cmd/
-│   ├── agent-reporter/          # Unified CLI + `gui` subcommand (headless or tray)
-│   └── agent-reporter-gui/      # Windows GUI / Desktop launcher entrypoint (-H=windowsgui)
+│   ├── agent-flow/              # Unified CLI + `gui` subcommand (headless or tray)
+│   └── agent-flow-gui/          # Windows GUI / Desktop launcher entrypoint (-H=windowsgui)
 ├── internal/
 │   ├── redact/                  # Text() + TextWithTerms() literal & re: regex redaction
 │   ├── policy/                  # policy.json rules, pause state, pending hook staging & resolution
@@ -42,9 +42,9 @@ agent-reporter-plugin/
 │           ├── styles.css       # Light, crisp desktop design tokens & layout
 │           └── app.js           # Zero-dependency SPA controller, SSE client, state management
 └── macos/
-    ├── AgentReporterTray.swift  # NSStatusBar + WKWebView main window + floating NSPanel + SSE
-    ├── Info.plist               # LSUIElement=true, cn.modelpk.agent-reporter
-    └── build-macos-app.sh       # Builds & ad-hoc signs dist/AgentReporter.app & .zip
+    ├── AgentFlowTray.swift      # NSStatusBar + WKWebView main window + floating NSPanel + SSE
+    ├── Info.plist               # LSUIElement=true, cn.modelpk.agent-flow
+    └── build-macos-app.sh       # Builds & ad-hoc signs dist/AgentFlow.app & .dmg
 ```
 
 ---

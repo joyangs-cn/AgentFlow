@@ -2983,7 +2983,7 @@ export function openDatabase(dbPath, options = {}) {
     }
     if (row.expires_at <= new Date().toISOString()) {
       db.prepare("UPDATE cli_auth_requests SET status = 'expired' WHERE request_id = ?").run(id);
-      return { ok: false, status: 'expired', error: '授权请求已过期，请在终端重新运行 agent-reporter login' };
+      return { ok: false, status: 'expired', error: '授权请求已过期，请在终端重新运行 agent-flow login' };
     }
     if (row.status !== 'pending') {
       return { ok: false, status: row.status, error: '该授权请求已被处理或消费' };
@@ -4389,14 +4389,14 @@ export function openDatabase(dbPath, options = {}) {
     const sids = resolveShareSessionIds(share);
     const scopeHint =
       sids.length > 1 || share.share_scope === 'project' ? `（项目范围，共 ${sids.length} 个会话）` : '';
-    const endpoint = String(mcpUrl || '').trim() || '<AgentReporter 服务地址>/mcp';
-    const baseUrl = endpoint.endsWith('/mcp') ? endpoint.slice(0, -4) : '<AgentReporter 服务地址>';
+    const endpoint = String(mcpUrl || '').trim() || '<AgentFlow 服务地址>/mcp';
+    const baseUrl = endpoint.endsWith('/mcp') ? endpoint.slice(0, -4) : '<AgentFlow 服务地址>';
     const token = String(apiKey || '').trim() || '<你的个人 API Key (mr_pat_...)>';
     const header = [
-      '【AgentReporter MCP 调用配置】',
+      '【AgentFlow MCP 调用配置】',
       `- MCP 地址（Streamable HTTP）：${endpoint}`,
       `- 认证请求头：Authorization: Bearer ${token}`,
-      `- 调用方式：优先使用已配置的 agent-reporter MCP 工具；若未配置，请直接向上述 MCP 地址发送 POST 请求（JSON-RPC 2.0 tools/call，携带 Authorization: Bearer ${token} 与 Content-Type: application/json），或在 MCP 配置中添加该 serverUrl 与认证头。`
+      `- 调用方式：优先使用已配置的 agent-flow MCP 工具；若未配置，请直接向上述 MCP 地址发送 POST 请求（JSON-RPC 2.0 tools/call，携带 Authorization: Bearer ${token} 与 Content-Type: application/json），或在 MCP 配置中添加该 serverUrl 与认证头。`
     ].join('\n');
 
     const effectiveArtifacts =
@@ -4407,7 +4407,7 @@ export function openDatabase(dbPath, options = {}) {
         : [];
 
     if (effectiveArtifacts.length === 0) {
-      const body = `请调用 AgentReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；由于会话记录仅保存提问（prompt）与模型文本输出，若该分享后续追加或包含交付产物（artifacts / chain_artifacts），请一并调用 get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") 或通过下载地址获取；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
+      const body = `请调用 AgentFlow MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；由于会话记录仅保存提问（prompt）与模型文本输出，若该分享后续追加或包含交付产物（artifacts / chain_artifacts），请一并调用 get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") 或通过下载地址获取；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
       return `${header}\n\n${body}`;
     }
 
@@ -4425,7 +4425,7 @@ export function openDatabase(dbPath, options = {}) {
     }
 
     const body = [
-      `请调用 AgentReporter MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话。`,
+      `请调用 AgentFlow MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话。`,
       `由于会话记录仅保存提问（prompt）与模型文本输出，本次流转额外随附了 ${effectiveArtifacts.length} 个本地交付产物，请务必一并读取核对后再形成工作记忆：`,
       '',
       `【随附会话交付产物（共 ${effectiveArtifacts.length} 个）】`,

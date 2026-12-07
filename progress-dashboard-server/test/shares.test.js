@@ -356,7 +356,7 @@ test('Session sharing supports full PM -> Design -> Dev(subtree) -> PM+QA relay 
     assert.ok(share1.id.startsWith('shr_'));
     assert.equal(share1.stage, 'product');
     assert.equal(share1.stage_label, '产品规划');
-    assert.ok(share1.mcp_prompt.startsWith('【AgentReporter MCP 调用配置】'));
+    assert.ok(share1.mcp_prompt.startsWith('【AgentFlow MCP 调用配置】'));
     assert.ok(share1.mcp_prompt.includes(`${instance.url}/mcp`));
     assert.ok(share1.mcp_prompt.includes('Authorization: Bearer <你的个人 API Key (mr_pat_...)>'));
     assert.ok(share1.mcp_prompt.includes(`get_shared_session(share_id="${share1.id}")`));

@@ -1,7 +1,7 @@
 {
   "name": "progress-dashboard-server",
-  "version": "0.2.12",
-  "description": "AgentReporter progress dashboard server, REST API, and admin MCP server (zero external dependencies, Node.js v22 ESM + node:sqlite)",
+  "version": "0.2.13",
+  "description": "AgentFlow AI coding collaboration, session sharing, and team workflow server (zero external dependencies, Node.js v22 ESM + node:sqlite)",
   "type": "module",
   "private": true,
   "engines": {

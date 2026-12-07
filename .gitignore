@@ -1,5 +1,5 @@
 # Go build artifacts & test outputs
-agent-reporter-plugin/dist/
+agent-flow-plugin/dist/
 *.exe
 *.test
 *.out

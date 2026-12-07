@@ -111,7 +111,10 @@ const el = {
   publicShareContent: document.getElementById("public-share-content"),
   btnOpenLogin: document.getElementById("btn-open-login"),
   btnHeroLogin: document.getElementById("btn-hero-login"),
+  btnFooterLogin: document.getElementById("btn-footer-login"),
   landingPrimaryDownload: document.getElementById("landing-primary-download"),
+  landingPrimaryDownloadLabel: document.getElementById("landing-primary-download-label"),
+  landingPrimaryMeta: document.getElementById("landing-primary-meta"),
   landingLinuxCliCmd: document.getElementById("landing-linux-cli-cmd"),
 
   appShell: document.getElementById("app-shell"),
@@ -580,38 +583,166 @@ function getLandingServerUrl() {
   return window.location.origin;
 }
 
+let landingManifestLoaded = false;
+
+function formatBinarySizeMb(bytes) {
+  const num = Number(bytes);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+async function hydrateLandingManifest() {
+  if (landingManifestLoaded) return;
+  landingManifestLoaded = true;
+  try {
+    const res = await fetch("/downloads/manifest.json", {
+      headers: { Accept: "application/json" }
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const version = String(data?.version || "").trim();
+    if (version) {
+      const normalized = version.startsWith("v") ? version : `v${version}`;
+      document.querySelectorAll("[data-lp-version]").forEach((node) => {
+        node.textContent = normalized;
+      });
+    }
+    const binaries = data?.binaries || {};
+    const sizeLabels = {
+      "macos-dmg": "macOS 12+",
+      "windows-amd64": "Windows x64",
+      "linux-amd64": "linux-amd64"
+    };
+    Object.entries(sizeLabels).forEach(([key, prefix]) => {
+      const info = binaries[key];
+      const formatted = formatBinarySizeMb(info?.size);
+      if (!formatted) return;
+      document.querySelectorAll(`[data-dl-size="${key}"]`).forEach((node) => {
+        node.textContent = `${prefix} · ${formatted}`;
+      });
+    });
+  } catch {
+    // 静默降级为页面静态版本号与系统说明
+  }
+}
+
+function setLandingPrimaryLabel(text) {
+  if (el.landingPrimaryDownloadLabel) {
+    el.landingPrimaryDownloadLabel.textContent = text;
+  } else if (el.landingPrimaryDownload) {
+    el.landingPrimaryDownload.textContent = text;
+  }
+}
+
 function renderLandingDownloads() {
   const os = detectClientOs();
   if (el.landingPrimaryDownload) {
     if (os === "windows") {
-      el.landingPrimaryDownload.href = "/downloads/AgentReporter-windows-amd64.exe";
+      el.landingPrimaryDownload.href = "/downloads/AgentFlow-windows-amd64.exe";
       el.landingPrimaryDownload.setAttribute("download", "");
-      el.landingPrimaryDownload.textContent = "下载 Windows 客户端 (.exe)";
+      setLandingPrimaryLabel("下载 Windows 客户端 (.exe)");
+      if (el.landingPrimaryMeta) {
+        el.landingPrimaryMeta.textContent = "Windows 10 / 11 (x64) · 原生系统托盘应用";
+      }
     } else if (os === "linux") {
       el.landingPrimaryDownload.href = "#landing-downloads";
       el.landingPrimaryDownload.removeAttribute("download");
-      el.landingPrimaryDownload.textContent = "下载 Linux CLI";
+      setLandingPrimaryLabel("下载 Linux CLI");
+      if (el.landingPrimaryMeta) {
+        el.landingPrimaryMeta.textContent = "Linux x86_64 · 零依赖单文件 CLI";
+      }
     } else {
-      el.landingPrimaryDownload.href = "/downloads/AgentReporter-macos.dmg";
+      el.landingPrimaryDownload.href = "/downloads/AgentFlow-macos.dmg";
       el.landingPrimaryDownload.setAttribute("download", "");
-      el.landingPrimaryDownload.textContent = "下载 macOS 客户端 (.dmg)";
+      setLandingPrimaryLabel("下载 macOS 客户端 (.dmg)");
+      if (el.landingPrimaryMeta) {
+        el.landingPrimaryMeta.textContent = "Universal 通用镜像 · Apple Silicon & Intel";
+      }
     }
   }
+  document.querySelectorAll("#landing-downloads .lp-download-card[data-platform]").forEach((card) => {
+    card.classList.toggle("is-recommended", card.dataset.platform === os);
+  });
   if (el.landingLinuxCliCmd) {
     const serverUrl = getLandingServerUrl();
     el.landingLinuxCliCmd.textContent = [
-      `curl -fsSL ${serverUrl}/downloads/agent-reporter-linux-amd64 -o agent-reporter && chmod +x agent-reporter`,
-      "./agent-reporter install --targets all && ./agent-reporter login"
+      `curl -fsSL ${serverUrl}/downloads/agent-flow-linux-amd64 -o agent-flow && chmod +x agent-flow`,
+      "./agent-flow install --targets all && ./agent-flow login"
     ].join("\n");
   }
+  hydrateLandingManifest();
+}
+
+function initLandingInteractions() {
+  if (el.btnFooterLogin) {
+    el.btnFooterLogin.addEventListener("click", () => openLoginModal());
+  }
+
+  const tabs = document.querySelectorAll("[data-showcase-tab]");
+  const panels = document.querySelectorAll("[data-showcase-panel]");
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const target = tab.dataset.showcaseTab;
+      tabs.forEach((t) => {
+        const active = t.dataset.showcaseTab === target;
+        t.classList.toggle("is-active", active);
+        t.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      panels.forEach((panel) => {
+        panel.classList.toggle("is-active", panel.dataset.showcasePanel === target);
+      });
+    });
+  });
+
+  const statusEl = document.getElementById("lp-showcase-status");
+  const switchBtns = document.querySelectorAll("[data-showcase-switch]");
+  const updateSwitchCount = () => {
+    if (!statusEl || switchBtns.length === 0) return;
+    let enabled = 0;
+    switchBtns.forEach((btn) => {
+      if (btn.classList.contains("is-on")) enabled += 1;
+    });
+    statusEl.textContent = `已连接云端 · ${enabled} 工具已接入`;
+  };
+  switchBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextOn = !btn.classList.contains("is-on");
+      btn.classList.toggle("is-on", nextOn);
+      btn.setAttribute("aria-pressed", nextOn ? "true" : "false");
+      updateSwitchCount();
+    });
+  });
+
+  const consentControls = document.getElementById("lp-consent-controls");
+  const consentFeedback = document.getElementById("lp-consent-feedback");
+  const consentFeedbackText = document.getElementById("lp-consent-feedback-text");
+  document.querySelectorAll("[data-consent-demo]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (!consentControls || !consentFeedback) return;
+      const action = btn.dataset.consentDemo;
+      if (action === "reset") {
+        consentFeedback.classList.add("is-hidden");
+        consentControls.classList.remove("is-hidden");
+        return;
+      }
+      if (consentFeedbackText) {
+        consentFeedbackText.innerHTML =
+          action === "allow"
+            ? "<strong>✓ 已加入协作项目</strong> · 后续可随时生成外链或接力"
+            : "<strong>已留在本地</strong> · 未同步此会话";
+      }
+      consentControls.classList.add("is-hidden");
+      consentFeedback.classList.remove("is-hidden");
+    });
+  });
 }
 
 function renderGuideView() {
   if (el.guideLinuxCliCmd) {
     const serverUrl = getServerOrigin();
     el.guideLinuxCliCmd.textContent = [
-      `curl -fsSL ${serverUrl}/downloads/agent-reporter-linux-amd64 -o agent-reporter && chmod +x agent-reporter`,
-      "./agent-reporter --help"
+      `curl -fsSL ${serverUrl}/downloads/agent-flow-linux-amd64 -o agent-flow && chmod +x agent-flow`,
+      "./agent-flow --help"
     ].join("\n");
   }
 }
@@ -864,7 +995,7 @@ async function showPublicSharePage(token) {
             ${renderSessionTurnsHtml(events)}
           </section>`;
 
-    document.title = `${link.title || sess.title || "会话分享"} · AgentReporter`;
+    document.title = `${link.title || sess.title || "会话分享"} · AgentFlow`;
 
     el.publicShareContent.innerHTML = `
       <section class="panel public-share-hero-card">
@@ -1038,11 +1169,11 @@ async function openCliAuthModal() {
       el.cliAuthCodeDisplay.textContent = meta.user_code;
     }
     if (meta?.status !== "pending") {
-      setCliAuthError("该终端授权请求已过期或已完成，请在终端重新执行 agent-reporter login");
+      setCliAuthError("该终端授权请求已过期或已完成，请在终端重新执行 agent-flow login");
       el.btnCliApprove.disabled = true;
     }
   } catch (err) {
-    setCliAuthError(err.message || "授权请求不存在或已过期，请在终端重新执行 agent-reporter login");
+    setCliAuthError(err.message || "授权请求不存在或已过期，请在终端重新执行 agent-flow login");
     el.btnCliApprove.disabled = true;
   }
 }
@@ -2815,9 +2946,9 @@ async function loadDashboard() {
     if (dbEvents === 0 || totalEventsInWindow === 0) {
       el.emptyOnboarding.classList.remove("is-hidden");
       if (dbEvents === 0) {
-        el.onboardingTitle.textContent = "数据库暂无 AI 协作上报记录";
+        el.onboardingTitle.textContent = "团队空间暂无协作归档记录";
         el.onboardingDesc.textContent =
-          "系统已就绪，但尚无开发者的智能体上报事件。请前往「客户端下载」安装 AgentReporter 客户端完成浏览器一键登录与工具开关开启：";
+          "系统已就绪。请前往「客户端下载」安装 AgentFlow 客户端完成浏览器一键登录并按项目开启协作归档：";
       } else if (state.departmentId || state.department || state.employeeId || state.model) {
         el.onboardingTitle.textContent = "当前筛选条件下暂无上报记录";
         el.onboardingDesc.textContent = "您可以调整部门/成员、日期范围或模型筛选条件，或点击上方“重置”查看全部记录：";
@@ -2899,6 +3030,7 @@ function bindEvents() {
   el.btnOpenLogin.addEventListener("click", () => openLoginModal());
   el.btnHeroLogin.addEventListener("click", () => openLoginModal());
   el.btnLoginClose.addEventListener("click", closeModals);
+  initLandingInteractions();
 
   document.querySelectorAll(".btn-copy-cmd").forEach((btn) => {
     btn.addEventListener("click", () => {

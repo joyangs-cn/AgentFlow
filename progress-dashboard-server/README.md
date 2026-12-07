@@ -1,6 +1,6 @@
-# Progress Dashboard Server
+# AgentFlow Collaboration Server
 
-AgentReporter 团队级 AI 编程效能与项目进度分析服务端：集成 SQLite 事件存储、REST API、静态管理看板（`public/`）以及支持 Streamable HTTP 与 Stdio 的 MCP Server。
+AgentFlow 团队级 AI 编程会话协作与分享服务端：集成 SQLite 事件存储、REST API、静态协作空间（`public/`）以及支持 Streamable HTTP 与 Stdio 的 MCP Server。
 
 - **运行环境**：Node.js >= 22.0.0（ESM + 内置 `node:sqlite` `DatabaseSync` WAL 模式）
 - **零外部依赖**：无需 `npm install`，开箱即用

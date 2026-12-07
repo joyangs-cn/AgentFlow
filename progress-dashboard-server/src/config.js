@@ -6,7 +6,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const PACKAGE_ROOT = path.resolve(__dirname, '..');
-export const VERSION = '0.2.12';
+export const VERSION = '0.2.13';
 
 /**
  * Per-1M-token USD pricing table for cost estimation.

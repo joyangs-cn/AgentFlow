@@ -253,9 +253,9 @@ test('Remote sessions API: list, detail, filtering, subagent folding, and RBAC/m
   const dbPath = path.join(dir, 'test.db');
   const downloadsDir = path.join(dir, 'downloads');
   fs.mkdirSync(downloadsDir, { recursive: true });
-  fs.writeFileSync(path.join(downloadsDir, 'AgentReporter-macos.dmg'), Buffer.from('mac-dmg'));
-  fs.writeFileSync(path.join(downloadsDir, 'AgentReporter-windows-amd64.exe'), Buffer.from('win-gui'));
-  fs.writeFileSync(path.join(downloadsDir, 'agent-reporter-linux-amd64'), Buffer.from('linux-cli'));
+  fs.writeFileSync(path.join(downloadsDir, 'AgentFlow-macos.dmg'), Buffer.from('mac-dmg'));
+  fs.writeFileSync(path.join(downloadsDir, 'AgentFlow-windows-amd64.exe'), Buffer.from('win-gui'));
+  fs.writeFileSync(path.join(downloadsDir, 'agent-flow-linux-amd64'), Buffer.from('linux-cli'));
 
   const instance = await startServer({
     port: 0,
@@ -275,18 +275,18 @@ test('Remote sessions API: list, detail, filtering, subagent folding, and RBAC/m
     // Verify restricted 3-platform DOWNLOAD_PLATFORMS entries in /downloads/manifest.json
     const manifestRes = await apiJson(instance.url, '/downloads/manifest.json');
     assert.equal(manifestRes.status, 200);
-    assert.equal(manifestRes.body.version, '0.2.12');
+    assert.equal(manifestRes.body.version, '0.2.13');
     assert.deepEqual(Object.keys(manifestRes.body.binaries).sort(), [
       'linux-amd64',
       'macos-dmg',
       'windows-amd64'
     ]);
-    assert.equal(manifestRes.body.binaries['macos-dmg']?.filename, 'AgentReporter-macos.dmg');
+    assert.equal(manifestRes.body.binaries['macos-dmg']?.filename, 'AgentFlow-macos.dmg');
     assert.equal(
       manifestRes.body.binaries['windows-amd64']?.filename,
-      'AgentReporter-windows-amd64.exe'
+      'AgentFlow-windows-amd64.exe'
     );
-    assert.equal(manifestRes.body.binaries['linux-amd64']?.filename, 'agent-reporter-linux-amd64');
+    assert.equal(manifestRes.body.binaries['linux-amd64']?.filename, 'agent-flow-linux-amd64');
 
     // Unauthenticated /api/v1/sessions must fail with 401
     const unauth = await apiJson(instance.url, '/api/v1/sessions');

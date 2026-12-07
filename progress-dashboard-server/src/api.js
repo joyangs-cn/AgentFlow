@@ -364,6 +364,8 @@ function resolveShareMcpPrompts(payload, req, config) {
   const mcpUrl = `${baseUrl}/mcp`;
   const patchPromptText = (text) =>
     text
+      .replaceAll('<AgentFlow 服务地址>/mcp', mcpUrl)
+      .replaceAll('<AgentFlow 服务地址>', baseUrl)
       .replaceAll('<AgentReporter 服务地址>/mcp', mcpUrl)
       .replaceAll('<AgentReporter 服务地址>', baseUrl);
   const patchArtifact = (art) => {
@@ -461,22 +463,22 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.claude.json 或项目根目录 .mcp.json',
         http: {
           mcpServers: {
-            'agent-reporter': httpConfig
+            'agent-flow': httpConfig
           }
         },
         stdio: {
           mcpServers: {
-            'agent-reporter': stdioConfig
+            'agent-flow': stdioConfig
           }
         },
-        cli_command: `claude mcp add --transport http agent-reporter ${mcpUrl}`
+        cli_command: `claude mcp add --transport http agent-flow ${mcpUrl}`
       },
       antigravity: {
         name: 'Antigravity',
         config_file: '~/.gemini/antigravity/mcp_config.json',
         http: {
           mcpServers: {
-            'agent-reporter': {
+            'agent-flow': {
               serverUrl: mcpUrl,
               ...(authHeaders ? { headers: authHeaders } : {})
             }
@@ -484,7 +486,7 @@ function buildMcpConfigPayload(req, config) {
         },
         stdio: {
           mcpServers: {
-            'agent-reporter': stdioConfig
+            'agent-flow': stdioConfig
           }
         }
       },
@@ -493,22 +495,22 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.codex/config.toml',
         http: {
           mcp_servers: {
-            'agent-reporter': {
+            'agent-flow': {
               url: mcpUrl
             }
           }
         },
         stdio: {
           mcp_servers: {
-            'agent-reporter': stdioConfig
+            'agent-flow': stdioConfig
           }
         },
         toml_snippet: [
-          '[mcp_servers.agent-reporter]',
+          '[mcp_servers.agent-flow]',
           `url = "${mcpUrl}"`,
           '',
           '# 或使用本地 stdio 模式:',
-          '# [mcp_servers.agent-reporter]',
+          '# [mcp_servers.agent-flow]',
           '# command = "node"',
           `# args = ["--no-warnings", "${stdioScriptPath}"]`
         ].join('\n')
@@ -518,7 +520,7 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.cursor/mcp.json',
         http: {
           mcpServers: {
-            'agent-reporter': {
+            'agent-flow': {
               url: mcpUrl,
               ...(authHeaders ? { headers: authHeaders } : {})
             }
@@ -526,7 +528,7 @@ function buildMcpConfigPayload(req, config) {
         },
         stdio: {
           mcpServers: {
-            'agent-reporter': stdioConfig
+            'agent-flow': stdioConfig
           }
         }
       },
@@ -535,12 +537,12 @@ function buildMcpConfigPayload(req, config) {
         config_file: '~/.codebuddy/mcp.json',
         http: {
           mcpServers: {
-            'agent-reporter': httpConfig
+            'agent-flow': httpConfig
           }
         },
         stdio: {
           mcpServers: {
-            'agent-reporter': stdioConfig
+            'agent-flow': stdioConfig
           }
         }
       }
@@ -636,33 +638,45 @@ function serveStaticFile(req, res, pathname, publicDir) {
 }
 
 const DOWNLOAD_PLATFORMS = [
-  { key: 'macos-dmg', filename: 'AgentReporter-macos.dmg' },
-  { key: 'windows-amd64', filename: 'AgentReporter-windows-amd64.exe' },
-  { key: 'linux-amd64', filename: 'agent-reporter-linux-amd64' }
+  { key: 'macos-dmg', filename: 'AgentFlow-macos.dmg' },
+  { key: 'windows-amd64', filename: 'AgentFlow-windows-amd64.exe' },
+  { key: 'linux-amd64', filename: 'agent-flow-linux-amd64' }
 ];
+
+const LEGACY_DOWNLOAD_ALIASES = {
+  'AgentReporter-macos.dmg': 'AgentFlow-macos.dmg',
+  'AgentReporter-windows-amd64.exe': 'AgentFlow-windows-amd64.exe',
+  'agent-reporter-linux-amd64': 'agent-flow-linux-amd64'
+};
 
 const manifestHashCache = new Map();
 
 function resolveDownloadBinary(filename, config) {
   const searchDirs = [
     config.downloadsDir,
-    path.resolve(config.packageRoot, '..', 'agent-reporter-plugin', 'dist')
+    path.resolve(config.packageRoot, '..', 'agent-flow-plugin', 'dist')
   ];
+  const candidateNames = [filename];
+  if (LEGACY_DOWNLOAD_ALIASES[filename]) {
+    candidateNames.push(LEGACY_DOWNLOAD_ALIASES[filename]);
+  }
 
-  for (const dir of searchDirs) {
-    if (!dir) continue;
-    const resolvedDir = path.resolve(dir);
-    const candidate = path.resolve(resolvedDir, filename);
-    if (candidate !== resolvedDir && !candidate.startsWith(resolvedDir + path.sep)) {
-      continue;
-    }
-    try {
-      const st = fs.statSync(candidate);
-      if (st.isFile()) {
-        return { filePath: candidate, stat: st };
+  for (const name of candidateNames) {
+    for (const dir of searchDirs) {
+      if (!dir) continue;
+      const resolvedDir = path.resolve(dir);
+      const candidate = path.resolve(resolvedDir, name);
+      if (candidate !== resolvedDir && !candidate.startsWith(resolvedDir + path.sep)) {
+        continue;
       }
-    } catch {
-      // Try next directory
+      try {
+        const st = fs.statSync(candidate);
+        if (st.isFile()) {
+          return { filePath: candidate, stat: st };
+        }
+      } catch {
+        // Try next directory
+      }
     }
   }
   return null;

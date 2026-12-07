@@ -4,7 +4,7 @@ import { openDatabase } from './db.js';
 import { createMcpHandler } from './mcp.js';
 
 function logStderr(message) {
-  process.stderr.write(`[agent-reporter-mcp] ${message}\n`);
+  process.stderr.write(`[agent-flow-mcp] ${message}\n`);
 }
 
 function createRemoteService(serverUrl, adminApiKey) {

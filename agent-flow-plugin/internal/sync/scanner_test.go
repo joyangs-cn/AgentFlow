@@ -1,0 +1,593 @@
+package sync
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/model"
+	"modelreporter/agent-flow/internal/policy"
+	"modelreporter/agent-flow/internal/queue"
+	"modelreporter/agent-flow/internal/state"
+)
+
+func TestScanLocalSessionsAllFiveAgentsAndFilters(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+
+	// 1. Claude Code (2 turns, 1 synced in state.Store -> partial)
+	claudePath := filepath.Join(userHome, ".claude", "projects", "repo-alpha", "cl-1.jsonl")
+	writeFile(t, claudePath, strings.Join([]string{
+		`{"type":"ai-title","aiTitle":"Alpha Auth Fix","sessionId":"cl-1"}`,
+		`{"type":"user","sessionId":"cl-1","cwd":"/work/alpha","timestamp":"2026-12-03T10:00:00Z","message":{"content":"Fix login with acme-secret-token"}}`,
+		`{"type":"assistant","timestamp":"2026-12-03T10:01:00Z","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":100,"output_tokens":50},"content":[{"type":"text","text":"Fixed login"},{"type":"tool_use","name":"Edit","input":{"file_path":"auth.go"}}]}}`,
+		`{"type":"user","sessionId":"cl-1","cwd":"/work/alpha","timestamp":"2026-12-04T09:00:00Z","message":{"content":"Add unit tests"}}`,
+		`{"type":"assistant","timestamp":"2026-12-04T09:02:00Z","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":120,"output_tokens":60},"content":[{"type":"text","text":"Added tests"}]}}`,
+	}, "\n")+"\n")
+
+	// 2. Codex JSONL (Nov 29 - outside Dec 2..Dec 4 window, inside 30-day window)
+	codexPath := filepath.Join(userHome, ".codex", "sessions", "2026", "11", "29", "rollout-cx-1.jsonl")
+	writeFile(t, codexPath, strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-1","cwd":"/work/beta"}}`,
+		`{"type":"event_msg","timestamp":"2026-11-29T10:00:00Z","payload":{"type":"user_message","message":"Build beta CLI"}}`,
+		`{"type":"event_msg","timestamp":"2026-11-29T10:01:00Z","payload":{"type":"agent_message","message":"Built beta CLI"}}`,
+		`{"type":"event_msg","timestamp":"2026-11-29T10:01:01Z","payload":{"type":"token_count","info":{"model":"gpt-5-codex","total_token_usage":{"input_tokens":300,"output_tokens":80,"total_tokens":380}}}}`,
+	}, "\n")+"\n")
+
+	// 3. Antigravity
+	agyPath := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-1", ".system_generated", "logs", "transcript.jsonl")
+	writeFile(t, agyPath, strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-12-03T12:00:00Z","cwd":"/work/gamma","content":"Refactor gamma"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-03T12:01:00Z","status":"DONE","model":"gemini-2.5-pro","input_tokens":200,"output_tokens":70,"content":"Refactored gamma"}`,
+	}, "\n")+"\n")
+
+	// 4. WorkBuddy
+	wbPath := filepath.Join(userHome, ".workbuddy", "projects", "delta", "wb-1.jsonl")
+	writeFile(t, wbPath, strings.Join([]string{
+		`{"type":"message","role":"user","sessionId":"wb-1","cwd":"/work/delta","timestamp":"2026-12-04T08:00:00Z","content":[{"type":"input_text","text":"<user_query>Draft delta spec</user_query>"}]}`,
+		`{"type":"message","role":"assistant","timestamp":"2026-12-04T08:01:00Z","providerData":{"messageId":"m1","model":"glm-5.4","rawUsage":{"prompt_tokens":150,"completion_tokens":50,"total_tokens":200}},"content":[{"type":"output_text","text":"Drafted spec"}]}`,
+	}, "\n")+"\n")
+
+	// 5. Cursor
+	cursorPath := filepath.Join(userHome, ".cursor", "projects", "epsilon", "agent-transcripts", "cur-1.jsonl")
+	writeFile(t, cursorPath, strings.Join([]string{
+		`{"type":"user","session_id":"cur-1","cwd":"/work/epsilon","timestamp":"2026-12-02T14:00:00Z","text":"Check epsilon"}`,
+		`{"type":"assistant","timestamp":"2026-12-02T14:01:00Z","model":"claude-3.7-sonnet","input_tokens":90,"output_tokens":30,"text":"Checked epsilon"}`,
+	}, "\n")+"\n")
+
+	// Mark claude-code:cl-1 as partial (1/2 turns synced) and antigravity:ag-1 as synced (1/1)
+	stStore, err := state.NewStore(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stStore.Save(model.AgentClaude, "cl-1", state.SessionState{TurnCount: 1, TranscriptPath: claudePath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stStore.Save(model.AgentAntigravity, "ag-1", state.SessionState{TurnCount: 1, TranscriptPath: agyPath}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Policy: frontend ask mode, allow /work/gamma, mark cursor:cur-1 deleted remote
+	pol := policy.Policy{
+		FrontendEnabled: true,
+		UploadMode:      policy.ModeAsk,
+		ProjectRules: []policy.ProjectRule{
+			{Path: "/work/gamma", ProjectKey: "gamma", Decision: policy.DecisionAllow},
+		},
+	}
+	policy.MarkSessionsDeletedRemote(&pol, []string{"cursor:cur-1"}, now)
+	if err := policy.Save(homeDir, pol); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{
+		Employee: model.Employee{ID: "emp-1", Name: "Tester"},
+	}
+
+	// Scan 30 days -> all 5 agents appear
+	res30, err := ScanLocalSessions(ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   cfg,
+		Days:     30,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ScanLocalSessions(30d) failed: %v", err)
+	}
+	if res30.Total != 5 {
+		t.Fatalf("expected 5 sessions across 5 agents, got %d: %+v", res30.Total, res30.Sessions)
+	}
+	for _, ag := range []model.AgentType{model.AgentClaude, model.AgentCodex, model.AgentAntigravity, model.AgentWorkBuddy, model.AgentCursor} {
+		if res30.ByAgent[string(ag)] != 1 {
+			t.Fatalf("expected ByAgent[%s]=1, got %+v", ag, res30.ByAgent)
+		}
+	}
+
+	byKey := make(map[string]LocalSessionItem)
+	for _, s := range res30.Sessions {
+		byKey[s.SessionKey] = s
+	}
+	if s := byKey["claude-code:cl-1"]; s.SyncStatus != "partial" || s.SyncedTurns != 1 || s.TurnCount != 2 || s.PolicyDecision != "ask" || s.Title != "Alpha Auth Fix" {
+		t.Fatalf("unexpected claude item: %+v", s)
+	}
+	if s := byKey["antigravity:ag-1"]; s.SyncStatus != "synced" || s.SyncedTurns != 1 || s.PolicyDecision != "allow" {
+		t.Fatalf("unexpected antigravity item: %+v", s)
+	}
+	if s := byKey["cursor:cur-1"]; s.SyncStatus != "unsynced" || s.PolicyDecision != "deny" {
+		t.Fatalf("unexpected cursor item: %+v", s)
+	}
+
+	// Scan explicit StartDate/EndDate inclusive window (2026-12-02 .. 2026-12-04) -> excludes Nov 29 codex
+	resWindow, err := ScanLocalSessions(ScanOptions{
+		HomeDir:   homeDir,
+		UserHome:  userHome,
+		Config:    cfg,
+		StartDate: "2026-12-02",
+		EndDate:   "2026-12-04",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ScanLocalSessions(date window) failed: %v", err)
+	}
+	if resWindow.Total != 4 || resWindow.StartDate != "2026-12-02" || resWindow.EndDate != "2026-12-04" || resWindow.Days != 3 {
+		t.Fatalf("unexpected date-window result: %+v", resWindow)
+	}
+
+	// Query + Project filters
+	resFiltered, err := ScanLocalSessions(ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   cfg,
+		Days:     30,
+		Project:  "delta",
+		Query:    "spec",
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resFiltered.Total != 1 || resFiltered.Sessions[0].SessionKey != "workbuddy:wb-1" {
+		t.Fatalf("unexpected filtered result: %+v", resFiltered)
+	}
+}
+
+func TestPreviewAndSyncSelectedSessions(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+
+	claudePath := filepath.Join(userHome, ".claude", "projects", "repo-a", "cl-sel.jsonl")
+	writeFile(t, claudePath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-sel","cwd":"/work/repo-a","timestamp":"2026-12-04T10:00:00Z","message":{"content":"Use internal-host.local with sk-ant-api03-1234567890abcdef"}}`,
+		`{"type":"assistant","timestamp":"2026-12-04T10:01:00Z","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":50,"output_tokens":20},"content":[{"type":"text","text":"Connected to internal-host.local"}]}}`,
+	}, "\n")+"\n")
+
+	cursorPath := filepath.Join(userHome, ".cursor", "projects", "repo-b", "agent-transcripts", "cur-unsel.jsonl")
+	writeFile(t, cursorPath, strings.Join([]string{
+		`{"type":"user","session_id":"cur-unsel","cwd":"/work/repo-b","timestamp":"2026-12-04T11:00:00Z","text":"Unselected session"}`,
+		`{"type":"assistant","timestamp":"2026-12-04T11:01:00Z","model":"gpt-4o","input_tokens":30,"output_tokens":10,"text":"Reply"}`,
+	}, "\n")+"\n")
+
+	// Pre-mark claude-code:cl-sel as DeletedRemote=true; SyncSelectedSessions must reset it to DecisionAllow & DeletedRemote=false.
+	var pol policy.Policy
+	pol.FrontendEnabled = true
+	pol.UploadMode = policy.ModeAsk
+	policy.MarkSessionsDeletedRemote(&pol, []string{"claude-code:cl-sel"}, now.Add(-1*time.Hour))
+	if err := policy.Save(homeDir, pol); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   config.Config{Employee: model.Employee{ID: "emp-1", Name: "Tester"}},
+		Days:     7,
+		Now:      func() time.Time { return now },
+	}
+
+	preview, err := PreviewLocalSession(opts, "claude-code:cl-sel", []string{"internal-host.local"})
+	if err != nil {
+		t.Fatalf("PreviewLocalSession failed: %v", err)
+	}
+	if len(preview.Turns) != 1 {
+		t.Fatalf("expected 1 turn in preview, got %d", len(preview.Turns))
+	}
+	if strings.Contains(preview.Turns[0].Prompt, "internal-host.local") || strings.Contains(preview.Turns[0].Prompt, "sk-ant-api03") {
+		t.Fatalf("expected preview prompt redacted: %q", preview.Turns[0].Prompt)
+	}
+	if strings.Contains(preview.Turns[0].ResponseSummary, "internal-host.local") {
+		t.Fatalf("expected preview response redacted: %q", preview.Turns[0].ResponseSummary)
+	}
+
+	// Sync ONLY claude-code:cl-sel
+	sum, err := SyncSelectedSessions(SyncSelectedOptions{
+		ScanOptions:       opts,
+		SessionKeys:       []string{"claude-code:cl-sel"},
+		CustomRedactTerms: []string{"internal-host.local"},
+	})
+	if err != nil {
+		t.Fatalf("SyncSelectedSessions failed: %v", err)
+	}
+	if sum.SessionsScanned != 1 || sum.TurnsParsed != 1 || sum.EventsQueued != 1 {
+		t.Fatalf("unexpected selective sync summary: %+v", sum)
+	}
+
+	q, err := queue.New(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := q.List()
+	if err != nil || len(items) != 1 {
+		t.Fatalf("expected 1 queued item, got %d err=%v", len(items), err)
+	}
+	if items[0].Event.SessionID != "cl-sel" || !strings.HasPrefix(items[0].Event.EventUID, "sync_") {
+		t.Fatalf("unexpected queued event: %+v", items[0].Event)
+	}
+	if strings.Contains(items[0].Event.Prompt, "internal-host.local") || strings.Contains(items[0].Event.ResponseSummary, "internal-host.local") {
+		t.Fatalf("custom redact term leaked in queued event: %+v", items[0].Event)
+	}
+
+	// Verify state.Store updated ONLY for claude-code:cl-sel, NOT cursor:cur-unsel
+	stStore, _ := state.NewStore(homeDir)
+	stSel, _ := stStore.Load(model.AgentClaude, "cl-sel")
+	stUnsel, _ := stStore.Load(model.AgentCursor, "cur-unsel")
+	if stSel.TurnCount != 1 || stSel.TranscriptOffset == 0 {
+		t.Fatalf("expected selected session state updated, got %+v", stSel)
+	}
+	if stUnsel.TurnCount != 0 || stUnsel.TranscriptOffset != 0 {
+		t.Fatalf("expected unselected session state untouched, got %+v", stUnsel)
+	}
+
+	// Verify policy decision updated to Allow and DeletedRemote=false
+	updatedPol, err := policy.LoadFrom(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sd := updatedPol.SessionDecisions["claude-code:cl-sel"]
+	if sd.Decision != policy.DecisionAllow || sd.DeletedRemote {
+		t.Fatalf("expected claude-code:cl-sel decision allow & deleted_remote=false, got %+v", sd)
+	}
+
+	// Re-scan shows cl-sel synced and cur-unsel unsynced
+	resAfter, err := ScanLocalSessions(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range resAfter.Sessions {
+		switch s.SessionKey {
+		case "claude-code:cl-sel":
+			if s.SyncStatus != "synced" || s.PolicyDecision != "allow" {
+				t.Fatalf("expected synced/allow after selective sync, got %+v", s)
+			}
+		case "cursor:cur-unsel":
+			if s.SyncStatus != "unsynced" {
+				t.Fatalf("expected cur-unsel still unsynced, got %+v", s)
+			}
+		}
+	}
+}
+
+func TestScanLocalSessionsCodexSQLiteAndDateWindow(t *testing.T) {
+	sqliteBin, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 CLI not available")
+	}
+
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+
+	ws := filepath.Join(userHome, "git", "proj-sql")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDB := filepath.Join(userHome, ".codex", "state_5.sqlite")
+	if err := os.MkdirAll(filepath.Dir(stateDB), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tsOld := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).Unix()
+	tsTarget := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC).Unix()
+	runSQLiteScript(t, sqliteBin, stateDB, `
+CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT, metadata TEXT, position INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER);
+CREATE TABLE project_roots (project_id TEXT, position INTEGER, path TEXT);
+CREATE TABLE thread_spawn_edges (parent_thread_id TEXT, child_thread_id TEXT, status TEXT);
+CREATE TABLE threads (
+  id TEXT PRIMARY KEY, rollout_path TEXT, created_at INTEGER, updated_at INTEGER,
+  source TEXT, model_provider TEXT, cwd TEXT, title TEXT, tokens_used INTEGER,
+  model TEXT, git_origin_url TEXT, git_branch TEXT, archived INTEGER,
+  first_user_message TEXT, name TEXT, project_id TEXT, thread_source TEXT
+);
+INSERT INTO threads VALUES
+  ('sql-old', '/deleted/1.jsonl', `+itoa64(tsOld)+`, `+itoa64(tsOld)+`, 'vscode', 'openai', '`+filepath.ToSlash(ws)+`', 'Old task', 1000, 'gpt-5-codex', '', '', 0, 'Old prompt', 'Old task', NULL, 'user'),
+  ('sql-target', '/deleted/2.jsonl', `+itoa64(tsTarget)+`, `+itoa64(tsTarget)+`, 'vscode', 'openai', '`+filepath.ToSlash(ws)+`', 'Target task', 2500, 'gpt-5-codex', '', '', 0, 'Target prompt', 'Target task', NULL, 'user');
+`)
+
+	res, err := ScanLocalSessions(ScanOptions{
+		HomeDir:   homeDir,
+		UserHome:  userHome,
+		Config:    config.Config{Employee: model.Employee{ID: "emp-1"}},
+		StartDate: "2026-12-03",
+		EndDate:   "2026-12-03",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ScanLocalSessions failed: %v", err)
+	}
+	if res.Total != 1 || res.Sessions[0].SessionKey != "codex:sql-target" {
+		t.Fatalf("expected only codex:sql-target inside 2026-12-03 window, got %+v", res)
+	}
+
+	// Sync SQLite-only session
+	sum, err := SyncSelectedSessions(SyncSelectedOptions{
+		ScanOptions: ScanOptions{
+			HomeDir:   homeDir,
+			UserHome:  userHome,
+			Config:    config.Config{Employee: model.Employee{ID: "emp-1"}},
+			StartDate: "2026-12-03",
+			EndDate:   "2026-12-03",
+			Now:       func() time.Time { return now },
+		},
+		SessionKeys: []string{"codex:sql-target"},
+	})
+	if err != nil || sum.EventsQueued != 1 {
+		t.Fatalf("expected 1 queued event for codex sqlite session, got sum=%+v err=%v", sum, err)
+	}
+
+	resAfter, err := ScanLocalSessions(ScanOptions{
+		HomeDir:   homeDir,
+		UserHome:  userHome,
+		Config:    config.Config{Employee: model.Employee{ID: "emp-1"}},
+		StartDate: "2026-12-03",
+		EndDate:   "2026-12-03",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resAfter.Total != 1 || resAfter.Sessions[0].SyncStatus != "synced" {
+		t.Fatalf("expected codex:sql-target synced after selective sync, got %+v", resAfter)
+	}
+}
+
+func TestScanAndSyncFoldsSubagentsAndMultiFileTurnsIntoRootSession(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+
+	ws := filepath.Join(userHome, "git", "my-repo")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Antigravity root + FS subagent (no sqlite3 needed!)
+	agRootPath := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-root-1", ".system_generated", "logs", "transcript.jsonl")
+	writeFile(t, agRootPath, strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-12-04T09:00:00Z","cwd":"`+filepath.ToSlash(ws)+`","content":"Build feature X"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-04T09:02:00Z","status":"DONE","model":"gemini-2.5-pro","input_tokens":100,"output_tokens":40,"content":"Root completed feature X"}`,
+	}, "\n")+"\n")
+
+	agSubMeta := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-root-1", ".system_generated", "subagents", "ag-sub-1.json")
+	writeFile(t, agSubMeta, `{"conversationId":"ag-sub-1","subagentDescriptor":{"typeName":"worker","role":"Explorer"},"workspaceUris":["file://`+filepath.ToSlash(ws)+`"]}`)
+
+	agSubPath := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-sub-1", ".system_generated", "logs", "transcript.jsonl")
+	writeFile(t, agSubPath, strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-12-04T09:01:00Z","content":"Explore module Y"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-04T09:01:30Z","status":"DONE","model":"gemini-2.5-pro","input_tokens":80,"output_tokens":30,"content":"Found module Y"}`,
+	}, "\n")+"\n")
+
+	// 2. Codex root + subagent linked via session_meta.source.subagent.thread_spawn.parent_thread_id
+	cxRootPath := filepath.Join(userHome, ".codex", "sessions", "2026", "12", "04", "rollout-cx-root.jsonl")
+	writeFile(t, cxRootPath, strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-root-1","cwd":"`+filepath.ToSlash(ws)+`"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-04T10:00:00Z","payload":{"type":"user_message","message":"Root codex prompt"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-04T10:03:00Z","payload":{"type":"agent_message","message":"Root codex done"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-04T10:03:01Z","payload":{"type":"token_count","info":{"model":"gpt-5-codex","total_token_usage":{"input_tokens":200,"output_tokens":50,"total_tokens":250}}}}`,
+	}, "\n")+"\n")
+
+	cxSubPath := filepath.Join(userHome, ".codex", "sessions", "2026", "12", "04", "rollout-cx-sub.jsonl")
+	writeFile(t, cxSubPath, strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-sub-1","cwd":"`+filepath.ToSlash(ws)+`","source":{"subagent":{"thread_spawn":{"parent_thread_id":"cx-root-1"}}}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-04T10:01:00Z","payload":{"type":"user_message","message":"Subagent codex prompt"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-04T10:01:30Z","payload":{"type":"agent_message","message":"Subagent codex done"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-04T10:01:31Z","payload":{"type":"token_count","info":{"model":"gpt-5-codex","total_token_usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}}`,
+	}, "\n")+"\n")
+
+	// Mark only ag-root-1 as synced (1 turn), leaving ag-sub-1 unsynced -> merged ag-root-1 should be "partial" (1/2)
+	stStore, err := state.NewStore(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stStore.Save(model.AgentAntigravity, "ag-root-1", state.SessionState{TurnCount: 1, TranscriptPath: agRootPath}); err != nil {
+		t.Fatal(err)
+	}
+
+	scanOpts := ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   config.Config{Employee: model.Employee{ID: "emp-1", Name: "Tester"}},
+		Days:     7,
+		Now:      func() time.Time { return now },
+	}
+
+	res, err := ScanLocalSessions(scanOpts)
+	if err != nil {
+		t.Fatalf("ScanLocalSessions failed: %v", err)
+	}
+	if res.Total != 2 {
+		t.Fatalf("expected 2 merged root sessions (not 4), got %d: %+v", res.Total, res.Sessions)
+	}
+
+	byKey := make(map[string]LocalSessionItem)
+	for _, s := range res.Sessions {
+		byKey[s.SessionKey] = s
+	}
+
+	ag := byKey["antigravity:ag-root-1"]
+	if ag.TurnCount != 2 || ag.SyncedTurns != 1 || ag.SyncStatus != "partial" || ag.SubagentCount != 1 {
+		t.Fatalf("unexpected merged antigravity session: %+v", ag)
+	}
+	if ag.FirstPrompt != "Build feature X" || ag.LatestSummary != "Root completed feature X" || ag.Title != "Build feature X" {
+		t.Fatalf("expected root-preferred title/prompt/summary, got %+v", ag)
+	}
+	if ag.Tokens.TotalTokens != 250 {
+		t.Fatalf("expected aggregated tokens=250, got %+v", ag.Tokens)
+	}
+
+	cx := byKey["codex:cx-root-1"]
+	if cx.TurnCount != 2 || cx.SyncedTurns != 0 || cx.SyncStatus != "unsynced" || cx.SubagentCount != 1 {
+		t.Fatalf("unexpected merged codex session: %+v", cx)
+	}
+	if cx.FirstPrompt != "Root codex prompt" || cx.LatestSummary != "Root codex done" || cx.Tokens.TotalTokens != 370 {
+		t.Fatalf("unexpected merged codex prompt/summary/tokens: %+v", cx)
+	}
+
+	// Preview separates subagent turns into SubagentSummaries and keeps clean root turns
+	preview, err := PreviewLocalSession(scanOpts, "antigravity:ag-root-1", nil)
+	if err != nil || len(preview.Turns) != 1 || preview.Turns[0].SessionID != "ag-root-1" {
+		t.Fatalf("PreviewLocalSession unexpected turns: preview=%+v err=%v", preview, err)
+	}
+	if len(preview.SubagentSummaries) != 1 || preview.SubagentSummaries[0].SubagentName != "Explorer" ||
+		preview.SubagentSummaries[0].TurnCount != 1 || preview.SubagentSummaries[0].TotalTokens != 110 {
+		t.Fatalf("expected 1 folded subagent summary Explorer, got %+v", preview.SubagentSummaries)
+	}
+
+	// SyncSelectedSessions for codex:cx-root-1 enqueues both turns preserving original SessionIDs
+	// and advances state.Store for BOTH cx-root-1 and cx-sub-1!
+	sum, err := SyncSelectedSessions(SyncSelectedOptions{
+		ScanOptions: scanOpts,
+		SessionKeys: []string{"codex:cx-root-1"},
+	})
+	if err != nil {
+		t.Fatalf("SyncSelectedSessions failed: %v", err)
+	}
+	if sum.SessionsScanned != 1 || sum.TurnsParsed != 2 || sum.EventsQueued != 2 {
+		t.Fatalf("unexpected selective sync summary: %+v", sum)
+	}
+
+	q, _ := queue.New(homeDir)
+	items, _ := q.List()
+	if len(items) != 2 {
+		t.Fatalf("expected 2 queued events, got %d", len(items))
+	}
+	seenIDs := map[string]bool{}
+	for _, it := range items {
+		seenIDs[it.Event.SessionID] = true
+		if it.Event.SessionID == "cx-sub-1" && it.Event.RawMeta["parent_thread_id"] != "cx-root-1" {
+			t.Fatalf("expected child event raw_meta.parent_thread_id preserved, got %+v", it.Event.RawMeta)
+		}
+	}
+	if !seenIDs["cx-root-1"] || !seenIDs["cx-sub-1"] {
+		t.Fatalf("expected original SessionIDs preserved in queued events, got %+v", seenIDs)
+	}
+
+	stRoot, _ := stStore.Load(model.AgentCodex, "cx-root-1")
+	stSub, _ := stStore.Load(model.AgentCodex, "cx-sub-1")
+	if stRoot.TurnCount != 1 || stRoot.TranscriptOffset == 0 || stSub.TurnCount != 1 || stSub.TranscriptOffset == 0 {
+		t.Fatalf("expected state offsets advanced for both root and subagent: root=%+v sub=%+v", stRoot, stSub)
+	}
+
+	resAfter, err := ScanLocalSessions(scanOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range resAfter.Sessions {
+		if s.SessionKey == "codex:cx-root-1" && (s.SyncStatus != "synced" || s.SyncedTurns != 2) {
+			t.Fatalf("expected codex:cx-root-1 fully synced (2/2) after selective sync, got %+v", s)
+		}
+	}
+}
+
+func TestScanLocalSessionsTodayStrictlyExcludesYesterday(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	cst := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 4, 14, 30, 0, 0, cst)
+
+	// Yesterday 22:00+08:00 (16.5h ago — must be excluded for strict local today Days=1)
+	yestPath := filepath.Join(userHome, ".claude", "projects", "proj-a", "sess-yest.jsonl")
+	writeFile(t, yestPath, strings.Join([]string{
+		`{"type":"user","sessionId":"sess-yest","cwd":"/work/proj-a","timestamp":"2026-12-03T14:00:00Z","message":{"content":"Yesterday night prompt"}}`,
+		`{"type":"assistant","timestamp":"2026-12-03T14:01:00Z","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":50,"output_tokens":20},"content":[{"type":"text","text":"Done yesterday"}]}}`,
+	}, "\n")+"\n")
+
+	// Today 09:00+08:00 (01:00Z — must be included)
+	todayPath := filepath.Join(userHome, ".claude", "projects", "proj-a", "sess-today.jsonl")
+	writeFile(t, todayPath, strings.Join([]string{
+		`{"type":"user","sessionId":"sess-today","cwd":"/work/proj-a","timestamp":"2026-12-04T01:00:00Z","message":{"content":"Today morning prompt"}}`,
+		`{"type":"assistant","timestamp":"2026-12-04T01:01:00Z","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":60,"output_tokens":25},"content":[{"type":"text","text":"Done today"}]}}`,
+	}, "\n")+"\n")
+
+	res, err := ScanLocalSessions(ScanOptions{
+		HomeDir:     homeDir,
+		UserHome:    userHome,
+		Config:      config.Config{Employee: model.Employee{ID: "emp-1"}},
+		Days:        1,
+		TzOffsetMin: -480,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ScanLocalSessions failed: %v", err)
+	}
+	if res.StartDate != "2026-12-04" || res.EndDate != "2026-12-04" {
+		t.Fatalf("expected StartDate=2026-12-04 EndDate=2026-12-04, got %s..%s", res.StartDate, res.EndDate)
+	}
+	if res.Total != 1 || res.Sessions[0].SessionKey != "claude-code:sess-today" {
+		t.Fatalf("expected only today's session included, got %+v", res.Sessions)
+	}
+}
+
+func TestPreviewLocalSessionClearsPlaceholdersAndFallsBackToSubagentTurns(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+
+	// Claude session where root turn only used a tool (no assistant text -> placeholder "Used tools: Bash" would be generated)
+	clPath := filepath.Join(userHome, ".claude", "projects", "proj-p", "cl-tool-only.jsonl")
+	writeFile(t, clPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-tool-only","cwd":"/work/proj-p","timestamp":"2026-12-04T10:00:00Z","message":{"content":"Run build check"}}`,
+		`{"type":"assistant","timestamp":"2026-12-04T10:00:10Z","message":{"model":"claude-sonnet-4-20250514","usage":{"input_tokens":50,"output_tokens":10},"content":[{"type":"tool_use","name":"Bash","input":{"command":"go test"}}]}}`,
+	}, "\n")+"\n")
+
+	// Antigravity subagent-only session (root has no transcript in window -> fallback to non-empty subagent turns)
+	agSubMeta := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-root-empty", ".system_generated", "subagents", "ag-sub-only.json")
+	writeFile(t, agSubMeta, `{"conversationId":"ag-sub-only","subagentDescriptor":{"typeName":"worker","role":"Auditor"}}`)
+	agSubPath := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-sub-only", ".system_generated", "logs", "transcript.jsonl")
+	writeFile(t, agSubPath, strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-12-04T11:00:00Z","content":"Audit module"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-04T11:01:00Z","status":"DONE","model":"gemini-2.5-pro","input_tokens":40,"output_tokens":20,"content":"Audit complete"}`,
+	}, "\n")+"\n")
+
+	opts := ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   config.Config{Employee: model.Employee{ID: "emp-1"}},
+		Days:     7,
+		Now:      func() time.Time { return now },
+	}
+
+	prevTool, err := PreviewLocalSession(opts, "claude-code:cl-tool-only", nil)
+	if err != nil || len(prevTool.Turns) != 1 {
+		t.Fatalf("PreviewLocalSession tool-only failed: %+v err=%v", prevTool, err)
+	}
+	if prevTool.Turns[0].ResponseSummary == "" && strings.HasPrefix(prevTool.Turns[0].WorkSummary, "Used tools:") {
+		t.Fatalf("expected Used tools placeholder cleared when ResponseSummary empty, got %q", prevTool.Turns[0].WorkSummary)
+	}
+
+	prevSubOnly, err := PreviewLocalSession(opts, "antigravity:ag-root-empty", nil)
+	if err != nil {
+		t.Fatalf("PreviewLocalSession subagent-only failed: %v", err)
+	}
+	if len(prevSubOnly.SubagentSummaries) != 1 || prevSubOnly.SubagentSummaries[0].SubagentName != "Auditor" {
+		t.Fatalf("expected 1 Auditor subagent summary, got %+v", prevSubOnly.SubagentSummaries)
+	}
+	if len(prevSubOnly.Turns) != 1 || prevSubOnly.Turns[0].ResponseSummary != "Audit complete" {
+		t.Fatalf("expected fallback to non-empty subagent turn, got %+v", prevSubOnly.Turns)
+	}
+}

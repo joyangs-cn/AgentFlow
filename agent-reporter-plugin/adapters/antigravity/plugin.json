@@ -1,6 +1,0 @@
-{
-  "name": "model-reporter",
-  "version": "0.1.0",
-  "description": "Report Antigravity invocations, planner responses, token usage, and project progress to AgentReporter.",
-  "hooks": "./hooks.json"
-}

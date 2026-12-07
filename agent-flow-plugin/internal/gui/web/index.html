@@ -1,0 +1,1194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentFlow Desktop</title>
+  <script>
+    (function () {
+      try {
+        if (!/[?&]view=consent(?:&|$)/.test(window.location.search)) return;
+        document.title = 'AgentFlow · 会话同步确认';
+        window.__snapConsentWindow = function snapConsentWindowBounds() {
+          if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentFlow) return;
+          var w = 380;
+          var h = 276;
+          var availL = typeof screen.availLeft === 'number' ? screen.availLeft : 0;
+          var availT = typeof screen.availTop === 'number' ? screen.availTop : 0;
+          var availW = screen.availWidth || screen.width || 1280;
+          var availH = screen.availHeight || screen.height || 800;
+          var isMac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+          var x = Math.max(availL, Math.round(availL + availW - w - 16));
+          var y = isMac
+            ? Math.max(availT, Math.round(availT + 16))
+            : Math.max(availT, Math.round(availT + availH - h - 16));
+          try { window.resizeTo(w, h); } catch (e) {}
+          try { window.moveTo(x, y); } catch (e) {}
+        };
+        window.__snapConsentWindow();
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='6' y1='58' x2='58' y2='6' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%230B132B'/%3E%3Cstop offset='38%25' stop-color='%231E3A8A'/%3E%3Cstop offset='72%25' stop-color='%232563EB'/%3E%3Cstop offset='100%25' stop-color='%2306B6D4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='4' y='4' width='56' height='56' rx='14' fill='url(%23g)'/%3E%3Cpath d='M40 17 A17 17 0 1 0 48 26' stroke='%23E0F2FE' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='45' cy='21' r='3.5' fill='%2367E8F9'/%3E%3Crect x='21' y='31' width='5.2' height='12' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='29.4' y='25' width='5.2' height='18' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='37.8' y='20' width='5.2' height='23' rx='2.6' fill='%23FFFFFF'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="mode-loading">
+  <!-- 1. 悬浮确认弹窗视图 (?view=consent&session_key=...) -->
+  <section id="consent-view" class="consent-shell is-hidden" aria-label="会话同步确认弹窗">
+    <div class="consent-card">
+      <header class="consent-header">
+        <div class="consent-title-group">
+          <div class="consent-logo" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+              <defs>
+                <linearGradient id="pcBgConsent" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#0B132B"/>
+                  <stop offset="38%" stop-color="#1E3A8A"/>
+                  <stop offset="72%" stop-color="#2563EB"/>
+                  <stop offset="100%" stop-color="#06B6D4"/>
+                </linearGradient>
+              </defs>
+              <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#pcBgConsent)"/>
+              <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+              <path d="M40 16.5 A17.5 17.5 0 1 0 48.5 26" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round"/>
+              <circle cx="45" cy="20.5" r="3.4" fill="#67E8F9"/>
+              <circle cx="45" cy="20.5" r="1.5" fill="#FFFFFF"/>
+              <rect x="20.5" y="31" width="5.2" height="12.5" rx="2.6" fill="#FFFFFF"/>
+              <rect x="29.4" y="25" width="5.2" height="18.5" rx="2.6" fill="#FFFFFF"/>
+              <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="consent-heading">是否加入云端协作？</h1>
+            <p class="consent-sub">选择是否将此项目会话归档到 AgentFlow，便于后续只读分享与团队接力</p>
+          </div>
+        </div>
+        <div class="consent-badges">
+          <span id="consent-agent-badge" class="agent-badge">AI Tool</span>
+          <span id="consent-more-badge" class="pill-count is-hidden">还有 0 个</span>
+        </div>
+      </header>
+
+      <div class="consent-body">
+        <div class="consent-project-box">
+          <div class="consent-project-row">
+            <span class="consent-project-label">当前会话</span>
+            <strong id="consent-session-title" class="consent-session-title">加载中...</strong>
+            <span id="consent-event-badge" class="model-chip">第 1 条提示词</span>
+          </div>
+          <div class="consent-project-row" style="margin-top:5px;">
+            <span class="consent-project-label">项目目录</span>
+            <strong id="consent-project-name" class="consent-project-name">加载中...</strong>
+          </div>
+          <div id="consent-workspace-path" class="consent-workspace-path" title="">-</div>
+        </div>
+
+        <div class="consent-prompt-wrap">
+          <div class="consent-prompt-label">
+            <span>最新提示词（已脱敏）</span>
+            <span id="consent-model-pill" class="model-chip is-hidden"></span>
+          </div>
+          <pre id="consent-prompt-box" class="consent-prompt-box">正在加载会话详情...</pre>
+        </div>
+
+        <label class="consent-checkbox-row" for="allow-project-checkbox">
+          <input type="checkbox" id="allow-project-checkbox" checked />
+          <span id="allow-project-label">允许此项目后续会话自动同步</span>
+        </label>
+      </div>
+
+      <footer class="consent-actions">
+        <button type="button" id="consent-btn-allow" class="btn btn-primary">同步会话</button>
+        <button type="button" id="consent-btn-skip" class="btn btn-secondary">本次跳过</button>
+        <button type="button" id="consent-btn-deny" class="btn btn-danger-outline">忽略项目</button>
+        <button type="button" id="consent-btn-later" class="btn btn-ghost">稍后</button>
+      </footer>
+
+      <div id="consent-empty-state" class="consent-empty is-hidden">
+        <p>当前没有待确认的会话。</p>
+        <button type="button" id="consent-open-main-btn" class="btn btn-primary btn-sm">打开控制中心</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. 桌面控制中心视图 (4 Tabs) -->
+  <div id="app-shell" class="app-shell is-hidden">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 64 64" fill="none">
+            <defs>
+              <linearGradient id="pcBgSidebar" x1="6" y1="58" x2="58" y2="6" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0B132B"/>
+                <stop offset="38%" stop-color="#1E3A8A"/>
+                <stop offset="72%" stop-color="#2563EB"/>
+                <stop offset="100%" stop-color="#06B6D4"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#pcBgSidebar)"/>
+            <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5"/>
+            <path d="M40 16.5 A17.5 17.5 0 1 0 48.5 26" stroke="#E0F2FE" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="45" cy="20.5" r="3.4" fill="#67E8F9"/>
+            <circle cx="45" cy="20.5" r="1.5" fill="#FFFFFF"/>
+            <rect x="20.5" y="31" width="5.2" height="12.5" rx="2.6" fill="#FFFFFF"/>
+            <rect x="29.4" y="25" width="5.2" height="18.5" rx="2.6" fill="#FFFFFF"/>
+            <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-name">AgentFlow</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" role="tablist">
+        <button type="button" class="nav-item is-active" data-tab="overview" role="tab" aria-selected="true">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+          <span>概览</span>
+          <span class="nav-badges">
+            <span id="nav-pending-badge" class="nav-badge is-hidden">0</span>
+            <span id="nav-queue-badge" class="nav-badge nav-badge-info is-hidden" title="待发送队列: 0">0</span>
+          </span>
+        </button>
+        <button type="button" class="nav-item" data-tab="sync" role="tab" aria-selected="false">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path></svg>
+          <span>本地会话</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="remote" role="tab" aria-selected="false">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path></svg>
+          <span>云端会话</span>
+          <span class="nav-badges">
+            <span id="nav-shares-badge" class="nav-badge nav-badge-info is-hidden">0</span>
+          </span>
+        </button>
+        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path></svg>
+          <span>AI 助手</span>
+          <span class="nav-badges">
+            <span id="nav-assistant-badge" class="nav-badge nav-badge-info is-hidden">0</span>
+          </span>
+        </button>
+        <div class="sidebar-spacer" aria-hidden="true"></div>
+        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+          <span>设置</span>
+        </button>
+      </nav>
+    </aside>
+
+    <main class="main-area">
+      <!-- Tab 1: Overview -->
+      <section id="tab-overview" class="tab-panel">
+        <div id="paused-banner" class="paused-pill paused-banner-row is-hidden">
+          <span id="paused-until-text">同步已暂停</span>
+          <button type="button" id="paused-resume-btn" class="btn btn-xs btn-primary">立即恢复</button>
+        </div>
+
+        <div id="ov-setup-banner" class="setup-banner is-hidden">
+          <div class="setup-banner-main">
+            <div class="setup-banner-badge">新手引导</div>
+            <div>
+              <h2 id="ov-setup-banner-title" class="setup-banner-title">尚未完成团队账号与 AI 工具接入</h2>
+              <p id="ov-setup-banner-desc" class="setup-banner-desc">请先登录团队账号并连接至少一个 AI 编程助手，之后即可无感追踪与一键分享。</p>
+            </div>
+          </div>
+          <div class="setup-banner-actions">
+            <button type="button" id="ov-setup-wizard-btn" class="btn btn-primary btn-sm">打开接入向导</button>
+          </div>
+        </div>
+
+        <div class="overview-grid">
+          <!-- Account & Server Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">账号与服务端连接</h2>
+                <p class="card-desc">当前上报身份与云端连接状态</p>
+              </div>
+              <span id="ov-conn-badge" class="badge badge-muted">检查中</span>
+            </div>
+            <div class="kv-list">
+              <div class="kv-row"><span>服务地址</span><strong id="ov-server-url" class="mono">-</strong></div>
+              <div class="kv-row"><span>企业 / 组织</span><strong id="ov-org">-</strong></div>
+              <div class="kv-row"><span>汇报身份</span><strong id="ov-employee">-</strong></div>
+              <div class="kv-row"><span>已连接工具</span><strong id="ov-hooks-summary" class="tabular">0 / 5</strong></div>
+            </div>
+            <div id="ov-auth-error" class="info-banner is-hidden" style="background: var(--rose-soft); border-color: #fecaca; color: var(--rose); margin: 10px 0 0; padding: 7px 10px; font-size: 12px;"></div>
+            <div class="card-actions">
+              <button type="button" id="ov-goto-settings-btn" class="btn btn-secondary btn-sm">配置账号与连接</button>
+            </div>
+          </div>
+
+          <!-- Upload Mode & Pause Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">实时连接上传模式</h2>
+                <p class="card-desc">控制新会话产生时的自动同步行为</p>
+              </div>
+              <span id="ov-mode-badge" class="badge badge-primary">询问模式</span>
+            </div>
+            <div class="segmented-control" id="ov-mode-switch" role="group" aria-label="上传模式">
+              <button type="button" class="seg-btn" data-mode="ask">每次询问</button>
+              <button type="button" class="seg-btn" data-mode="auto">自动同步</button>
+              <button type="button" class="seg-btn" data-mode="manual">仅手动</button>
+            </div>
+            <p id="ov-mode-hint" class="mode-hint">未配置规则的项目将弹出确认卡片，避免隐私会话误上传。</p>
+            <div class="card-actions">
+              <button type="button" id="ov-pause-btn" class="btn btn-secondary btn-sm">暂停同步 1 小时</button>
+              <button type="button" id="ov-resume-btn" class="btn btn-primary btn-sm is-hidden">恢复同步</button>
+              <button type="button" id="ov-goto-privacy-btn" class="btn btn-ghost btn-sm">管理项目规则</button>
+            </div>
+          </div>
+
+          <!-- Local Queue Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">本地离线上传队列</h2>
+                <p class="card-desc">已脱敏待发送事件缓冲池</p>
+              </div>
+              <span id="ov-queue-count" class="queue-big-num tabular">0</span>
+            </div>
+            <p class="mode-hint">当网络波动或暂停同步后恢复时，队列中的事件会按序安全上传至服务器。</p>
+            <div class="card-actions">
+              <button type="button" id="ov-flush-btn" class="btn btn-primary btn-sm">立即上传队列</button>
+              <button type="button" id="ov-clear-queue-btn" class="btn btn-danger-outline btn-sm">清空队列</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pending Sessions (auto-hidden when empty) -->
+        <div id="ov-pending-card" class="card section-gap is-hidden">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">待确认会话 <span id="ov-pending-count-pill" class="pill-count">0</span></h2>
+              <p class="card-desc">来自尚未加入项目规则目录的实时编码会话，确认后才会加入上传队列</p>
+            </div>
+          </div>
+          <div id="ov-pending-list" class="pending-list"></div>
+        </div>
+
+        <!-- AI Consumption & Share Analytics -->
+        <section id="ov-analytics-section" class="section-gap">
+          <div class="ov-analytics-toolbar">
+            <div>
+              <h2 class="card-title">AI 消耗与占比看板</h2>
+              <p id="ov-analytics-subtitle" class="card-desc">近7天 · 个人消耗统计与多端占比分析</p>
+            </div>
+            <div class="ov-analytics-controls">
+              <div id="ov-analytics-scope" class="segmented-control owner-scope-control is-hidden" role="group" aria-label="看板统计范围">
+                <button type="button" class="seg-btn is-active" data-analytics-scope="mine">我的消耗</button>
+                <button type="button" class="seg-btn" data-analytics-scope="team">团队全局</button>
+              </div>
+              <div id="ov-analytics-presets" class="preset-group" role="group" aria-label="统计周期">
+                <button type="button" class="preset-btn" data-days="1">今天</button>
+                <button type="button" class="preset-btn is-active" data-days="7">近7天</button>
+                <button type="button" class="preset-btn" data-days="30">近30天</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="ov-analytics-offline" class="info-banner ov-offline-banner is-hidden">
+            <span>登录后即可查看云端 Token 消耗趋势、AI 工具占比与模型费用分布。</span>
+            <button type="button" id="ov-analytics-login-btn" class="btn btn-primary btn-xs">通过浏览器一键授权</button>
+          </div>
+
+          <!-- 4 Core KPI Cards -->
+          <div class="ov-kpi-grid">
+            <div class="card ov-kpi-card">
+              <div class="ov-kpi-label">总 Token 消耗</div>
+              <div id="ov-kpi-tokens" class="ov-kpi-value tabular">-</div>
+              <div id="ov-kpi-tokens-sub" class="ov-kpi-sub">等待加载...</div>
+            </div>
+            <div class="card ov-kpi-card">
+              <div class="ov-kpi-label">预估费用 (USD)</div>
+              <div id="ov-kpi-cost" class="ov-kpi-value tabular">-</div>
+              <div id="ov-kpi-cost-sub" class="ov-kpi-sub">按模型官方单价实时估算</div>
+            </div>
+            <div class="card ov-kpi-card">
+              <div class="ov-kpi-label">活跃项目与会话</div>
+              <div id="ov-kpi-projects" class="ov-kpi-value tabular">-</div>
+              <div id="ov-kpi-projects-sub" class="ov-kpi-sub">-</div>
+            </div>
+            <div class="card ov-kpi-card">
+              <div class="ov-kpi-label">近 7 天本地会话</div>
+              <div id="ov-kpi-local" class="ov-kpi-value tabular">-</div>
+              <div id="ov-kpi-local-sub" class="ov-kpi-sub">正在扫描本地目录...</div>
+            </div>
+          </div>
+
+          <!-- 3 Pure SVG Charts -->
+          <div class="ov-charts-grid">
+            <div class="card ov-chart-card ov-chart-trend">
+              <div class="card-header" style="margin-bottom: 8px;">
+                <div>
+                  <h3 class="card-title">每日消耗趋势</h3>
+                </div>
+                <div id="ov-trend-metric-switch" class="segmented-control owner-scope-control" role="group" aria-label="趋势指标">
+                  <button type="button" class="seg-btn is-active" data-metric="tokens">Token 用量</button>
+                  <button type="button" class="seg-btn" data-metric="events">交互轮次</button>
+                  <button type="button" class="seg-btn" data-metric="cost">预估费用</button>
+                </div>
+              </div>
+              <div id="ov-trend-chart" class="ov-chart-body ov-chart-rel"></div>
+            </div>
+
+            <div class="card ov-chart-card">
+              <div class="card-header" style="margin-bottom: 8px;">
+                <div>
+                  <h3 class="card-title">AI 工具消耗占比</h3>
+                </div>
+              </div>
+              <div id="ov-agent-chart" class="ov-chart-body"></div>
+            </div>
+
+            <div class="card ov-chart-card">
+              <div class="card-header" style="margin-bottom: 8px;">
+                <div>
+                  <h3 class="card-title">模型消耗与占比排行</h3>
+                </div>
+              </div>
+              <div id="ov-model-chart" class="ov-chart-body"></div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Tab 2: Local Scan & Selective Sync -->
+      <section id="tab-sync" class="tab-panel is-hidden">
+        <div class="card filter-card">
+          <div class="filter-row-time">
+            <div class="preset-group" id="sync-date-presets">
+              <button type="button" class="preset-btn" data-days="1">今天</button>
+              <button type="button" class="preset-btn" data-days="3">近3天</button>
+              <button type="button" class="preset-btn is-active" data-days="7">近7天</button>
+              <button type="button" class="preset-btn" data-days="14">近14天</button>
+              <button type="button" class="preset-btn" data-days="30">近30天</button>
+              <button type="button" class="preset-btn" data-days="90">近90天</button>
+            </div>
+            <div class="date-range-inputs">
+              <input type="date" id="sync-start-date" class="input input-sm" aria-label="开始日期" />
+              <span class="muted-meta">至</span>
+              <input type="date" id="sync-end-date" class="input input-sm" aria-label="结束日期" />
+              <button type="button" id="sync-scan-btn" class="btn btn-primary btn-sm">重新扫描</button>
+            </div>
+          </div>
+
+          <div class="filter-row-controls">
+            <select id="sync-agent-filter" class="input input-sm filter-select" aria-label="按 AI 工具筛选">
+              <option value="">全部 AI 工具</option>
+            </select>
+            <select id="sync-project-filter" class="input input-sm filter-select" aria-label="按项目筛选">
+              <option value="">全部项目</option>
+            </select>
+            <select id="sync-status-filter" class="input input-sm filter-select-sm" aria-label="按同步状态筛选">
+              <option value="all">全部同步状态</option>
+              <option value="unsynced">未同步</option>
+              <option value="partial">有更新 / 部分同步</option>
+              <option value="synced">已同步</option>
+            </select>
+            <input type="search" id="sync-search-input" class="input input-sm flex-1" placeholder="搜索会话标题、提示词、项目名或路径..." />
+          </div>
+        </div>
+
+        <div class="selection-toolbar">
+          <div class="row-gap">
+            <button type="button" id="sync-select-all-btn" class="btn btn-secondary btn-sm">全选当前列表</button>
+            <button type="button" id="sync-select-pending-btn" class="btn btn-secondary btn-sm">仅勾选未同步/有更新</button>
+            <button type="button" id="sync-clear-sel-btn" class="btn btn-ghost btn-sm">清空勾选</button>
+            <button type="button" id="sync-expand-all-btn" class="btn btn-ghost btn-sm">展开全部</button>
+            <button type="button" id="sync-collapse-all-btn" class="btn btn-ghost btn-sm">折叠全部</button>
+          </div>
+          <div id="sync-list-summary" class="muted-meta tabular">共 0 个本地会话</div>
+        </div>
+
+        <div id="sync-session-list" class="session-list"></div>
+
+        <div id="sync-sticky-bar" class="sticky-sync-bar">
+          <div class="sticky-sync-info">
+            <strong id="sync-selected-count" class="tabular">已勾选 0 个会话</strong>
+            <span id="sync-selected-detail" class="muted-meta">只有勾选中的会话才会被脱敏并上传</span>
+          </div>
+          <div class="row-gap">
+            <div class="switch-row-clean">
+              <label class="ui-switch ui-switch-sm" aria-label="同步后立即上传">
+                <input type="checkbox" id="sync-flush-checkbox" checked />
+                <span class="ui-switch-slider"></span>
+              </label>
+              <span>同步后立即上传</span>
+            </div>
+            <button type="button" id="sync-run-btn" class="btn btn-primary" disabled>同步已勾选会话 (0)</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Remote Sessions & Collaboration -->
+      <section id="tab-remote" class="tab-panel is-hidden">
+        <div class="remote-top-bar">
+          <div class="subtab-bar" role="tablist">
+            <button type="button" class="subtab-btn is-active" data-remote-tab="sessions">云端会话列表</button>
+            <button type="button" class="subtab-btn" data-remote-tab="received">收到的协作分享 <span id="remote-recv-count" class="pill-count is-hidden">0</span></button>
+            <button type="button" class="subtab-btn" data-remote-tab="sent">我发出的分享与外链</button>
+          </div>
+          <div id="remote-owner-scope-bar" class="owner-scope-bar is-hidden">
+            <div class="segmented-control owner-scope-control" role="group" aria-label="云端视角">
+              <button type="button" class="seg-btn is-active" data-owner-scope="mine">仅我的云端</button>
+              <button type="button" class="seg-btn" data-owner-scope="team">团队全部（按成员分组）</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-tab 1: Cloud Sessions -->
+        <div id="remote-pane-sessions" class="remote-pane">
+          <div class="card filter-card">
+            <div class="filter-row-time">
+              <div class="preset-group" id="remote-date-presets">
+                <button type="button" class="preset-btn" data-days="1">今天</button>
+                <button type="button" class="preset-btn" data-days="3">近3天</button>
+                <button type="button" class="preset-btn" data-days="7">近7天</button>
+                <button type="button" class="preset-btn" data-days="14">近14天</button>
+                <button type="button" class="preset-btn is-active" data-days="30">近30天</button>
+                <button type="button" class="preset-btn" data-days="90">近90天</button>
+              </div>
+              <div class="date-range-inputs">
+                <input type="date" id="remote-start-date" class="input input-sm" aria-label="云端开始日期" />
+                <span class="muted-meta">至</span>
+                <input type="date" id="remote-end-date" class="input input-sm" aria-label="云端结束日期" />
+                <button type="button" id="remote-refresh-btn" class="btn btn-primary btn-sm">查询</button>
+              </div>
+            </div>
+
+            <div class="filter-row-controls">
+              <select id="remote-agent-filter" class="input input-sm filter-select" aria-label="筛选 AI 工具">
+                <option value="">全部 AI 工具</option>
+                <option value="claude-code">Claude Code</option>
+                <option value="codex">Codex</option>
+                <option value="antigravity">Antigravity</option>
+                <option value="workbuddy">WorkBuddy</option>
+                <option value="cursor">Cursor</option>
+              </select>
+              <select id="remote-project-filter" class="input input-sm filter-select" aria-label="筛选项目">
+                <option value="">全部项目</option>
+              </select>
+              <input type="search" id="remote-search-input" class="input input-sm flex-1" placeholder="搜索云端标题、摘要、成员..." />
+            </div>
+          </div>
+
+          <div class="selection-toolbar">
+            <div class="row-gap">
+              <button type="button" id="remote-select-all-btn" class="btn btn-secondary btn-sm">全选本页</button>
+              <button type="button" id="remote-clear-sel-btn" class="btn btn-ghost btn-sm">清空选择</button>
+              <button type="button" id="remote-batch-share-btn" class="btn btn-primary btn-sm" disabled>分享所选 (0)</button>
+              <button type="button" id="remote-batch-delete-btn" class="btn btn-danger-outline btn-sm" disabled>批量删除所选 (0)</button>
+              <button type="button" id="remote-expand-all-btn" class="btn btn-ghost btn-sm">展开全部</button>
+              <button type="button" id="remote-collapse-all-btn" class="btn btn-ghost btn-sm">折叠全部</button>
+            </div>
+            <div id="remote-sessions-summary" class="muted-meta tabular">共 0 个云端会话</div>
+          </div>
+
+          <div id="remote-session-list" class="session-list"></div>
+        </div>
+
+        <!-- Sub-tab 2: Received Collaboration Shares -->
+        <div id="remote-pane-received" class="remote-pane is-hidden">
+          <div class="card filter-card">
+            <div class="filter-row filter-row-inputs">
+              <select id="recv-stage-filter" class="input input-sm">
+                <option value="">全部接力阶段</option>
+                <option value="general">通用协作</option>
+                <option value="product">产品规划</option>
+                <option value="design">设计出图</option>
+                <option value="dev">开发实现</option>
+                <option value="qa">测试验收</option>
+                <option value="ops">发布运维</option>
+              </select>
+              <div class="switch-row-clean">
+                <label class="ui-switch ui-switch-sm" aria-label="仅看未确认">
+                  <input type="checkbox" id="recv-unack-only" />
+                  <span class="ui-switch-slider"></span>
+                </label>
+                <span>仅看未确认</span>
+              </div>
+              <input type="search" id="recv-search-input" class="input input-sm flex-1" placeholder="搜索分享标题、交接说明、分享人..." />
+              <button type="button" id="recv-refresh-btn" class="btn btn-primary btn-sm">刷新</button>
+            </div>
+          </div>
+          <div id="remote-received-list" class="session-list"></div>
+        </div>
+
+        <!-- Sub-tab 3: Sent Shares & External Links -->
+        <div id="remote-pane-sent" class="remote-pane is-hidden">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">我发出的团队协作接力分享</h2>
+                <p class="card-desc">查看同事接收与确认进度，可复制 MCP 接力提示词或撤销分享</p>
+              </div>
+              <button type="button" id="sent-refresh-btn" class="btn btn-secondary btn-sm">刷新列表</button>
+            </div>
+            <div id="remote-sent-shares-list" class="session-list"></div>
+          </div>
+
+          <div class="card section-gap">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">只读分享外链</h2>
+                <p class="card-desc">无需登录即可查看脱敏会话详情的只读外链，可随时撤销</p>
+              </div>
+            </div>
+            <div id="remote-share-links-list" class="session-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 4: AI Assistant (Local CLI Chat & Scheduled Reports) -->
+      <section id="tab-assistant" class="tab-panel is-hidden">
+        <div class="assistant-header-bar">
+          <div class="subtab-bar" role="tablist" style="margin-bottom:0;">
+            <button type="button" class="subtab-btn is-active" data-asst-subtab="chat">对话工作台</button>
+            <button type="button" class="subtab-btn" data-asst-subtab="reports">定时日/周报</button>
+          </div>
+          <div class="row-gap">
+            <span id="asst-scope-badge" class="badge badge-muted">数据范围加载中</span>
+            <span id="asst-mcp-badge" class="badge badge-muted">MCP 未检测</span>
+            <button type="button" id="asst-mcp-sync-btn" class="btn btn-secondary btn-xs">检测 / 同步 MCP</button>
+          </div>
+        </div>
+
+        <!-- Sub-tab 1: Chat Workbench -->
+        <div id="asst-pane-chat" class="asst-pane">
+          <div class="card assistant-toolbar-card">
+            <div class="assistant-toolbar">
+              <div class="assistant-toolbar-group">
+                <label class="field-label-inline" for="asst-engine-select">本地引擎</label>
+                <select id="asst-engine-select" class="input input-sm"></select>
+              </div>
+              <div class="assistant-toolbar-group">
+                <span class="field-label-inline">执行权限</span>
+                <div id="asst-perm-seg" class="segmented-control owner-scope-control" role="group" aria-label="助手执行权限">
+                  <button type="button" class="seg-btn is-active" data-asst-perm="read-only">只读 + MCP</button>
+                  <button type="button" class="seg-btn" data-asst-perm="full">允许执行/编辑</button>
+                </div>
+              </div>
+              <div class="muted-meta" id="asst-mcp-endpoint-meta">内置 AgentFlow MCP</div>
+            </div>
+            <div id="asst-engine-hint-banner" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;"></div>
+          </div>
+
+          <div class="assistant-chat-layout section-gap">
+            <aside class="card chat-sidebar">
+              <div class="chat-sidebar-head">
+                <strong>对话记录</strong>
+                <button type="button" id="asst-new-chat-btn" class="btn btn-primary btn-xs">+ 新建对话</button>
+              </div>
+              <div id="asst-chat-list" class="chat-list"></div>
+            </aside>
+
+            <div class="card chat-main">
+              <div id="asst-chat-header" class="chat-main-head">
+                <div>
+                  <strong id="asst-active-chat-title">新对话</strong>
+                  <span id="asst-active-chat-meta" class="muted-meta" style="margin-left:8px;"></span>
+                </div>
+                <button type="button" id="asst-save-template-btn" class="btn btn-ghost btn-xs">+ 存为常用提示词</button>
+              </div>
+
+              <div id="asst-chat-scroll" class="chat-scroll">
+                <div id="asst-empty-prompts" class="chat-empty-wrap">
+                  <div class="chat-empty-hero">
+                    <h3>直接调用本地 AI 工具 + 内置 AgentFlow MCP</h3>
+                    <p>支持自由提问，或点击下方常用提示词快速查询项目进展、个人与团队日/周报、协作接力上下文。</p>
+                  </div>
+                  <div id="asst-template-cards" class="prompt-cards-grid"></div>
+                </div>
+                <div id="asst-chat-messages" class="chat-messages"></div>
+              </div>
+
+              <div class="chat-composer">
+                <div id="asst-quick-templates" class="quick-template-strip"></div>
+                <div class="chat-input-row">
+                  <textarea id="asst-chat-input" class="input chat-textarea" rows="3" placeholder="输入问题或固定指令，例如：请通过 MCP 查询我今天的工作进展并生成日报（Enter 发送，Shift+Enter 换行）"></textarea>
+                  <div class="chat-send-col">
+                    <button type="button" id="asst-send-btn" class="btn btn-primary">发送</button>
+                    <button type="button" id="asst-abort-btn" class="btn btn-danger-outline is-hidden">停止</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-tab 2: Scheduled Daily / Weekly Reports -->
+        <div id="asst-pane-reports" class="asst-pane is-hidden">
+          <div id="asst-report-scope-banner" class="info-banner">
+            正在加载账号权限与可见范围...
+          </div>
+
+          <div class="schedule-grid">
+            <!-- Daily Report Card -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">定时日报</h2>
+                  <p class="card-desc">每天定时汇总今日进展（管理员自动合并「个人 + 团队可见范围」）</p>
+                </div>
+                <label class="ui-switch" aria-label="启用定时日报">
+                  <input type="checkbox" id="asst-daily-enabled" />
+                  <span class="ui-switch-slider"></span>
+                </label>
+              </div>
+              <div class="schedule-form">
+                <div class="schedule-row">
+                  <label class="schedule-field">
+                    <span>生成时间</span>
+                    <input type="time" id="asst-daily-time" class="input input-sm" value="18:00" />
+                  </label>
+                  <label class="schedule-field">
+                    <span>执行引擎</span>
+                    <select id="asst-daily-engine" class="input input-sm"></select>
+                  </label>
+                </div>
+                <label class="check-inline">
+                  <input type="checkbox" id="asst-daily-workdays" checked />
+                  <span>仅工作日（周一至周五）自动生成</span>
+                </label>
+                <div class="schedule-prompt-head">
+                  <span>固定提示词（支持变量 <code>{{date}}</code> <code>{{employee_name}}</code> <code>{{scope_label}}</code>，留空使用默认）</span>
+                  <button type="button" id="asst-daily-reset-btn" class="btn btn-ghost btn-xs">恢复默认</button>
+                </div>
+                <textarea id="asst-daily-prompt" class="input schedule-prompt-input" rows="5"></textarea>
+                <div class="row-between">
+                  <span id="asst-daily-status" class="muted-meta">尚未定时生成</span>
+                  <button type="button" id="asst-daily-run-btn" class="btn btn-secondary btn-sm">立即生成日报</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Weekly Report Card -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">定时周报</h2>
+                  <p class="card-desc">每周固定时间生成本周总结（错过时间将在下次打开客户端时自动补跑）</p>
+                </div>
+                <label class="ui-switch" aria-label="启用定时周报">
+                  <input type="checkbox" id="asst-weekly-enabled" />
+                  <span class="ui-switch-slider"></span>
+                </label>
+              </div>
+              <div class="schedule-form">
+                <div class="schedule-row">
+                  <label class="schedule-field">
+                    <span>星期</span>
+                    <select id="asst-weekly-weekday" class="input input-sm">
+                      <option value="1">每周一</option>
+                      <option value="2">每周二</option>
+                      <option value="3">每周三</option>
+                      <option value="4">每周四</option>
+                      <option value="5" selected>每周五</option>
+                      <option value="6">每周六</option>
+                      <option value="0">每周日</option>
+                    </select>
+                  </label>
+                  <label class="schedule-field">
+                    <span>生成时间</span>
+                    <input type="time" id="asst-weekly-time" class="input input-sm" value="17:30" />
+                  </label>
+                  <label class="schedule-field">
+                    <span>执行引擎</span>
+                    <select id="asst-weekly-engine" class="input input-sm"></select>
+                  </label>
+                </div>
+                <div class="schedule-prompt-head">
+                  <span>固定提示词（支持变量 <code>{{week_range}}</code> <code>{{employee_name}}</code> <code>{{scope_label}}</code>，留空使用默认）</span>
+                  <button type="button" id="asst-weekly-reset-btn" class="btn btn-ghost btn-xs">恢复默认</button>
+                </div>
+                <textarea id="asst-weekly-prompt" class="input schedule-prompt-input" rows="5"></textarea>
+                <div class="row-between">
+                  <span id="asst-weekly-status" class="muted-meta">尚未定时生成</span>
+                  <button type="button" id="asst-weekly-run-btn" class="btn btn-secondary btn-sm">立即生成周报</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card section-gap row-between">
+            <span class="muted-meta">所有定时与手动报告均以「只读 + MCP 查询」模式运行，结果本地保存在 <code>~/.model-reporter/reports/</code>。</span>
+            <button type="button" id="asst-save-schedule-btn" class="btn btn-primary btn-sm">保存定时配置</button>
+          </div>
+
+          <div class="card section-gap">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">历史日 / 周报</h2>
+                <p class="card-desc">查看、复制或导出 Markdown 报告</p>
+              </div>
+              <div class="row-gap">
+                <div id="asst-report-filter-seg" class="segmented-control owner-scope-control">
+                  <button type="button" class="seg-btn is-active" data-rep-kind="all">全部</button>
+                  <button type="button" class="seg-btn" data-rep-kind="daily">日报</button>
+                  <button type="button" class="seg-btn" data-rep-kind="weekly">周报</button>
+                </div>
+                <button type="button" id="asst-reports-refresh-btn" class="btn btn-secondary btn-xs">刷新</button>
+              </div>
+            </div>
+            <div class="reports-layout">
+              <div id="asst-reports-list" class="reports-list"></div>
+              <div id="asst-report-preview-wrap" class="report-preview-wrap">
+                <div id="asst-report-preview-head" class="report-preview-head is-hidden">
+                  <div>
+                    <strong id="asst-report-preview-title"></strong>
+                    <div id="asst-report-preview-meta" class="muted-meta"></div>
+                  </div>
+                  <div class="row-gap">
+                    <button type="button" id="asst-report-copy-btn" class="btn btn-secondary btn-xs">复制 Markdown</button>
+                    <button type="button" id="asst-report-export-btn" class="btn btn-secondary btn-xs">导出 .md</button>
+                    <button type="button" id="asst-report-delete-btn" class="btn btn-danger-outline btn-xs">删除</button>
+                  </div>
+                </div>
+                <div id="asst-report-preview-body" class="report-preview-body md-body">
+                  <div class="muted-meta">选择左侧一条报告预览详情，或点击上方「立即生成日报 / 周报」。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 5: Settings (Auth, Connections, Autostart & Privacy Policy) -->
+      <section id="tab-settings" class="tab-panel is-hidden">
+        <div id="settings-auth-card" class="card">
+          <div class="row-between">
+            <div>
+              <h2 class="card-title">服务端账号认证</h2>
+              <p class="card-desc">通过浏览器完成团队账号登录授权，凭证将安全保存在本地</p>
+            </div>
+            <div class="row-gap">
+              <span id="set-authorized-badge" class="badge badge-success is-hidden">✓ 已授权</span>
+              <button type="button" id="set-browser-login-btn" class="btn btn-primary btn-sm">通过浏览器一键授权</button>
+            </div>
+          </div>
+          <div id="set-login-pending-banner" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;">
+            <span>已在浏览器打开授权页面，请在网页中确认登录后等待自动完成...</span>
+          </div>
+        </div>
+
+        <div id="settings-hooks-card" class="card section-gap">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">AI 工具连接管理</h2>
+              <p class="card-desc">先检测本地 AI 编程助手安装与配置位置，再开启连接（支持国际版目录与自定义配置路径，新开终端/IDE 会话后生效）</p>
+            </div>
+            <div class="row-gap">
+              <button type="button" id="set-scan-agents-btn" class="btn btn-secondary btn-sm">全盘扫描检测</button>
+            </div>
+          </div>
+          <div id="set-hooks-list" class="hooks-grid"></div>
+        </div>
+
+        <div id="settings-autostart-card" class="card section-gap">
+          <div class="settings-item-list">
+            <div class="settings-item-row">
+              <div>
+                <div class="settings-item-title">开机自启动</div>
+                <div class="settings-item-desc">当前运行平台：<strong id="set-os-label">-</strong> · 开启后登录系统时将在顶部状态栏 / 右下角托盘静默驻留</div>
+              </div>
+              <label class="ui-switch" aria-label="开机自动启动">
+                <input type="checkbox" id="set-autostart-toggle" />
+                <span class="ui-switch-slider"></span>
+              </label>
+            </div>
+            <div class="settings-item-row">
+              <div>
+                <div class="settings-item-title">退出客户端</div>
+                <div class="settings-item-desc">完全退出后台常驻与实时监控，随时可重新打开应用</div>
+              </div>
+              <button type="button" id="set-quit-app-btn" class="btn btn-danger-outline btn-sm">退出客户端</button>
+            </div>
+          </div>
+        </div>
+
+        <section id="settings-privacy-section" class="section-gap">
+          <div class="card">
+            <div class="card-header" style="margin-bottom: 4px;">
+              <div>
+                <h2 class="card-title">默认同步策略与弹窗行为</h2>
+                <p class="card-desc">选择后即时自动保存，控制已连接工具捕获会话后的默认处理模式与弹窗习惯</p>
+              </div>
+            </div>
+            <div class="settings-item-list">
+              <div class="settings-item-row">
+                <div>
+                  <div class="settings-item-title">全局上传模式</div>
+                  <div class="settings-item-desc">控制检测到新会话时的默认上报与弹窗询问方式</div>
+                </div>
+                <div id="priv-upload-mode-seg" class="segmented-control owner-scope-control" role="group" aria-label="全局上传模式">
+                  <button type="button" class="seg-btn" data-priv-mode="ask">每次询问</button>
+                  <button type="button" class="seg-btn" data-priv-mode="auto">自动同步</button>
+                  <button type="button" class="seg-btn" data-priv-mode="manual">仅手动</button>
+                </div>
+              </div>
+              <div class="settings-item-row">
+                <div>
+                  <div class="settings-item-title">确认弹窗默认记住项目</div>
+                  <div class="settings-item-desc">弹窗询问时默认勾选「允许当前项目（文件夹）的所有会话自动同步」</div>
+                </div>
+                <label class="ui-switch" aria-label="确认弹窗默认勾选信任当前项目">
+                  <input type="checkbox" id="priv-default-allow-box" checked />
+                  <span class="ui-switch-slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card section-gap">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">项目文件夹规则（白名单 / 询问 / 忽略）</h2>
+                <p class="card-desc">按工作区路径前缀或项目 Key 匹配，精确控制每个仓库是否允许自动同步</p>
+              </div>
+            </div>
+            <form id="priv-add-rule-form" class="rule-add-form">
+              <input type="text" id="priv-rule-path" class="input input-sm flex-1" placeholder="项目文件夹路径，例如 /Users/you/work/secret-repo" required />
+              <input type="text" id="priv-rule-name" class="input input-sm" placeholder="显示名称（可选）" />
+              <select id="priv-rule-decision" class="input input-sm">
+                <option value="allow">允许自动同步</option>
+                <option value="ask">每次询问</option>
+                <option value="deny">一律忽略</option>
+              </select>
+              <button type="submit" class="btn btn-primary btn-sm">添加规则</button>
+            </form>
+            <div id="priv-rules-list" class="rules-table-wrap"></div>
+          </div>
+
+          <div class="card section-gap">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">自定义脱敏词库与实时测试</h2>
+                <p class="card-desc">在内置 Token/密钥脱敏基础上，补充公司内网域名、客户名称或正则规则（前缀 <code>re:</code>）</p>
+              </div>
+              <button type="button" id="priv-save-terms-btn" class="btn btn-primary btn-sm">保存脱敏词库</button>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label class="field-label" for="priv-terms-textarea">自定义敏感词（每行一条，正则请以 <code>re:</code> 开头）</label>
+                <textarea id="priv-terms-textarea" class="textarea mono" rows="7" placeholder="示例：&#10;internal.secret.local&#10;ACME-CORP-CONFIDENTIAL&#10;re:sk-[a-zA-Z0-9]{16,}"></textarea>
+              </div>
+              <div>
+                <label class="field-label" for="priv-redact-input">脱敏效果实时测试</label>
+                <textarea id="priv-redact-input" class="textarea mono" rows="4" placeholder="粘贴一段包含密钥、内网域名或敏感词汇的文本..."></textarea>
+                <div class="row-between" style="margin: 8px 0;">
+                  <button type="button" id="priv-test-redact-btn" class="btn btn-secondary btn-sm">测试脱敏效果</button>
+                  <span class="muted-meta">将实时使用左侧词库预览脱敏结果</span>
+                </div>
+                <pre id="priv-redact-output" class="redact-preview-box">等待测试...</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <!-- Slide-over Detail Drawer (used for Local Preview, Remote Detail, Share Detail) -->
+  <div id="drawer-backdrop" class="drawer-backdrop is-hidden" aria-hidden="true">
+    <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <header class="drawer-header">
+        <div>
+          <div id="drawer-kicker" class="drawer-kicker">会话详情</div>
+          <h2 id="drawer-title" class="drawer-title">-</h2>
+        </div>
+        <button type="button" id="drawer-close-btn" class="btn btn-ghost btn-sm" aria-label="关闭抽屉">关闭</button>
+      </header>
+      <div id="drawer-body" class="drawer-body"></div>
+      <footer id="drawer-footer" class="drawer-footer is-hidden"></footer>
+    </aside>
+  </div>
+
+  <!-- Share Modal (Tab 1: Team Relay Share, Tab 2: Public Read-Only Share Link) -->
+  <div id="share-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
+      <header class="modal-header">
+        <div>
+          <h2 id="share-modal-title" class="modal-title">分享会话</h2>
+          <p id="share-modal-subtitle" class="muted-meta"></p>
+        </div>
+        <button type="button" id="share-modal-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+      </header>
+      <div class="subtab-bar modal-subtabs">
+        <button type="button" class="subtab-btn is-active" data-share-tab="relay">团队协作接力分享</button>
+        <button type="button" class="subtab-btn" data-share-tab="link">生成只读分享外链</button>
+      </div>
+      <div class="modal-body">
+        <div id="share-bundle-preview" class="share-bundle-preview is-hidden"></div>
+        <!-- Tab 1: Team Relay -->
+        <div id="share-pane-relay">
+          <div id="share-relay-upstream-banner" class="relay-upstream-banner is-hidden"></div>
+          <div id="share-relay-session-wrap" class="is-hidden" style="margin-bottom:12px;">
+            <label class="field-label" for="share-relay-session-select">本轮关联会话（沿用上游或选择我已同步的会话）</label>
+            <select id="share-relay-session-select" class="input input-sm"></select>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="share-relay-title">分享标题</label>
+              <input type="text" id="share-relay-title" class="input input-sm" placeholder="简要描述当前进展或待接力问题" />
+            </div>
+            <div>
+              <label class="field-label" for="share-relay-stage">交接阶段</label>
+              <select id="share-relay-stage" class="input input-sm">
+                <option value="general">通用协作 (general)</option>
+                <option value="product">产品规划 (product)</option>
+                <option value="design">设计出图 (design)</option>
+                <option value="dev">开发实现 (dev)</option>
+                <option value="qa">测试验收 (qa)</option>
+                <option value="ops">发布运维 (ops)</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top:12px;">
+            <label class="field-label" for="share-relay-note">交接备注 / 上下文说明</label>
+            <textarea id="share-relay-note" class="textarea" rows="3" placeholder="向接力同事或 AI 说明当前已完成部分、阻塞点或下一步要求..."></textarea>
+          </div>
+          <div class="form-grid-2" style="margin-top:12px;">
+            <div>
+              <div class="field-label">指定接收同事</div>
+              <div id="share-colleagues-list" class="checklist-box">加载同事列表中...</div>
+            </div>
+            <div>
+              <div class="field-label">指定接收部门</div>
+              <div id="share-departments-list" class="checklist-box">加载部门列表中...</div>
+            </div>
+          </div>
+          <div style="margin-top:12px;">
+            <label class="field-label">当前会话产物与本地附件（可选，单文件 ≤ 50MB）</label>
+            <div id="share-relay-local-artifacts-box" class="local-artifacts-box">
+              <div class="local-artifacts-head">
+                <div class="row-gap">
+                  <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
+                  <span id="share-relay-local-count" class="badge badge-muted">0</span>
+                </div>
+                <div class="row-gap">
+                  <button type="button" id="share-relay-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+                  <button type="button" id="share-relay-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                </div>
+              </div>
+              <div id="share-relay-local-artifacts-list" class="local-artifacts-list">
+                <div class="muted-meta">正在扫描当前会话关联产物...</div>
+              </div>
+            </div>
+            <div id="share-relay-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽其他本地文件">
+              <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+              <input type="file" id="share-relay-files-input" multiple class="is-hidden" />
+            </div>
+            <div id="share-relay-staged-list" class="staged-artifact-list"></div>
+          </div>
+          <div class="modal-actions-inline">
+            <button type="button" id="share-relay-submit-btn" class="btn btn-primary btn-sm">发起团队接力分享</button>
+          </div>
+          <div id="share-relay-result" class="share-result-box is-hidden">
+            <div class="row-between">
+              <strong id="share-relay-result-title">已创建接力分享！复制下方 MCP 提示词发送给同事：</strong>
+              <button type="button" id="share-copy-mcp-btn" class="btn btn-secondary btn-xs">复制 MCP 提示词</button>
+            </div>
+            <pre id="share-mcp-prompt-out" class="code-box"></pre>
+          </div>
+        </div>
+
+        <!-- Tab 2: Public Read-Only Link -->
+        <div id="share-pane-link" class="is-hidden">
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="share-link-expiry">外链有效期</label>
+              <select id="share-link-expiry" class="input input-sm">
+                <option value="24">24 小时</option>
+                <option value="168" selected>7 天</option>
+                <option value="720">30 天</option>
+                <option value="0">永久有效</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="share-link-title">外链标题（可选）</label>
+              <input type="text" id="share-link-title" class="input input-sm" placeholder="默认使用会话标题" />
+            </div>
+          </div>
+          <div style="margin-top:12px;">
+            <label class="field-label" for="share-link-note">外链说明（可选）</label>
+            <input type="text" id="share-link-note" class="input input-sm" placeholder="仅限只读查看已脱敏会话记录" />
+          </div>
+          <div style="margin-top:12px;">
+            <label class="field-label">附带当前会话产物与本地文件（可选，单文件 ≤ 50MB）</label>
+            <div id="share-link-local-artifacts-box" class="local-artifacts-box">
+              <div class="local-artifacts-head">
+                <div class="row-gap">
+                  <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
+                  <span id="share-link-local-count" class="badge badge-muted">0</span>
+                </div>
+                <div class="row-gap">
+                  <button type="button" id="share-link-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+                  <button type="button" id="share-link-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                </div>
+              </div>
+              <div id="share-link-local-artifacts-list" class="local-artifacts-list">
+                <div class="muted-meta">正在扫描当前会话关联产物...</div>
+              </div>
+            </div>
+            <div id="share-link-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽外链附带产物">
+              <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+              <input type="file" id="share-link-files-input" multiple class="is-hidden" />
+            </div>
+            <div id="share-link-staged-list" class="staged-artifact-list"></div>
+          </div>
+          <div class="modal-actions-inline">
+            <button type="button" id="share-link-submit-btn" class="btn btn-primary btn-sm">生成只读分享链接</button>
+          </div>
+          <div id="share-link-created-box" class="share-result-box is-hidden">
+            <div class="field-label">只读外链已生成：</div>
+            <div class="input-with-btn">
+              <input type="text" id="share-link-url-out" class="input input-sm flex-1 mono" readonly />
+              <button type="button" id="share-copy-url-btn" class="btn btn-primary btn-sm">复制链接</button>
+            </div>
+          </div>
+          <div style="margin-top:16px;">
+            <div class="field-label">该会话已生成的有效外链</div>
+            <div id="share-existing-links-list" class="mini-links-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div id="delete-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+    <div class="modal-panel modal-panel-sm" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+      <header class="modal-header">
+        <h2 id="delete-modal-title" class="modal-title">确认删除云端会话</h2>
+        <button type="button" id="delete-modal-close-btn" class="btn btn-ghost btn-sm">取消</button>
+      </header>
+      <div class="modal-body">
+        <p id="delete-modal-desc" class="delete-warning-text"></p>
+        <div class="delete-warning-box">
+          删除后将永久清除服务端该会话的所有事件记录，自动撤销关联的团队分享与只读外链，并标记本地策略避免再次自动重复上报。
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" id="delete-modal-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+        <button type="button" id="delete-modal-confirm-btn" class="btn btn-danger btn-sm">确认永久删除</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Guided Onboarding Wizard Modal -->
+  <div id="onboarding-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+    <div class="modal-panel onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+      <header class="onboarding-hero">
+        <div class="onboarding-brand">
+          <svg class="brand-logo onboarding-logo" width="44" height="44" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="pcBgOnboard" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#3B82F6"/>
+                <stop offset="100%" stop-color="#6366F1"/>
+              </linearGradient>
+            </defs>
+            <rect width="36" height="36" rx="9" fill="url(#pcBgOnboard)"/>
+            <path d="M9.5 18H13.5L16.2 12L19.8 24L22.5 18H26.5" stroke="#FFFFFF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="26.5" cy="18" r="2.1" fill="#34D399"/>
+          </svg>
+          <div>
+            <h2 id="onboarding-title" class="onboarding-title">欢迎使用 AgentFlow</h2>
+            <p class="onboarding-subtitle">两步完成团队账号登录与 AI 工具连接 · 关闭窗口后将常驻顶部状态栏 / 右下角托盘</p>
+          </div>
+        </div>
+        <button type="button" id="ob-close-btn" class="btn btn-ghost btn-sm" aria-label="关闭接入向导">✕</button>
+      </header>
+
+      <div class="ob-steps-indicator" aria-label="配置步骤">
+        <div id="ob-ind-1" class="ob-step-pill is-active">
+          <span class="ob-step-num">1</span>
+          <span>登录团队账号</span>
+        </div>
+        <div class="ob-step-sep"></div>
+        <div id="ob-ind-2" class="ob-step-pill">
+          <span class="ob-step-num">2</span>
+          <span>连接 AI 工具</span>
+        </div>
+        <div class="ob-step-sep"></div>
+        <div id="ob-ind-3" class="ob-step-pill">
+          <span class="ob-step-num">3</span>
+          <span>同步策略</span>
+        </div>
+      </div>
+
+      <div class="modal-body onboarding-body">
+        <!-- Step 1: Browser Auth Only -->
+        <section class="ob-step-card">
+          <div class="ob-step-head">
+            <div>
+              <h3 class="ob-step-title">第 1 步 · 登录团队账号</h3>
+              <p class="ob-step-desc">通过默认浏览器一键完成身份授权，凭证安全保存至本地。</p>
+            </div>
+            <span id="ob-step1-badge" class="badge badge-warn">待授权</span>
+          </div>
+          <div class="ob-login-row">
+            <button type="button" id="ob-browser-login-btn" class="btn btn-primary btn-sm">打开浏览器一键授权</button>
+            <span class="muted-text">将在默认浏览器打开团队登录页面</span>
+          </div>
+          <div id="ob-login-pending-hint" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;">
+            <span>浏览器授权页面已打开，请在网页中确认登录后等待自动完成...</span>
+          </div>
+          <div id="ob-login-account-summary" class="ob-account-summary is-hidden"></div>
+        </section>
+
+        <!-- Step 2: Agent Connections -->
+        <section class="ob-step-card">
+          <div class="ob-step-head">
+            <div>
+              <h3 class="ob-step-title">第 2 步 · 检测并连接本地 AI 工具</h3>
+              <p class="ob-step-desc">已自动检测本机安装的 AI 工具，开启开关即可连接；若使用国际版或自定义目录，可全盘扫描或手动指定位置。</p>
+            </div>
+            <div class="row-gap">
+              <button type="button" id="ob-scan-agents-btn" class="btn btn-ghost btn-xs">全盘扫描</button>
+              <span id="ob-step2-badge" class="badge badge-muted">0 / 5 已连接</span>
+            </div>
+          </div>
+          <div id="ob-hooks-checklist" class="ob-hooks-grid"></div>
+        </section>
+
+        <!-- Step 3: Policy & Autostart (instant save) -->
+        <section class="ob-step-card">
+          <div class="ob-step-head">
+            <div>
+              <h3 class="ob-step-title">第 3 步 · 默认同步策略与后台驻留</h3>
+              <p class="ob-step-desc">点击策略卡片或开关立即生效，随时可在「设置」中调整。</p>
+            </div>
+          </div>
+          <div class="ob-mode-grid" role="group" aria-label="向导默认上传策略">
+            <button type="button" class="ob-mode-btn is-active" data-ob-mode="ask">
+              <strong>每次询问（推荐）</strong>
+              <span>新项目首条会话弹窗确认，勾选信任后自动同步</span>
+            </button>
+            <button type="button" class="ob-mode-btn" data-ob-mode="auto">
+              <strong>自动同步</strong>
+              <span>除显式忽略的项目外，对话结束自动脱敏上报</span>
+            </button>
+            <button type="button" class="ob-mode-btn" data-ob-mode="manual">
+              <strong>仅手动</strong>
+              <span>不自动弹窗或上报，仅通过历史扫描手动选择</span>
+            </button>
+          </div>
+          <div class="row-between ob-autostart-row">
+            <span>开机自动启动并在顶部状态栏 / 右下角托盘静默驻留</span>
+            <label class="ui-switch" aria-label="开机自动启动并在后台驻留">
+              <input type="checkbox" id="ob-autostart-toggle" checked />
+              <span class="ui-switch-slider"></span>
+            </label>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

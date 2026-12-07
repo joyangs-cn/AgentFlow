@@ -37,7 +37,7 @@ test('REST API endpoints, auth enforcement, ingestion, and static serving', asyn
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
     assert.equal(health.status, 'ok');
-    assert.equal(health.version, '0.2.12');
+    assert.equal(health.version, '0.2.13');
     assert.equal(health.db_events, 0);
     assert.equal(health.auth_required, true);
     assert.equal(health.ingest_auth_required, true);
@@ -259,8 +259,8 @@ test('GET /downloads/:filename serves binaries safely and guards path traversal'
   fs.mkdirSync(downloadsDir, { recursive: true });
   const linuxBytes = Buffer.from('linux-binary-payload-v1');
   const dmgBytes = Buffer.from('macos-dmg-payload-v1');
-  fs.writeFileSync(path.join(downloadsDir, 'agent-reporter-linux-amd64'), linuxBytes);
-  fs.writeFileSync(path.join(downloadsDir, 'AgentReporter-macos.dmg'), dmgBytes);
+  fs.writeFileSync(path.join(downloadsDir, 'agent-flow-linux-amd64'), linuxBytes);
+  fs.writeFileSync(path.join(downloadsDir, 'AgentFlow-macos.dmg'), dmgBytes);
 
   const instance = await startServer({
     port: 0,
@@ -271,30 +271,35 @@ test('GET /downloads/:filename serves binaries safely and guards path traversal'
   });
 
   try {
-    const okRes = await fetch(`${instance.url}/downloads/agent-reporter-linux-amd64`);
+    const okRes = await fetch(`${instance.url}/downloads/agent-flow-linux-amd64`);
     assert.equal(okRes.status, 200);
     assert.equal(okRes.headers.get('content-type'), 'application/octet-stream');
     assert.equal(Number(okRes.headers.get('content-length')), linuxBytes.length);
     const bodyBuf = Buffer.from(await okRes.arrayBuffer());
     assert.deepEqual(bodyBuf, linuxBytes);
 
-    const dmgRes = await fetch(`${instance.url}/downloads/AgentReporter-macos.dmg`);
+    const dmgRes = await fetch(`${instance.url}/downloads/AgentFlow-macos.dmg`);
     assert.equal(dmgRes.status, 200);
     assert.equal(dmgRes.headers.get('content-type'), 'application/x-apple-diskimage');
     assert.equal(Number(dmgRes.headers.get('content-length')), dmgBytes.length);
 
-    const headRes = await fetch(`${instance.url}/downloads/agent-reporter-linux-amd64`, { method: 'HEAD' });
+    // Legacy filename aliases should continue resolving cleanly
+    const legacyDmgRes = await fetch(`${instance.url}/downloads/AgentReporter-macos.dmg`);
+    assert.equal(legacyDmgRes.status, 200);
+    assert.equal(Number(legacyDmgRes.headers.get('content-length')), dmgBytes.length);
+
+    const headRes = await fetch(`${instance.url}/downloads/agent-flow-linux-amd64`, { method: 'HEAD' });
     assert.equal(headRes.status, 200);
     assert.equal(Number(headRes.headers.get('content-length')), linuxBytes.length);
 
     const manifestRes = await fetch(`${instance.url}/downloads/manifest.json`);
     assert.equal(manifestRes.status, 200);
     const manifest = await manifestRes.json();
-    assert.equal(manifest.version, '0.2.12');
-    assert.equal(manifest.binaries['linux-amd64'].filename, 'agent-reporter-linux-amd64');
+    assert.equal(manifest.version, '0.2.13');
+    assert.equal(manifest.binaries['linux-amd64'].filename, 'agent-flow-linux-amd64');
     assert.equal(manifest.binaries['linux-amd64'].size, linuxBytes.length);
     assert.match(manifest.binaries['linux-amd64'].sha256, /^[a-f0-9]{64}$/);
-    assert.equal(manifest.binaries['macos-dmg'].filename, 'AgentReporter-macos.dmg');
+    assert.equal(manifest.binaries['macos-dmg'].filename, 'AgentFlow-macos.dmg');
     assert.equal(manifest.binaries['macos-dmg'].size, dmgBytes.length);
 
     const missingRes = await fetch(`${instance.url}/downloads/non-existent-file`);

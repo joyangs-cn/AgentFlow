@@ -1,0 +1,6 @@
+{
+  "name": "model-reporter",
+  "version": "0.1.0",
+  "description": "Report Codex CLI prompts, responses, incremental token usage, and project progress to AgentFlow.",
+  "hooks": "./hooks.json"
+}

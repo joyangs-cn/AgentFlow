@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeSubmitPrompt": [
+      {
+        "command": "agent-flow hook --agent cursor --event beforeSubmitPrompt"
+      }
+    ],
+    "afterAgentResponse": [
+      {
+        "command": "agent-flow hook --agent cursor --event afterAgentResponse"
+      }
+    ],
+    "stop": [
+      {
+        "command": "agent-flow hook --agent cursor --event stop"
+      }
+    ]
+  }
+}
