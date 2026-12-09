@@ -621,12 +621,24 @@ func (m *AntigravityMetadata) ResolveProject(sessionID, workspacePath string) (m
 		workspace = conv.WorkspacePath
 	}
 
-	if conv.ProjectName == "" && workspace != "" && m != nil {
+	if workspace != "" && m != nil {
 		if matched, ok := m.MatchProjectByPath(workspace); ok {
-			if conv.ProjectID == "" || conv.ProjectID == "outside-of-project" {
-				conv.ProjectID = matched.ID
+			if conv.ProjectName == "" {
+				if conv.ProjectID == "" || conv.ProjectID == "outside-of-project" {
+					conv.ProjectID = matched.ID
+				}
+				conv.ProjectName = matched.Name
 			}
-			conv.ProjectName = matched.Name
+			if !matched.IsSidecar {
+				cleanWs := filepath.Clean(workspace)
+				for _, p := range matched.WorkspacePaths {
+					cleanP := filepath.Clean(p)
+					if cleanP != "" && cleanWs != cleanP && isPathWithinDir(cleanWs, cleanP) {
+						workspace = cleanP
+						break
+					}
+				}
+			}
 		}
 	}
 
@@ -715,4 +727,12 @@ func DecodeFileURI(raw string) string {
 func collapseWhitespace(s string) string {
 	fields := strings.Fields(strings.TrimSpace(s))
 	return strings.Join(fields, " ")
+}
+
+func isPathWithinDir(target, base string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

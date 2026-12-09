@@ -39,6 +39,9 @@ type EngineInfo struct {
 	MCPMode        string   `json:"mcp_mode"` // "ephemeral" | "managed"
 	MCPConfigured  bool     `json:"mcp_configured"`
 	InstallHint    string   `json:"install_hint,omitempty"`
+	InstallCmd     string   `json:"install_cmd,omitempty"`
+	InstallURL     string   `json:"install_url,omitempty"`
+	InstallSteps   []string `json:"install_steps,omitempty"`
 	SupportsResume bool     `json:"supports_resume"`
 }
 

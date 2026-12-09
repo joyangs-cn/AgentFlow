@@ -17,6 +17,7 @@ import (
 
 	"modelreporter/agent-flow/internal/assistant"
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/installer"
 	"modelreporter/agent-flow/internal/policy"
 	"modelreporter/agent-flow/internal/queue"
 )
@@ -202,6 +203,83 @@ func TestAssistantHTTPEndpointsAndChatSend(t *testing.T) {
 	expResp.Body.Close()
 	if expResp.StatusCode != http.StatusOK || !strings.Contains(string(expBytes), "# 今日日报") {
 		t.Fatalf("report export unexpected: status=%d body=%q", expResp.StatusCode, string(expBytes))
+	}
+}
+
+func TestAssistantUninstalledEngineReturnsInstallGuidance(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	_ = config.Save(homeDir, config.Config{ServerURL: "http://127.0.0.1:18787"})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+	srv.assistant.detectEngines = func(uh string, hookTargets []installer.DoctorItem, mcpCfg assistant.MCPConfig) []assistant.EngineInfo {
+		return []assistant.EngineInfo{
+			{
+				ID:           assistant.EngineClaude,
+				Name:         "Claude Code",
+				Command:      "claude",
+				BinaryPath:   "/usr/local/bin/claude",
+				Available:    true,
+				InstallHint:  "npm install -g @anthropic-ai/claude-code",
+				InstallCmd:   "npm install -g @anthropic-ai/claude-code",
+				InstallURL:   "https://docs.anthropic.com/en/docs/claude-code/overview",
+				InstallSteps: []string{"step 1"},
+			},
+			{
+				ID:           assistant.EngineCodex,
+				Name:         "Codex",
+				Command:      "codex",
+				Available:    false,
+				InstallHint:  "npm install -g @openai/codex",
+				InstallCmd:   "npm install -g @openai/codex",
+				InstallURL:   "https://github.com/openai/codex",
+				InstallSteps: []string{"安装 Node.js", "执行 npm install -g @openai/codex"},
+			},
+		}
+	}
+
+	// 1. Chat send targeting uninstalled engine must return HTTP 400 with engine_not_installed + install metadata.
+	resp := doLocalRequest(t, ts, http.MethodPost, "/api/local/assistant/chat/send", map[string]any{
+		"prompt": "帮我查询今天的工作进展",
+		"engine": "codex",
+	})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("chat send uninstalled status=%d, want 400", resp.StatusCode)
+	}
+	var chatErr struct {
+		Error  string                `json:"error"`
+		Code   string                `json:"code"`
+		Engine *assistant.EngineInfo `json:"engine"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&chatErr); err != nil {
+		t.Fatal(err)
+	}
+	if chatErr.Code != "engine_not_installed" {
+		t.Fatalf("chat error code=%q, want engine_not_installed", chatErr.Code)
+	}
+	if chatErr.Engine == nil || chatErr.Engine.ID != assistant.EngineCodex || chatErr.Engine.InstallCmd == "" || len(chatErr.Engine.InstallSteps) == 0 {
+		t.Fatalf("expected codex install metadata, got %+v", chatErr.Engine)
+	}
+
+	// 2. Manual report generation explicitly targeting uninstalled engine must NOT silently fall back.
+	repResp := doLocalRequest(t, ts, http.MethodPost, "/api/local/assistant/reports/generate", map[string]any{
+		"kind":   "daily",
+		"engine": "codex",
+	})
+	defer repResp.Body.Close()
+	if repResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("manual report uninstalled status=%d, want 400", repResp.StatusCode)
+	}
+	var repErr struct {
+		Code   string                `json:"code"`
+		Engine *assistant.EngineInfo `json:"engine"`
+	}
+	if err := json.NewDecoder(repResp.Body).Decode(&repErr); err != nil {
+		t.Fatal(err)
+	}
+	if repErr.Code != "engine_not_installed" || repErr.Engine == nil || repErr.Engine.ID != assistant.EngineCodex {
+		t.Fatalf("unexpected report error payload: %+v", repErr)
 	}
 }
 

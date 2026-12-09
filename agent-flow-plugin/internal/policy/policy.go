@@ -81,6 +81,7 @@ type Policy struct {
 	DefaultAllowProjectBox bool                       `json:"default_allow_project_box"`
 	PausedUntil            string                     `json:"paused_until,omitempty"`
 	AutoStart              bool                       `json:"auto_start"`
+	AutoStartConfigured    bool                       `json:"auto_start_configured,omitempty"`
 	OnboardingCompleted    bool                       `json:"onboarding_completed,omitempty"`
 	CustomRedactTerms      []string                   `json:"custom_redact_terms,omitempty"`
 	ProjectRules           []ProjectRule              `json:"project_rules,omitempty"`
@@ -259,6 +260,9 @@ func EnsureFrontendInitialized(homeDir string) (Policy, error) {
 		p.FrontendEnabled = true
 		p.UploadMode = ModeAsk
 		p.DefaultAllowProjectBox = true
+		if !p.AutoStartConfigured {
+			p.AutoStart = true
+		}
 		if p.SessionDecisions == nil {
 			p.SessionDecisions = make(map[string]SessionDecision)
 		}

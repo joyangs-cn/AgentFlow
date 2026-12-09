@@ -745,3 +745,100 @@ test('mcp-stdio.js supports session sharing tools in remote SERVER_URL mode with
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Relay status transitions: pending, ignored, acknowledged, and handed_off with downstream_count', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-shares-status-'));
+  const dbPath = path.join(dir, 'shares-status.db');
+  const instance = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath,
+    authEnabled: true,
+    adminPassword: 'AdminPassword1!'
+  });
+
+  try {
+    setupOrgAndUsers(instance.repo);
+    const pmAuth = await loginAs(instance.url, 'pm_lin', 'Password1!');
+    const designAuth = await loginAs(instance.url, 'design_su', 'Password1!');
+
+    const createRes = await apiJson(instance.url, '/api/v1/shares', {
+      method: 'POST',
+      token: pmAuth.pat,
+      body: {
+        session_id: 'sess-pm-checkout',
+        stage: 'product',
+        title: '收银台状态流转测试',
+        user_ids: [designAuth.user.id]
+      }
+    });
+    assert.equal(createRes.status, 201);
+    const share1 = createRes.body.share;
+
+    // 1. Ignore -> my_status=ignored, unacknowledged_count=0
+    const ignoreRes = await apiJson(instance.url, `/api/v1/shares/${encodeURIComponent(share1.id)}/ack`, {
+      method: 'POST',
+      token: designAuth.pat,
+      body: { status: 'ignored' }
+    });
+    assert.equal(ignoreRes.status, 200);
+    assert.equal(ignoreRes.body.receipt.status, 'ignored');
+
+    let recvList = await apiJson(instance.url, '/api/v1/shares?box=received', { token: designAuth.pat });
+    assert.equal(recvList.status, 200);
+    assert.equal(recvList.body.unacknowledged_count, 0);
+    assert.equal(recvList.body.shares[0].my_status, 'ignored');
+
+    // 2. Restore to pending -> my_status=pending, unacknowledged_count=1
+    const restoreRes = await apiJson(instance.url, `/api/v1/shares/${encodeURIComponent(share1.id)}/ack`, {
+      method: 'POST',
+      token: designAuth.pat,
+      body: { status: 'pending' }
+    });
+    assert.equal(restoreRes.status, 200);
+    assert.equal(restoreRes.body.receipt.status, 'pending');
+
+    recvList = await apiJson(instance.url, '/api/v1/shares?box=received', { token: designAuth.pat });
+    assert.equal(recvList.body.unacknowledged_count, 1);
+    assert.equal(recvList.body.shares[0].my_status, 'pending');
+
+    // 3. Acknowledge -> my_status=acknowledged, unacknowledged_count=0
+    const ackRes = await apiJson(instance.url, `/api/v1/shares/${encodeURIComponent(share1.id)}/ack`, {
+      method: 'POST',
+      token: designAuth.pat,
+      body: { status: 'acknowledged' }
+    });
+    assert.equal(ackRes.status, 200);
+    assert.equal(ackRes.body.receipt.status, 'acknowledged');
+
+    recvList = await apiJson(instance.url, '/api/v1/shares?box=received', { token: designAuth.pat });
+    assert.equal(recvList.body.unacknowledged_count, 0);
+    assert.equal(recvList.body.shares[0].my_status, 'acknowledged');
+
+    // 4. Create downstream share -> parent automatically gets my_status=handed_off & downstream_count=1
+    const childRes = await apiJson(instance.url, '/api/v1/shares', {
+      method: 'POST',
+      token: designAuth.pat,
+      body: {
+        session_id: 'sess-design-checkout',
+        parent_share_id: share1.id,
+        stage: 'design',
+        title: '下游设计稿移交',
+        departments: ['研发中心']
+      }
+    });
+    assert.equal(childRes.status, 201);
+
+    recvList = await apiJson(instance.url, '/api/v1/shares?box=received', { token: designAuth.pat });
+    assert.equal(recvList.body.shares[0].my_status, 'handed_off');
+    assert.equal(recvList.body.shares[0].downstream_count, 1);
+
+    const pmSent = await apiJson(instance.url, '/api/v1/shares?box=sent', { token: pmAuth.pat });
+    assert.equal(pmSent.status, 200);
+    assert.equal(pmSent.body.shares[0].downstream_count, 1);
+    assert.equal(pmSent.body.shares[0].handed_off_count, 1);
+  } finally {
+    await instance.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

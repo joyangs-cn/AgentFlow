@@ -1531,7 +1531,8 @@ export function createApiHandler({ config, repo }) {
             shareId,
             {
               memory_note: body?.memory_note ?? '',
-              linked_session_id: body?.linked_session_id ?? ''
+              linked_session_id: body?.linked_session_id ?? '',
+              status: body?.status ?? 'acknowledged'
             },
             { user: auth.user }
           );

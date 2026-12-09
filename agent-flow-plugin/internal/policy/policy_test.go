@@ -67,18 +67,20 @@ func TestLoadFromMissingAndSave(t *testing.T) {
 func TestEnsureFrontendInitialized(t *testing.T) {
 	homeDir := t.TempDir()
 
-	// Missing policy -> initializes with FrontendEnabled=true, ModeAsk, DefaultAllowProjectBox=true.
+	// Missing policy -> initializes with FrontendEnabled=true, ModeAsk, DefaultAllowProjectBox=true, AutoStart=true.
 	p, err := EnsureFrontendInitialized(homeDir)
 	if err != nil {
 		t.Fatalf("EnsureFrontendInitialized failed: %v", err)
 	}
-	if !p.FrontendEnabled || p.UploadMode != ModeAsk || !p.DefaultAllowProjectBox {
+	if !p.FrontendEnabled || p.UploadMode != ModeAsk || !p.DefaultAllowProjectBox || !p.AutoStart {
 		t.Fatalf("unexpected initialized policy: %+v", p)
 	}
 
-	// User switches to ModeAuto -> subsequent EnsureFrontendInitialized preserves it.
+	// User switches to ModeAuto and explicitly disables AutoStart -> subsequent EnsureFrontendInitialized preserves it.
 	p.UploadMode = ModeAuto
 	p.DefaultAllowProjectBox = false
+	p.AutoStart = false
+	p.AutoStartConfigured = true
 	if err := Save(homeDir, p); err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +88,7 @@ func TestEnsureFrontendInitialized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p2.UploadMode != ModeAuto || p2.DefaultAllowProjectBox {
+	if p2.UploadMode != ModeAuto || p2.DefaultAllowProjectBox || p2.AutoStart || !p2.AutoStartConfigured {
 		t.Fatalf("expected existing enabled policy preserved, got %+v", p2)
 	}
 

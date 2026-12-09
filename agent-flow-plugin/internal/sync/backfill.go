@@ -1157,9 +1157,39 @@ func normalizeAntigravityCandidatePath(raw string) string {
 		return ""
 	}
 	if info, err := os.Stat(clean); err == nil && info.IsDir() {
-		return clean
+		return resolveInferredRepoRoot(clean)
 	}
-	return filepath.Dir(clean)
+	return resolveInferredRepoRoot(filepath.Dir(clean))
+}
+
+func resolveInferredRepoRoot(dir string) string {
+	clean := filepath.Clean(dir)
+	if clean == "" || clean == "." {
+		return ""
+	}
+	home, _ := os.UserHomeDir()
+	cleanHome := ""
+	if home != "" {
+		cleanHome = filepath.Clean(home)
+	}
+	cur := clean
+	for {
+		if cur == "" || cur == "." || (cleanHome != "" && strings.EqualFold(cur, cleanHome)) {
+			break
+		}
+		if _, err := os.Stat(filepath.Join(cur, ".model-reporter.json")); err == nil {
+			return cur
+		}
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return clean
 }
 
 func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, wbMeta *parser.WorkBuddyMetadata) parsedSession {

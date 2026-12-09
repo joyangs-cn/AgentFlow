@@ -4678,6 +4678,31 @@ export function openDatabase(dbPath, options = {}) {
       }
     }
 
+    const downstreamCountByShare = new Map();
+    const myHandedOffParentIds = new Set();
+    if (shareIds.length > 0) {
+      const childRows = db
+        .prepare(
+          `
+        SELECT parent_share_id, shared_by_user_id
+        FROM session_shares
+        WHERE status = 'active' AND parent_share_id IN (${idPlaceholders})
+      `
+        )
+        .all(...shareIds);
+      const vId = user?.id ? Number(user.id) : null;
+      for (const cr of childRows) {
+        if (!cr.parent_share_id) continue;
+        downstreamCountByShare.set(
+          cr.parent_share_id,
+          (downstreamCountByShare.get(cr.parent_share_id) || 0) + 1
+        );
+        if (vId && cr.shared_by_user_id && Number(cr.shared_by_user_id) === vId) {
+          myHandedOffParentIds.add(cr.parent_share_id);
+        }
+      }
+    }
+
     const viewerId = user?.id ? Number(user.id) : null;
     const role = user ? normalizeRole(user.role) : 'super_admin';
 
@@ -4699,6 +4724,15 @@ export function openDatabase(dbPath, options = {}) {
         (role === 'org_admin' && user?.enterprise_id === row.enterprise_id) ||
         authz.isSharer;
       const shareArts = artifactsByShare.get(row.id) || [];
+      const receiptStatus = myReceipt?.status || '';
+      let myStatus = 'pending';
+      if (receiptStatus === 'ignored') {
+        myStatus = 'ignored';
+      } else if (receiptStatus === 'handed_off' || myHandedOffParentIds.has(row.id)) {
+        myStatus = 'handed_off';
+      } else if (receiptStatus === 'acknowledged') {
+        myStatus = 'acknowledged';
+      }
 
       return {
         id: row.id,
@@ -4728,9 +4762,12 @@ export function openDatabase(dbPath, options = {}) {
         targets,
         receipts,
         acknowledged_count: receipts.filter((r) => r.status === 'acknowledged').length,
+        handed_off_count: receipts.filter((r) => r.status === 'handed_off').length,
+        ignored_count: receipts.filter((r) => r.status === 'ignored').length,
+        downstream_count: downstreamCountByShare.get(row.id) || 0,
         viewed_count: receipts.length,
         my_receipt: myReceipt,
-        my_status: myReceipt?.status || 'pending',
+        my_status: myStatus,
         is_sharer: authz.isSharer,
         is_recipient: authz.isRecipient,
         can_manage: canManage,
@@ -5082,6 +5119,32 @@ export function openDatabase(dbPath, options = {}) {
       for (const t of targets) {
         insertTargetStmt.run(shareId, t.target_type, t.target_id, t.target_name, t.target_sublabel, now);
       }
+      if (parentRow && sharedByUserId && sharedByUserId > 0) {
+        db.prepare(
+          `
+          INSERT INTO session_share_receipts (
+            share_id, user_id, username, display_name, status, memory_note, linked_session_id,
+            view_count, first_viewed_at, last_viewed_at, acknowledged_at
+          ) VALUES (?, ?, ?, ?, 'handed_off', '', ?, 1, ?, ?, ?)
+          ON CONFLICT(share_id, user_id) DO UPDATE SET
+            username = excluded.username,
+            display_name = excluded.display_name,
+            status = 'handed_off',
+            linked_session_id = CASE WHEN excluded.linked_session_id != '' THEN excluded.linked_session_id ELSE session_share_receipts.linked_session_id END,
+            last_viewed_at = excluded.last_viewed_at,
+            acknowledged_at = COALESCE(session_share_receipts.acknowledged_at, excluded.acknowledged_at)
+        `
+        ).run(
+          parentRow.id,
+          sharedByUserId,
+          sharedByUsername,
+          sharedByName,
+          primarySessionId,
+          now,
+          now,
+          now
+        );
+      }
       db.exec('COMMIT;');
     } catch (err) {
       try {
@@ -5143,7 +5206,7 @@ export function openDatabase(dbPath, options = {}) {
       const isRecv = isActive && item.is_recipient && !item.is_sharer;
       if (isRecv) {
         receivedCount += 1;
-        if (item.my_status !== 'acknowledged') {
+        if (item.my_status === 'pending') {
           unacknowledgedCount += 1;
         }
       }
@@ -5184,7 +5247,7 @@ export function openDatabase(dbPath, options = {}) {
     }
 
     if (unacknowledged_only) {
-      filtered = filtered.filter((item) => item.my_status !== 'acknowledged');
+      filtered = filtered.filter((item) => item.my_status === 'pending');
     }
 
     const needle = String(q || '').trim().toLowerCase();
@@ -5747,12 +5810,16 @@ export function openDatabase(dbPath, options = {}) {
 
   function acknowledgeSharedSession(
     shareId,
-    { memory_note = '', linked_session_id = '' } = {},
+    { memory_note = '', linked_session_id = '', status = 'acknowledged' } = {},
     { user = null } = {}
   ) {
     const cleanId = String(shareId || '').trim();
     if (!cleanId) {
       throw createHttpError('share_id 不能为空', 400);
+    }
+    const rawStatus = String(status ?? 'acknowledged').trim().toLowerCase() || 'acknowledged';
+    if (!['acknowledged', 'handed_off', 'ignored', 'pending'].includes(rawStatus)) {
+      throw createHttpError(`无效的接力状态: ${status}`, 400);
     }
 
     const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
@@ -5774,23 +5841,28 @@ export function openDatabase(dbPath, options = {}) {
     const cleanMemoryNote = String(memory_note ?? '').trim().slice(0, 2000);
     const cleanLinkedSid = String(linked_session_id ?? '').trim().slice(0, 160);
     const now = new Date().toISOString();
+    const ackAt = rawStatus === 'acknowledged' || rawStatus === 'handed_off' ? now : null;
 
     db.prepare(
       `
       INSERT INTO session_share_receipts (
         share_id, user_id, username, display_name, status, memory_note, linked_session_id,
         view_count, first_viewed_at, last_viewed_at, acknowledged_at
-      ) VALUES (?, ?, ?, ?, 'acknowledged', ?, ?, 1, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
       ON CONFLICT(share_id, user_id) DO UPDATE SET
         username = excluded.username,
         display_name = excluded.display_name,
-        status = 'acknowledged',
+        status = excluded.status,
         memory_note = CASE WHEN excluded.memory_note != '' THEN excluded.memory_note ELSE session_share_receipts.memory_note END,
         linked_session_id = CASE WHEN excluded.linked_session_id != '' THEN excluded.linked_session_id ELSE session_share_receipts.linked_session_id END,
         last_viewed_at = excluded.last_viewed_at,
-        acknowledged_at = excluded.acknowledged_at
+        acknowledged_at = CASE
+          WHEN excluded.status IN ('acknowledged', 'handed_off') THEN COALESCE(session_share_receipts.acknowledged_at, excluded.acknowledged_at)
+          WHEN excluded.status = 'pending' THEN NULL
+          ELSE session_share_receipts.acknowledged_at
+        END
     `
-    ).run(cleanId, uid, uname, dname, cleanMemoryNote, cleanLinkedSid, now, now, now);
+    ).run(cleanId, uid, uname, dname, rawStatus, cleanMemoryNote, cleanLinkedSid, now, now, ackAt);
 
     const receiptRow = db
       .prepare(

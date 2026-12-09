@@ -1039,3 +1039,24 @@ func TestDecodeFileURIAndWindowsWorkspaceNormalization(t *testing.T) {
 		t.Fatalf("unexpected decoded project: %+v", res.Event.Project)
 	}
 }
+
+func TestAntigravityResolveProjectNormalizesSubdirToProjectRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "ModelReporter")
+	sub := filepath.Join(root, "progress-dashboard-server", "src")
+	meta := newAntigravityMetadata()
+	agProj := AntigravityProject{
+		ID:             "proj-mr",
+		Name:           "AgentReporter",
+		WorkspacePaths: []string{root},
+	}
+	meta.ProjectsByID[agProj.ID] = agProj
+	meta.ProjectsByPath[filepath.Clean(root)] = agProj
+
+	proj, conv := meta.ResolveProject("conv-sub", sub)
+	if proj.WorkspacePath != filepath.Clean(root) {
+		t.Fatalf("expected normalized WorkspacePath %q, got %q", filepath.Clean(root), proj.WorkspacePath)
+	}
+	if proj.Name != "AgentReporter" || conv.ProjectID != "proj-mr" {
+		t.Fatalf("unexpected project/conv: proj=%+v conv=%+v", proj, conv)
+	}
+}

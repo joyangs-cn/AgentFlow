@@ -34,10 +34,10 @@ if [[ ! -f "${SCRIPT_DIR}/AppIcon.icns" ]]; then
 fi
 
 echo "Compiling universal AgentFlowTray.swift (arm64 + x86_64)..."
-swiftc -O -target arm64-apple-macos12.0 -framework Cocoa -framework WebKit \
+swiftc -O -target arm64-apple-macos12.0 -framework Cocoa -framework WebKit -framework UserNotifications \
   -o "${DIST_DIR}/AgentFlow-arm64" \
   "${SCRIPT_DIR}/AgentFlowTray.swift"
-swiftc -O -target x86_64-apple-macos12.0 -framework Cocoa -framework WebKit \
+swiftc -O -target x86_64-apple-macos12.0 -framework Cocoa -framework WebKit -framework UserNotifications \
   -o "${DIST_DIR}/AgentFlow-x86_64" \
   "${SCRIPT_DIR}/AgentFlowTray.swift"
 lipo -create "${DIST_DIR}/AgentFlow-arm64" "${DIST_DIR}/AgentFlow-x86_64" \

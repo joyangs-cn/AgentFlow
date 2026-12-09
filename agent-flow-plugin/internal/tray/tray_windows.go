@@ -19,12 +19,17 @@ import (
 )
 
 const (
-	consentPopupLogicalWidth   = 380
-	consentPopupLogicalHeight  = 244
-	consentWindowTitlePrefix   = "AgentFlow · 会话同步确认"
-	spiGetWorkArea             = 0x0030
-	swpNoActivate              = 0x0010
-	swpShowWindow              = 0x0040
+	consentPopupLogicalWidth  = 380
+	consentPopupLogicalHeight = 244
+	spiGetWorkArea            = 0x0030
+	swMaximize                = 3
+	swShow                    = 5
+	swRestore                 = 9
+	swpNoZOrder               = 0x0004
+	swpNoActivate             = 0x0010
+	swpShowWindow             = 0x0040
+	monitorDefaultToNearest   = 0x00000002
+	asfwAny                   = ^uintptr(0)
 
 	wmNull           = 0x0000
 	wmDestroy        = 0x0002
@@ -102,12 +107,24 @@ var (
 	procLoadIconW             = user32.NewProc("LoadIconW")
 	procSetTimer              = user32.NewProc("SetTimer")
 	procKillTimer             = user32.NewProc("KillTimer")
-	procSystemParametersInfoW = user32.NewProc("SystemParametersInfoW")
-	procSetWindowPos          = user32.NewProc("SetWindowPos")
-	procEnumWindows           = user32.NewProc("EnumWindows")
-	procGetWindowTextW        = user32.NewProc("GetWindowTextW")
-	procIsWindowVisible       = user32.NewProc("IsWindowVisible")
-	procGetDpiForWindow       = user32.NewProc("GetDpiForWindow")
+	procSystemParametersInfoW       = user32.NewProc("SystemParametersInfoW")
+	procSetWindowPos                = user32.NewProc("SetWindowPos")
+	procGetWindowRect               = user32.NewProc("GetWindowRect")
+	procShowWindow                  = user32.NewProc("ShowWindow")
+	procIsIconic                    = user32.NewProc("IsIconic")
+	procIsZoomed                    = user32.NewProc("IsZoomed")
+	procIsWindow                    = user32.NewProc("IsWindow")
+	procBringWindowToTop            = user32.NewProc("BringWindowToTop")
+	procAllowSetForegroundWindow    = user32.NewProc("AllowSetForegroundWindow")
+	procMonitorFromPoint            = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW             = user32.NewProc("GetMonitorInfoW")
+	procGetDpiForSystem             = user32.NewProc("GetDpiForSystem")
+	procSetProcessDpiAwarenessCtx   = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware          = user32.NewProc("SetProcessDPIAware")
+	procEnumWindows                 = user32.NewProc("EnumWindows")
+	procGetWindowTextW              = user32.NewProc("GetWindowTextW")
+	procIsWindowVisible             = user32.NewProc("IsWindowVisible")
+	procGetDpiForWindow             = user32.NewProc("GetDpiForWindow")
 
 	procShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
 
@@ -201,14 +218,15 @@ type iconInfo struct {
 	HbmColor uintptr
 }
 
-type winRect struct {
-	Left   int32
-	Top    int32
-	Right  int32
-	Bottom int32
+type monitorInfo struct {
+	CbSize    uint32
+	RcMonitor WindowRect
+	RcWork    WindowRect
+	DwFlags   uint32
 }
 
 var (
+	dpiAwareOnce      sync.Once
 	winCreateMu       sync.Mutex
 	winCtrlMu         sync.RWMutex
 	winControllers    = make(map[uintptr]*windowsController)
@@ -217,6 +235,10 @@ var (
 	findConsentMu     sync.Mutex
 	findConsentTarget uintptr
 	findConsentProc   = syscall.NewCallback(enumConsentWindowCallback)
+	findMainMu        sync.Mutex
+	findMainTarget    uintptr
+	findMainExclude   uintptr
+	findMainProc      = syscall.NewCallback(enumMainWindowCallback)
 	taskbarCreatedID  uint32
 )
 
@@ -230,17 +252,21 @@ type windowsController struct {
 	localToken string
 	cb         Callbacks
 
-	mu             sync.Mutex
-	state          State
-	hwnd           uintptr
-	hIcon          uintptr
-	ownsIcon       bool
-	peIcon         uintptr
-	iconAdded      bool
-	retryCount     int
-	pendingBalloon *balloonPayload
-	lastConsentKey string
-	stopped        bool
+	mu              sync.Mutex
+	state           State
+	hwnd            uintptr
+	hIcon           uintptr
+	ownsIcon        bool
+	peIcon          uintptr
+	iconAdded       bool
+	retryCount      int
+	pendingBalloon  *balloonPayload
+	lastConsentKey  string
+	stopped         bool
+	lastMainBounds  *WindowBounds
+	trackedMainHWND uintptr
+	mainLaunchAt    time.Time
+	mainLaunchSeq   uint64
 }
 
 func newController(localURL, localToken string, cb Callbacks) Controller {
@@ -252,6 +278,7 @@ func newController(localURL, localToken string, cb Callbacks) Controller {
 }
 
 func (c *windowsController) Run(ctx context.Context) error {
+	ensureDPIAwareness()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
@@ -375,6 +402,7 @@ func (c *windowsController) UpdateState(st State) {
 }
 
 func (c *windowsController) PopupConsent(sessionKey, title, projectPath string) {
+	ensureDPIAwareness()
 	body := strings.TrimSpace(title)
 	if projectPath != "" {
 		if body != "" {
@@ -449,13 +477,52 @@ func findConsentWindow() uintptr {
 	return findConsentTarget
 }
 
-func primaryWorkArea() (winRect, bool) {
-	var rc winRect
+func ensureDPIAwareness() {
+	dpiAwareOnce.Do(func() {
+		// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (DPI_AWARENESS_CONTEXT)-4
+		if procSetProcessDpiAwarenessCtx.Find() == nil {
+			if ret, _, _ := procSetProcessDpiAwarenessCtx.Call(^uintptr(3)); ret != 0 {
+				return
+			}
+		}
+		if procSetProcessDPIAware.Find() == nil {
+			_, _, _ = procSetProcessDPIAware.Call()
+		}
+	})
+}
+
+func primaryWorkArea() (WindowRect, bool) {
+	var rc WindowRect
 	ret, _, _ := procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&rc)), 0)
 	if ret == 0 || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
 		return rc, false
 	}
 	return rc, true
+}
+
+func primaryMonitorDPI() int32 {
+	if procGetDpiForSystem.Find() == nil {
+		dpi, _, _ := procGetDpiForSystem.Call()
+		return clampDPI(int32(dpi))
+	}
+	return 96
+}
+
+func monitorWorkAreaForPoint(x, y int32) (WindowRect, bool) {
+	if procMonitorFromPoint.Find() == nil && procGetMonitorInfoW.Find() == nil {
+		// Win32 MonitorFromPoint takes POINT by value packed into one 64-bit register on amd64.
+		packedPt := uintptr(uint32(x)) | (uintptr(uint32(y)) << 32)
+		hMon, _, _ := procMonitorFromPoint.Call(packedPt, monitorDefaultToNearest)
+		if hMon != 0 {
+			var mi monitorInfo
+			mi.CbSize = uint32(unsafe.Sizeof(mi))
+			ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+			if ret != 0 && mi.RcWork.Right > mi.RcWork.Left && mi.RcWork.Bottom > mi.RcWork.Top {
+				return mi.RcWork, true
+			}
+		}
+	}
+	return primaryWorkArea()
 }
 
 func windowDPI(hwnd uintptr) int32 {
@@ -465,7 +532,87 @@ func windowDPI(hwnd uintptr) int32 {
 			return int32(dpi)
 		}
 	}
-	return 96
+	return primaryMonitorDPI()
+}
+
+func windowTitleText(hwnd uintptr) string {
+	var buf [256]uint16
+	n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
+
+func enumMainWindowCallback(hwnd, lParam uintptr) uintptr {
+	if hwnd == 0 || hwnd == findMainExclude {
+		return 1
+	}
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	if isMainWindowTitle(windowTitleText(hwnd)) {
+		findMainTarget = hwnd
+		return 0
+	}
+	return 1
+}
+
+func findMainWindow(excludeHWND uintptr) uintptr {
+	findMainMu.Lock()
+	defer findMainMu.Unlock()
+	findMainTarget = 0
+	findMainExclude = excludeHWND
+	procEnumWindows.Call(findMainProc, 0)
+	return findMainTarget
+}
+
+func focusExistingMainWindow(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	procAllowSetForegroundWindow.Call(asfwAny)
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	} else {
+		procShowWindow.Call(hwnd, swShow)
+	}
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
+}
+
+func applyMainWindowBounds(hwnd uintptr, b WindowBounds) {
+	if hwnd == 0 {
+		return
+	}
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	zoomed, _, _ := procIsZoomed.Call(hwnd)
+	if iconic != 0 || (zoomed != 0 && !b.Maximized) {
+		procShowWindow.Call(hwnd, swRestore)
+	}
+	procSetWindowPos.Call(
+		hwnd,
+		0,
+		uintptr(int32(b.X)),
+		uintptr(int32(b.Y)),
+		uintptr(int32(b.Width)),
+		uintptr(int32(b.Height)),
+		swpNoZOrder|swpShowWindow,
+	)
+	if b.Maximized {
+		procShowWindow.Call(hwnd, swMaximize)
+	}
+	procAllowSetForegroundWindow.Call(asfwAny)
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func snapConsentHWNDToBottomRight(hwnd uintptr) bool {
@@ -501,36 +648,254 @@ func snapConsentHWNDToBottomRight(hwnd uintptr) bool {
 	return ret != 0
 }
 
+func (c *windowsController) resolveMainWindowBounds(logicalW, logicalH int) (WindowBounds, bool) {
+	c.mu.Lock()
+	var saved *WindowBounds
+	if c.lastMainBounds != nil {
+		cp := *c.lastMainBounds
+		saved = &cp
+	}
+	c.mu.Unlock()
+
+	if saved == nil {
+		if diskBounds, ok := loadWindowBounds(windowStatePath()); ok {
+			saved = &diskBounds
+		}
+	}
+
+	if saved != nil {
+		cx := int32(saved.X + saved.Width/2)
+		cy := int32(saved.Y + saved.Height/2)
+		wa, _ := monitorWorkAreaForPoint(cx, cy)
+		if sanitized, ok := sanitizeSavedWindowBounds(*saved, wa, primaryMonitorDPI()); ok {
+			return sanitized, true
+		}
+	}
+
+	wa, _ := primaryWorkArea()
+	return defaultMainWindowBounds(wa, primaryMonitorDPI(), logicalW, logicalH), false
+}
+
+func (c *windowsController) ensureTrackingMainWindow(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.stopped || c.trackedMainHWND == hwnd {
+		c.mu.Unlock()
+		return
+	}
+	c.trackedMainHWND = hwnd
+	c.mu.Unlock()
+
+	go func() {
+		defer func() {
+			c.mu.Lock()
+			if c.trackedMainHWND == hwnd {
+				c.trackedMainHWND = 0
+			}
+			c.mu.Unlock()
+		}()
+
+		var latest WindowBounds
+		var hasLatest bool
+		var lastChanged time.Time
+		dirty := false
+		statePath := windowStatePath()
+
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+
+		for range ticker.C {
+			c.mu.Lock()
+			stopped := c.stopped
+			c.mu.Unlock()
+
+			isWin, _, _ := procIsWindow.Call(hwnd)
+			if stopped || isWin == 0 || !isMainWindowTitle(windowTitleText(hwnd)) {
+				if dirty && hasLatest {
+					_ = saveWindowBounds(statePath, latest)
+				}
+				return
+			}
+
+			if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+				continue
+			}
+
+			var cur WindowBounds
+			if zoomed, _, _ := procIsZoomed.Call(hwnd); zoomed != 0 {
+				if hasLatest {
+					cur = latest
+					cur.Maximized = true
+				} else {
+					b, _ := c.resolveMainWindowBounds(defaultMainLogicalWidth, defaultMainLogicalHeight)
+					b.Maximized = true
+					cur = b
+				}
+			} else {
+				var rc WindowRect
+				ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+				if ret == 0 {
+					continue
+				}
+				w := int(rc.Right - rc.Left)
+				h := int(rc.Bottom - rc.Top)
+				dpi := windowDPI(hwnd)
+				minW := minMainLogicalWidth * int(dpi) / 96
+				minH := minMainLogicalHeight * int(dpi) / 96
+				if w < minW || h < minH {
+					continue
+				}
+				cur = WindowBounds{
+					X:         int(rc.Left),
+					Y:         int(rc.Top),
+					Width:     w,
+					Height:    h,
+					Maximized: false,
+				}
+			}
+
+			if !hasLatest || cur != latest {
+				latest = cur
+				hasLatest = true
+				dirty = true
+				lastChanged = time.Now()
+				cp := cur
+				c.mu.Lock()
+				c.lastMainBounds = &cp
+				c.mu.Unlock()
+			} else if dirty && time.Since(lastChanged) >= time.Second {
+				_ = saveWindowBounds(statePath, latest)
+				dirty = false
+			}
+		}
+	}()
+}
+
 func (c *windowsController) OpenAppWindow(targetURL string, width, height int, floating bool) error {
+	ensureDPIAwareness()
 	validURL, err := validateAppURL(targetURL)
 	if err != nil {
 		return err
 	}
 	if width <= 0 {
-		width = 1120
+		width = defaultMainLogicalWidth
 	}
 	if height <= 0 {
-		height = 760
+		height = defaultMainLogicalHeight
 	}
+
+	if !floating {
+		c.mu.Lock()
+		trayHWND := c.hwnd
+		c.mu.Unlock()
+
+		if existing := findMainWindow(trayHWND); existing != 0 {
+			focusExistingMainWindow(existing)
+			c.ensureTrackingMainWindow(existing)
+			return nil
+		}
+
+		c.mu.Lock()
+		if time.Since(c.mainLaunchAt) < 800*time.Millisecond {
+			c.mu.Unlock()
+			return nil
+		}
+		c.mainLaunchAt = time.Now()
+		c.mainLaunchSeq++
+		seq := c.mainLaunchSeq
+		c.mu.Unlock()
+
+		targetBounds, fromSaved := c.resolveMainWindowBounds(width, height)
+		dpi := primaryMonitorDPI()
+		dipW := targetBounds.Width * 96 / int(dpi)
+		dipH := targetBounds.Height * 96 / int(dpi)
+		dipX := targetBounds.X * 96 / int(dpi)
+		dipY := targetBounds.Y * 96 / int(dpi)
+
+		if browser := findWindowsAppBrowser(); browser != "" {
+			args := []string{
+				"--app=" + validURL,
+				fmt.Sprintf("--window-size=%d,%d", dipW, dipH),
+				fmt.Sprintf("--window-position=%d,%d", dipX, dipY),
+				"--new-window",
+			}
+			cmd := exec.Command(browser, args...)
+			if err := cmd.Start(); err == nil {
+				go func() { _ = cmd.Wait() }()
+				go func() {
+					for i := 0; i < 75; i++ {
+						c.mu.Lock()
+						stopped := c.stopped
+						curSeq := c.mainLaunchSeq
+						c.mu.Unlock()
+						if stopped || curSeq != seq {
+							return
+						}
+						if hwnd := findMainWindow(trayHWND); hwnd != 0 {
+							time.Sleep(60 * time.Millisecond)
+							bounds := targetBounds
+							if !fromSaved {
+								winDPI := windowDPI(hwnd)
+								wa, _ := monitorWorkAreaForPoint(int32(bounds.X+bounds.Width/2), int32(bounds.Y+bounds.Height/2))
+								bounds = defaultMainWindowBounds(wa, winDPI, width, height)
+							}
+							applyMainWindowBounds(hwnd, bounds)
+							time.Sleep(220 * time.Millisecond)
+							if !bounds.Maximized {
+								var rc WindowRect
+								if ret, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); ret != 0 {
+									curW := int(rc.Right - rc.Left)
+									curH := int(rc.Bottom - rc.Top)
+									if absInt(curW-bounds.Width) > 20 || absInt(curH-bounds.Height) > 20 {
+										applyMainWindowBounds(hwnd, bounds)
+									}
+								}
+							}
+							time.Sleep(250 * time.Millisecond)
+							c.ensureTrackingMainWindow(hwnd)
+							return
+						}
+						time.Sleep(60 * time.Millisecond)
+					}
+				}()
+				return nil
+			}
+		}
+
+		cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", validURL)
+		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: winCreateNoWindow}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		go func() { _ = cmd.Wait() }()
+		return nil
+	}
+
 	if browser := findWindowsAppBrowser(); browser != "" {
+		dpi := primaryMonitorDPI()
+		physW := int32(width) * dpi / 96
+		physH := int32(height) * dpi / 96
+		margin := int32(16) * dpi / 96
+		posX, posY := int32(80), int32(80)
+		if rc, ok := primaryWorkArea(); ok {
+			posX = rc.Right - physW - margin
+			if posX < rc.Left {
+				posX = rc.Left
+			}
+			posY = rc.Bottom - physH - margin
+			if posY < rc.Top {
+				posY = rc.Top
+			}
+		}
+		dipX := int(posX) * 96 / int(dpi)
+		dipY := int(posY) * 96 / int(dpi)
 		args := []string{
 			"--app=" + validURL,
 			fmt.Sprintf("--window-size=%d,%d", width, height),
+			fmt.Sprintf("--window-position=%d,%d", dipX, dipY),
 			"--new-window",
-		}
-		if floating {
-			posX, posY := int32(80), int32(80)
-			if rc, ok := primaryWorkArea(); ok {
-				posX = rc.Right - int32(width) - 16
-				if posX < rc.Left {
-					posX = rc.Left
-				}
-				posY = rc.Bottom - int32(height) - 16
-				if posY < rc.Top {
-					posY = rc.Top
-				}
-			}
-			args = append(args, fmt.Sprintf("--window-position=%d,%d", posX, posY))
 		}
 		cmd := exec.Command(browser, args...)
 		if err := cmd.Start(); err == nil {
@@ -706,6 +1071,7 @@ func (c *windowsController) showContextMenu(hwnd uintptr) {
 func (c *windowsController) handleCommand(cmdID uint32) {
 	switch cmdID {
 	case cmdOpenMain:
+		procAllowSetForegroundWindow.Call(asfwAny)
 		invokeOpenMain(c.cb, "")
 	case cmdQuit:
 		invokeQuit(c.cb)
@@ -745,6 +1111,7 @@ func winWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		event := uint32(lParam & 0xFFFF)
 		switch event {
 		case wmLButtonDblClk:
+			procAllowSetForegroundWindow.Call(asfwAny)
 			invokeOpenMain(ctrl.cb, "")
 		case wmLButtonUp, wmRButtonUp, wmContextMenu:
 			ctrl.showContextMenu(hwnd)

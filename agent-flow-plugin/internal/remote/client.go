@@ -408,6 +408,9 @@ type SessionShare struct {
 	Targets            []ShareTarget     `json:"targets"`
 	Receipts           []ShareReceipt    `json:"receipts"`
 	AcknowledgedCount  int               `json:"acknowledged_count"`
+	HandedOffCount     int               `json:"handed_off_count,omitempty"`
+	IgnoredCount       int               `json:"ignored_count,omitempty"`
+	DownstreamCount    int               `json:"downstream_count,omitempty"`
 	ViewedCount        int               `json:"viewed_count"`
 	MyReceipt          *ShareReceipt     `json:"my_receipt,omitempty"`
 	MyStatus           string            `json:"my_status"`
@@ -495,6 +498,7 @@ type CreateShareRequest struct {
 type AckShareRequest struct {
 	MemoryNote      string `json:"memory_note,omitempty"`
 	LinkedSessionID string `json:"linked_session_id,omitempty"`
+	Status          string `json:"status,omitempty"`
 }
 
 // AckShareResponse models POST /api/v1/shares/:id/ack.

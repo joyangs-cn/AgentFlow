@@ -86,12 +86,15 @@
     overview7d: null,
     relay: {
       subTab: 'received', // 'received' | 'sent' | 'links'
+      receivedStatusTab: 'pending', // 'pending' | 'acknowledged' | 'handed_off' | 'ignored'
       stageFilter: '',
-      unackOnly: false,
       query: '',
       receivedShares: [],
       sentShares: [],
       shareLinks: [],
+      highlightShareId: '',
+      highlightLinkId: '',
+      highlightTimer: null,
       unackCount: 0,
       loading: false,
       loadedOnce: false,
@@ -113,6 +116,7 @@
       selectedUids: new Set(),
       collapsedNodes: new Set(),
       expandedMembers: new Set(),
+      expandedProjectLeaves: new Set(),
       projectNodes: new Map(),
       loading: false,
       loaded: false,
@@ -162,6 +166,11 @@
       mode: 'ask',
       autostartDirty: false,
     },
+    serverConfig: {
+      setDirty: false,
+      obDirty: false,
+      saving: false,
+    },
     analytics: {
       days: 7,
       scope: 'mine', // 'mine' | 'team'
@@ -191,6 +200,13 @@
       reportFilter: 'all',
       activeReport: null,
       unreadReports: 0,
+      installModal: {
+        open: false,
+        activeEngineId: '',
+        pendingAction: null,
+        checking: false,
+        recheckNotice: '',
+      },
     },
     update: {
       checking: false,
@@ -385,7 +401,10 @@
     }
     if (!res.ok) {
       const msg = (data && (data.error || data.message)) || `请求失败 (${res.status})`;
-      throw new Error(msg);
+      const err = new Error(msg);
+      err.status = res.status;
+      err.data = data;
+      throw err;
     }
     return data || {};
   }
@@ -554,6 +573,27 @@
         payload = {};
       }
       handleAppUpdateProgress(payload);
+    });
+
+    es.addEventListener('relay_received', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      if (typeof payload.unacknowledged_count === 'number') {
+        state.relay.unackCount = Number(payload.unacknowledged_count || 0);
+        updateRelayBadges();
+      } else {
+        refreshRelayUnreadBadge();
+      }
+      const from = payload.latest_from ? `${payload.latest_from} 发来` : '收到';
+      const title = payload.latest_title ? `：${payload.latest_title}` : '新的团队接力';
+      showToast(`${from}接力${title}`, 'info');
+      if (state.activeTab === 'relay' && isAccountLoggedIn()) {
+        loadRelayReceivedShares(true);
+      }
     });
   }
 
@@ -770,12 +810,21 @@
           // fallback below
         }
       }
-      await apiFetch('/api/local/window/open', {
-        method: 'POST',
-        body: { tab: 'overview' },
-      }).catch(() => {});
-      const tokenPart = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
-      window.location.href = `/${tokenPart}#overview`;
+      try {
+        await apiFetch('/api/local/window/open', {
+          method: 'POST',
+          body: { tab: 'overview' },
+        });
+        try {
+          window.close();
+        } catch {
+          // ignore
+        }
+        return;
+      } catch {
+        const tokenPart = state.token ? `?token=${encodeURIComponent(state.token)}` : '';
+        window.location.href = `/${tokenPart}#overview`;
+      }
     });
   }
 
@@ -822,8 +871,10 @@
     } else if (nextTab === 'settings') {
       renderSettingsTab();
       if (scrollPrivacy) {
+        const fold = qs('settings-rules-redact-fold');
+        if (fold) fold.open = true;
         requestAnimationFrame(() => {
-          qs('settings-privacy-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          (fold || qs('settings-privacy-section'))?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
       }
     }
@@ -1023,14 +1074,18 @@
 
     const autostartToggle = qs('ob-autostart-toggle');
     if (autostartToggle && !state.onboarding.autostartDirty) {
-      autostartToggle.checked = Boolean(st.autostart ?? state.policy?.auto_start);
+      autostartToggle.checked = Boolean(st.autostart ?? state.policy?.auto_start ?? true);
     }
+
+    syncServerUrlInputs(st, false);
   }
 
   function openOnboardingModal() {
     state.onboarding.mode = state.policy?.upload_mode || 'ask';
     state.onboarding.autostartDirty = false;
+    state.serverConfig.obDirty = false;
     syncOnboardingModalState();
+    syncServerUrlInputs(state.status, true);
     const backdrop = qs('onboarding-backdrop');
     if (backdrop) {
       backdrop.classList.remove('is-hidden');
@@ -1059,12 +1114,139 @@
     }
   }
 
-  async function triggerBrowserLogin(pendingHintEl) {
+  function setServerUrlHint(hintEl, text = '', kind = '') {
+    if (!hintEl) return;
+    hintEl.textContent = text;
+    hintEl.className = `server-url-hint${kind ? ` is-${kind}` : ''}${text ? '' : ' is-hidden'}`;
+  }
+
+  function syncServerUrlInputs(st = state.status, force = false) {
+    if (!st) return;
+    const serverUrl = String(st.server_url || '');
+    const defaultUrl = String(st.default_server_url || 'https://agent-reporter.modelpk.cn');
+    const pairs = [
+      { el: qs('set-server-url-input'), dirtyKey: 'setDirty', hintEl: qs('set-server-url-hint') },
+      { el: qs('ob-server-url-input'), dirtyKey: 'obDirty', hintEl: qs('ob-server-url-hint') },
+    ];
+    pairs.forEach(({ el, dirtyKey, hintEl }) => {
+      if (!el) return;
+      el.placeholder = defaultUrl;
+      const focused = document.activeElement === el;
+      if (force || (!focused && !state.serverConfig[dirtyKey])) {
+        el.value = serverUrl;
+      }
+      if (st.server_url_env_override && hintEl && hintEl.classList.contains('is-hidden')) {
+        setServerUrlHint(hintEl, '当前检测到环境变量 MODEL_REPORTER_SERVER_URL 覆盖', 'warn');
+      }
+    });
+  }
+
+  function resetRemoteViewsAfterServerSwitch() {
+    state.overview7d = null;
+    state.remote = { viewer: null, colleagues: null };
+    state.relay.receivedShares = [];
+    state.relay.sentShares = [];
+    state.relay.shareLinks = [];
+    state.relay.highlightShareId = '';
+    state.relay.highlightLinkId = '';
+    if (state.relay.highlightTimer) {
+      clearTimeout(state.relay.highlightTimer);
+      state.relay.highlightTimer = null;
+    }
+    state.relay.unackCount = 0;
+    state.relay.loadedOnce = false;
+    state.sessions.remoteRaw = [];
+    state.sessions.loaded = false;
+    state.sessions.remoteError = '';
+    state.analytics.data = null;
+    state.analytics.error = '';
+    state.update.check = null;
+    state.update.checkedOnce = false;
+  }
+
+  async function saveServerUrl({ inputEl, hintEl, saveBtn, resetDefault = false }) {
+    if (state.serverConfig.saving) return;
+    const raw = String(inputEl?.value || '').trim();
+    if (!resetDefault) {
+      if (!raw) {
+        setServerUrlHint(hintEl, '请输入远端服务地址（例如 http://10.226.20.229:8787）', 'error');
+        showToast('请输入远端服务地址', 'error');
+        return;
+      }
+      if (!/^https?:\/\/\S+$/i.test(raw)) {
+        setServerUrlHint(hintEl, '服务地址须以 http:// 或 https:// 开头', 'error');
+        showToast('服务地址须以 http:// 或 https:// 开头', 'error');
+        return;
+      }
+    }
+
+    state.serverConfig.saving = true;
+    const origText = saveBtn ? saveBtn.textContent : '';
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = '保存中...';
+    }
+    try {
+      const res = await apiFetch('/api/local/auth/config', {
+        method: 'POST',
+        body: resetDefault ? { reset_default: true } : { server_url: raw },
+      });
+      state.serverConfig.setDirty = false;
+      state.serverConfig.obDirty = false;
+      const savedUrl = String(res?.config?.server_url || '');
+      if (qs('set-server-url-input')) qs('set-server-url-input').value = savedUrl;
+      if (qs('ob-server-url-input')) qs('ob-server-url-input').value = savedUrl;
+
+      const verSuffix = res?.server_version ? ` (v${res.server_version})` : '';
+      if (res?.server_reachable) {
+        const msg = res.server_changed
+          ? `已切换并连通服务端${verSuffix}，请重新授权登录`
+          : `已保存并连通服务端${verSuffix}`;
+        setServerUrlHint(qs('set-server-url-hint'), msg, 'ok');
+        setServerUrlHint(qs('ob-server-url-hint'), msg, 'ok');
+        showToast(msg, 'success');
+      } else {
+        const reason = res?.health_error || '请检查地址与网络';
+        const msg = `已保存地址，但暂无法连通：${reason}`;
+        setServerUrlHint(qs('set-server-url-hint'), msg, 'warn');
+        setServerUrlHint(qs('ob-server-url-hint'), msg, 'warn');
+        showToast(msg, 'info');
+      }
+
+      if (res?.server_changed) {
+        resetRemoteViewsAfterServerSwitch();
+      }
+      await refreshStatusAndPending({ refresh: true });
+      if (res?.server_changed) {
+        if (state.activeTab === 'relay') loadRelayTab();
+        else if (state.activeTab === 'sessions') loadUnifiedSessions();
+        else if (state.activeTab === 'overview') loadOverviewAnalytics();
+      }
+    } catch (err) {
+      setServerUrlHint(hintEl, err.message, 'error');
+      showToast(`保存服务地址失败: ${err.message}`, 'error');
+    } finally {
+      state.serverConfig.saving = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+      }
+    }
+  }
+
+  async function triggerBrowserLogin(pendingHintEl, serverUrlOverride = '') {
+    const trimmedUrl = String(serverUrlOverride || '').trim();
+    if (trimmedUrl && !/^https?:\/\/\S+$/i.test(trimmedUrl)) {
+      showToast('服务地址须以 http:// 或 https:// 开头', 'error');
+      return;
+    }
     try {
       await apiFetch('/api/local/auth/login/start', {
         method: 'POST',
-        body: {},
+        body: trimmedUrl ? { server_url: trimmedUrl } : {},
       });
+      state.serverConfig.setDirty = false;
+      state.serverConfig.obDirty = false;
       if (pendingHintEl) pendingHintEl.classList.remove('is-hidden');
       showToast('已在默认浏览器中打开授权页面', 'info');
     } catch (err) {
@@ -1399,9 +1581,11 @@
 
     const authErr = !connected && st.auth_error ? String(st.auth_error) : '';
     const connBadge = qs('ov-conn-badge');
-    connBadge.className = `badge ${connected ? 'badge-success' : authErr ? 'badge-danger' : 'badge-warn'}`;
-    connBadge.textContent = connected ? '在线已连接' : authErr ? '连接异常' : '待认证/离线';
-    connBadge.title = authErr;
+    if (connBadge) {
+      connBadge.className = `badge ${connected ? 'badge-success' : authErr ? 'badge-danger' : 'badge-warn'}`;
+      connBadge.textContent = connected ? '在线已连接' : authErr ? '连接异常' : '待认证/离线';
+      connBadge.title = authErr;
+    }
 
     const authErrBox = qs('ov-auth-error');
     if (authErrBox) {
@@ -1414,35 +1598,38 @@
       }
     }
 
-    qs('ov-server-url').textContent = st.server_url || '-';
-    qs('ov-org').textContent = st.org || '-';
-    qs('ov-employee').textContent = st.employee?.name
-      ? `${st.employee.name}${st.employee.department ? ` (${st.employee.department})` : ''}`
-      : '未配置';
+    syncServerUrlInputs(st, false);
+    if (qs('ov-org')) qs('ov-org').textContent = st.org || '-';
+    if (qs('ov-employee')) {
+      qs('ov-employee').textContent = st.employee?.name
+        ? `${st.employee.name}${st.employee.department ? ` (${st.employee.department})` : ''}`
+        : '未配置';
+    }
 
     const hooks = Array.isArray(st.hook_targets) ? st.hook_targets : [];
     const installedHooks = hooks.filter((h) => h.installed).length;
-    qs('ov-hooks-summary').textContent = `${installedHooks} / ${hooks.length || 5}`;
+    if (qs('ov-hooks-summary')) qs('ov-hooks-summary').textContent = `${installedHooks} / ${hooks.length || 5}`;
 
     // Upload Mode
     const modeLabelMap = { ask: '询问模式', auto: '自动模式', manual: '仅手动' };
-    qs('ov-mode-badge').textContent = modeLabelMap[uploadMode] || uploadMode;
-    qs('ov-mode-hint').textContent = MODE_HINTS[uploadMode] || '';
+    if (qs('ov-mode-badge')) qs('ov-mode-badge').textContent = modeLabelMap[uploadMode] || uploadMode;
+    if (qs('ov-mode-hint')) qs('ov-mode-hint').textContent = MODE_HINTS[uploadMode] || '';
     document.querySelectorAll('#ov-mode-switch .seg-btn').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.mode === uploadMode);
     });
 
-    qs('ov-pause-btn').classList.toggle('is-hidden', paused);
-    qs('ov-resume-btn').classList.toggle('is-hidden', !paused);
+    qs('ov-pause-btn')?.classList.toggle('is-hidden', paused);
+    qs('ov-resume-btn')?.classList.toggle('is-hidden', !paused);
 
     // Queue
-    qs('ov-queue-count').textContent = String(st.queue_count || 0);
+    if (qs('ov-queue-count')) qs('ov-queue-count').textContent = String(st.queue_count || 0);
 
     // Pending cards (auto-hide entire card when empty)
     const pendingCard = qs('ov-pending-card');
     if (pendingCard) pendingCard.classList.toggle('is-hidden', state.pending.length === 0);
-    qs('ov-pending-count-pill').textContent = String(state.pending.length);
+    if (qs('ov-pending-count-pill')) qs('ov-pending-count-pill').textContent = String(state.pending.length);
     const listEl = qs('ov-pending-list');
+    if (!listEl) return;
     if (state.pending.length === 0) {
       listEl.innerHTML = '';
     } else {
@@ -2246,7 +2433,6 @@
           </div>
         </div>
         <div class="session-actions">
-          <button type="button" class="btn btn-primary btn-xs" data-session-relay="${safeUid}">接力</button>
           <button type="button" class="btn btn-secondary btn-xs" data-session-detail="${safeUid}">详情</button>
           ${showSyncBtn ? `<button type="button" class="btn btn-secondary btn-xs" data-session-sync="${safeUid}">同步</button>` : ''}
           ${showDelBtn ? `<button type="button" class="btn btn-danger-outline btn-xs" data-session-delete="${safeUid}">删除</button>` : ''}
@@ -2327,6 +2513,7 @@
             idField: 'uid',
             selectedSet: state.sessions.selectedUids,
             collapsedNodes: state.sessions.collapsedNodes,
+            expandedProjectLeaves: state.sessions.expandedProjectLeaves,
             isSyncMode: true,
             projectNodesMap: state.sessions.projectNodes,
             projectActionType: 'relay',
@@ -2356,7 +2543,7 @@
         })
         .join('');
 
-      syncTreeTriStates(listEl, state.sessions.selectedUids);
+      syncTreeTriStates(listEl, state.sessions.selectedUids, state.sessions.projectNodes, 'uid');
       updateSessionsStickyBar();
       return;
     }
@@ -2370,6 +2557,7 @@
       idField: 'uid',
       selectedSet: state.sessions.selectedUids,
       collapsedNodes: state.sessions.collapsedNodes,
+      expandedProjectLeaves: state.sessions.expandedProjectLeaves,
       emptyMessage: '当前条件下没有匹配到本地或云端会话记录。',
       isSyncMode: true,
       projectNodesMap: state.sessions.projectNodes,
@@ -2396,14 +2584,9 @@
     if (countEl) countEl.textContent = `已选 ${n} 个会话`;
     const detailEl = qs('sessions-selected-detail');
     if (detailEl) {
-      detailEl.textContent = k > 0 ? `其中 ${k} 个待同步（接力时将自动同步）` : '已同步至云端，可直接发起接力或管理';
+      detailEl.textContent = k > 0 ? `其中 ${k} 个待同步` : '已同步至云端，可通过项目头部「接力勾选」发起接力';
     }
 
-    const relayBtn = qs('sessions-batch-relay-btn');
-    if (relayBtn) {
-      relayBtn.disabled = n === 0;
-      relayBtn.textContent = `批量接力 (${n})`;
-    }
     const syncBtn = qs('sessions-batch-sync-btn');
     if (syncBtn) {
       syncBtn.disabled = k === 0;
@@ -2536,14 +2719,29 @@
       const rawWs = String(s.workspace_path || '').trim();
       const rawKey = String(s.project_key || '').trim();
       const isTemp = !rawWs && (rawKey === 'general' || rawKey.startsWith('general:'));
+      const hasSpecificKey = Boolean(rawKey && rawKey !== 'general' && !rawKey.startsWith('general:'));
 
-      const projKey = isTemp ? '__temp__' : rawWs || rawKey || String(s.project_name || '').trim() || 'unknown';
+      const projKey = isTemp
+        ? '__temp__'
+        : (hasSpecificKey ? rawKey : '') || rawWs || rawKey || String(s.project_name || '').trim() || 'unknown';
       const projName = isTemp
         ? '临时会话（未绑定目录）'
         : String(s.project_name || '').trim() || basenameOfPath(rawWs) || rawKey || '未命名项目';
       const projPath = isTemp
         ? ''
         : rawWs || (rawKey && rawKey !== projName ? rawKey : '');
+
+      const isWorktreeWs = (p) =>
+        /[\\/]\.gemini[\\/]antigravity[\\/]worktrees[\\/]/i.test(p) ||
+        /[\\/]\.codex[\\/]worktrees[\\/]/i.test(p);
+      const isBetterWs = (cand, cur) => {
+        if (!cand) return false;
+        if (!cur) return true;
+        const candWt = isWorktreeWs(cand);
+        const curWt = isWorktreeWs(cur);
+        if (candWt !== curWt) return !candWt;
+        return cand.length < cur.length;
+      };
 
       let projGroup = agentGroup.projectsMap.get(projKey);
       if (!projGroup) {
@@ -2562,6 +2760,12 @@
           latestActivityAt: '',
         };
         agentGroup.projectsMap.set(projKey, projGroup);
+      } else if (!isTemp && isBetterWs(rawWs, projGroup.workspacePath)) {
+        projGroup.workspacePath = rawWs;
+        projGroup.projPath = rawWs;
+        if (isSyncMode) {
+          projGroup.policyDecision = resolveProjectPolicyDecision(rawWs, rawKey, s.policy_decision);
+        }
       }
 
       const tokens = Number(s.tokens?.total_tokens ?? s.total_tokens ?? 0);
@@ -2610,12 +2814,15 @@
     });
   }
 
+  const SESSION_FOLD_LIMIT = 5;
+
   function buildAgentGroupsHtml(
     treeData,
     {
       idField = 'uid',
       selectedSet,
       collapsedNodes,
+      expandedProjectLeaves = null,
       isSyncMode,
       projectNodesMap = null,
       projectActionType = 'relay',
@@ -2646,9 +2853,20 @@
               }
             }
 
-            const leavesHtml = pg.sessions
+            const hasMore = pg.sessions.length > SESSION_FOLD_LIMIT;
+            const isExpanded = Boolean(expandedProjectLeaves?.has(projNodeId));
+            const visibleSessions = hasMore && !isExpanded ? pg.sessions.slice(0, SESSION_FOLD_LIMIT) : pg.sessions;
+            const leavesHtml = visibleSessions
               .map((s) => renderLeafRow(s, selectedSet.has(s[idField])))
               .join('');
+            const moreBtnHtml = hasMore
+              ? `<button type="button" class="tree-fold-more-btn" data-toggle-more-sessions="${safeProjNode}">${
+                  isExpanded
+                    ? `收起其余 ${pg.sessions.length - SESSION_FOLD_LIMIT} 个会话`
+                    : `展开其余 ${pg.sessions.length - SESSION_FOLD_LIMIT} 个会话（共 ${pg.sessions.length} 个）`
+                }</button>`
+              : '';
+            const checkedInProj = pg.sessions.filter((s) => selectedSet.has(s[idField])).length;
 
             const resolvedProjKey = pg.rawProjectKey || pg.projKey || '';
             if (projectNodesMap) {
@@ -2685,12 +2903,15 @@
                     <span>${formatTime(pg.latestActivityAt)}</span>
                     ${
                       projectActionType === 'relay'
-                        ? `<button type="button" class="btn btn-primary btn-xs" data-sessions-relay-project="${safeProjNode}">接力项目</button>`
+                        ? `<div class="tree-project-actions">
+                            <button type="button" class="btn btn-secondary btn-xs" data-sessions-relay-selected="${safeProjNode}" ${checkedInProj === 0 ? 'disabled' : ''}>接力勾选（${checkedInProj}个会话）</button>
+                            <button type="button" class="btn btn-primary btn-xs" data-sessions-relay-project="${safeProjNode}">接力整个项目</button>
+                          </div>`
                         : ''
                     }
                   </div>
                 </div>
-                <div class="tree-project-children">${leavesHtml}</div>
+                <div class="tree-project-children">${leavesHtml}${moreBtnHtml}</div>
               </div>
             `;
           })
@@ -2724,6 +2945,7 @@
       idField = 'uid',
       selectedSet,
       collapsedNodes,
+      expandedProjectLeaves = null,
       emptyMessage,
       isSyncMode,
       projectNodesMap = null,
@@ -2742,6 +2964,7 @@
       idField,
       selectedSet,
       collapsedNodes,
+      expandedProjectLeaves,
       isSyncMode,
       projectNodesMap,
       projectActionType,
@@ -2749,21 +2972,29 @@
       nodePrefix,
     });
 
-    syncTreeTriStates(container, selectedSet);
+    syncTreeTriStates(container, selectedSet, projectNodesMap, idField);
   }
 
-  function syncTriStateCheckbox(cb, leafEls, selectedSet) {
-    if (!cb) return;
-    let checkedCount = 0;
-    leafEls.forEach((leaf) => {
-      if (selectedSet.has(leaf.dataset.id)) checkedCount += 1;
+  function collectProjectSessionIds(projEl, projectNodesMap, idField = 'uid') {
+    const nodeId = projEl?.dataset?.nodeId;
+    const node = nodeId && projectNodesMap ? projectNodesMap.get(nodeId) : null;
+    if (node && Array.isArray(node.sessions)) {
+      return node.sessions.map((s) => s?.[idField]).filter(Boolean);
+    }
+    const ids = [];
+    projEl?.querySelectorAll('.tree-leaf-cb').forEach((leaf) => {
+      if (leaf.dataset.id) ids.push(leaf.dataset.id);
     });
-    const total = leafEls.length;
+    return ids;
+  }
+
+  function applyTriStateCount(cb, checkedCount, total) {
+    if (!cb) return;
     cb.checked = total > 0 && checkedCount === total;
     cb.indeterminate = checkedCount > 0 && checkedCount < total;
   }
 
-  function syncTreeTriStates(container, selectedSet) {
+  function syncTreeTriStates(container, selectedSet, projectNodesMap = null, idField = 'uid') {
     if (!container) return;
     container.querySelectorAll('.tree-project-group').forEach((projEl) => {
       const leafCbs = projEl.querySelectorAll('.tree-leaf-cb');
@@ -2773,23 +3004,52 @@
         cb.checked = isChecked;
         cb.closest('.session-row')?.classList.toggle('is-selected', isChecked);
       });
-      syncTriStateCheckbox(projCb, leafCbs, selectedSet);
+      const allIds = collectProjectSessionIds(projEl, projectNodesMap, idField);
+      let checkedCount = 0;
+      allIds.forEach((id) => {
+        if (selectedSet.has(id)) checkedCount += 1;
+      });
+      applyTriStateCount(projCb, checkedCount, allIds.length);
+      const relaySelBtn = projEl.querySelector(':scope > .tree-project-header [data-sessions-relay-selected]');
+      if (relaySelBtn) {
+        relaySelBtn.disabled = checkedCount === 0;
+        relaySelBtn.textContent = `接力勾选（${checkedCount}个会话）`;
+      }
     });
 
     container.querySelectorAll('.tree-agent-group').forEach((agentEl) => {
-      const leafCbs = agentEl.querySelectorAll('.tree-leaf-cb');
       const agentCb = agentEl.querySelector(':scope > .tree-agent-header .tree-agent-cb');
-      syncTriStateCheckbox(agentCb, leafCbs, selectedSet);
+      let total = 0;
+      let checkedCount = 0;
+      agentEl.querySelectorAll('.tree-project-group').forEach((projEl) => {
+        const ids = collectProjectSessionIds(projEl, projectNodesMap, idField);
+        total += ids.length;
+        ids.forEach((id) => {
+          if (selectedSet.has(id)) checkedCount += 1;
+        });
+      });
+      applyTriStateCount(agentCb, checkedCount, total);
     });
 
     container.querySelectorAll('.tree-member-node').forEach((memberEl) => {
-      const leafCbs = memberEl.querySelectorAll('.tree-leaf-cb');
       const memberCb = memberEl.querySelector(':scope > .tree-member-header .tree-member-cb');
-      syncTriStateCheckbox(memberCb, leafCbs, selectedSet);
+      let total = 0;
+      let checkedCount = 0;
+      memberEl.querySelectorAll('.tree-project-group').forEach((projEl) => {
+        const ids = collectProjectSessionIds(projEl, projectNodesMap, idField);
+        total += ids.length;
+        ids.forEach((id) => {
+          if (selectedSet.has(id)) checkedCount += 1;
+        });
+      });
+      applyTriStateCount(memberCb, checkedCount, total);
     });
   }
 
-  function bindTreeInteractions(container, { selectedSet, collapsedNodes, expandedMembers = null, onSelectionChange }) {
+  function bindTreeInteractions(
+    container,
+    { selectedSet, collapsedNodes, expandedMembers = null, projectNodesMap = null, idField = 'uid', onSelectionChange }
+  ) {
     if (!container) return;
 
     container.addEventListener('click', (ev) => {
@@ -2830,25 +3090,29 @@
         else selectedSet.delete(cb.dataset.id);
       } else if (cb.classList.contains('tree-project-cb')) {
         const projEl = cb.closest('.tree-project-group');
-        projEl?.querySelectorAll('.tree-leaf-cb').forEach((leaf) => {
-          if (cb.checked) selectedSet.add(leaf.dataset.id);
-          else selectedSet.delete(leaf.dataset.id);
+        collectProjectSessionIds(projEl, projectNodesMap, idField).forEach((id) => {
+          if (cb.checked) selectedSet.add(id);
+          else selectedSet.delete(id);
         });
       } else if (cb.classList.contains('tree-agent-cb')) {
         const agentEl = cb.closest('.tree-agent-group');
-        agentEl?.querySelectorAll('.tree-leaf-cb').forEach((leaf) => {
-          if (cb.checked) selectedSet.add(leaf.dataset.id);
-          else selectedSet.delete(leaf.dataset.id);
+        agentEl?.querySelectorAll('.tree-project-group').forEach((projEl) => {
+          collectProjectSessionIds(projEl, projectNodesMap, idField).forEach((id) => {
+            if (cb.checked) selectedSet.add(id);
+            else selectedSet.delete(id);
+          });
         });
       } else if (cb.classList.contains('tree-member-cb')) {
         const memberEl = cb.closest('.tree-member-node');
-        memberEl?.querySelectorAll('.tree-leaf-cb').forEach((leaf) => {
-          if (cb.checked) selectedSet.add(leaf.dataset.id);
-          else selectedSet.delete(leaf.dataset.id);
+        memberEl?.querySelectorAll('.tree-project-group').forEach((projEl) => {
+          collectProjectSessionIds(projEl, projectNodesMap, idField).forEach((id) => {
+            if (cb.checked) selectedSet.add(id);
+            else selectedSet.delete(id);
+          });
         });
       }
 
-      syncTreeTriStates(container, selectedSet);
+      syncTreeTriStates(container, selectedSet, projectNodesMap, idField);
       if (onSelectionChange) onSelectionChange();
     });
   }
@@ -3203,9 +3467,7 @@
         const turnsHtml = renderCleanTurnCards(turns, { emptyText: '该会话暂无可展示的对话事件。' });
         const subagentHtml = renderSubagentSummarySection(subagents);
 
-        const footerParts = [
-          `<button type="button" class="btn btn-primary btn-sm" id="drawer-unified-relay-btn">发起接力</button>`,
-        ];
+        const footerParts = [];
         if (s.sync_status !== 'synced') {
           footerParts.push(`<button type="button" class="btn btn-secondary btn-sm" id="drawer-unified-sync-btn">仅同步</button>`);
         }
@@ -3214,12 +3476,6 @@
         }
         openDrawer('会话详情', sess.title || s.title || s.session_key, metaHtml + turnsHtml + subagentHtml, footerParts.join(''));
 
-        qs('drawer-unified-relay-btn')?.addEventListener('click', async (ev) => {
-          const btn = ev.currentTarget;
-          if (await ensureSessionsSyncedAndRelay([s], {}, btn)) {
-            closeDrawer();
-          }
-        });
         qs('drawer-unified-sync-btn')?.addEventListener('click', async (ev) => {
           await runUnifiedSync([s.session_key], ev.currentTarget);
           closeDrawer();
@@ -3261,25 +3517,10 @@
       const subagentHtml = renderSubagentSummarySection(subagents);
 
       const footer = `
-        <button type="button" class="btn btn-primary btn-sm" id="drawer-unified-relay-btn">发起接力</button>
         <button type="button" class="btn btn-danger-outline btn-sm" id="drawer-unified-del-btn">删除云端</button>
       `;
       openDrawer('云端会话详情', sess.title || sessionId, headerHtml + eventsHtml + subagentHtml, footer);
 
-      qs('drawer-unified-relay-btn')?.addEventListener('click', () => {
-        closeDrawer();
-        openShareModal({
-          shareScope: 'session',
-          sessionId,
-          sessionIds: [sessionId],
-          agentTypes: sess.agent_type ? [sess.agent_type] : [],
-          projectKey: sess.project_key || '',
-          projectName: sess.project_name || '',
-          title: sess.title || '',
-          workspacePath: sess.workspace_path || '',
-          filesTouched: files.map((f) => (typeof f === 'string' ? f : f?.path)).filter(Boolean),
-        });
-      });
       qs('drawer-unified-del-btn')?.addEventListener('click', () => {
         closeDrawer();
         openDeleteModal([sessionId]);
@@ -3812,19 +4053,51 @@
     }
   }
 
-  function syncRelayFilterBarVisibility() {
-    const sub = state.relay.subTab;
-    const stageSel = qs('relay-stage-filter');
-    const unackBtn = qs('relay-unack-toggle');
-    if (stageSel) stageSel.classList.toggle('is-hidden', sub === 'links');
-    if (unackBtn) {
-      unackBtn.classList.toggle('is-hidden', sub !== 'received');
-      unackBtn.classList.toggle('is-active', Boolean(state.relay.unackOnly));
-      unackBtn.setAttribute('aria-pressed', state.relay.unackOnly ? 'true' : 'false');
+  function normalizeRelayMyStatus(sh) {
+    const raw = String(sh?.my_status || '').trim().toLowerCase();
+    if (raw === 'ignored' || raw === 'handed_off' || raw === 'acknowledged') {
+      return raw;
+    }
+    return 'pending';
+  }
+
+  function updateRelayStatusTabCounts(shares = state.relay.receivedShares || []) {
+    const counts = { pending: 0, acknowledged: 0, handed_off: 0, ignored: 0 };
+    for (const sh of shares) {
+      counts[normalizeRelayMyStatus(sh)] += 1;
+    }
+    const map = [
+      ['relay-status-pending-count', counts.pending],
+      ['relay-status-ack-count', counts.acknowledged],
+      ['relay-status-handed-count', counts.handed_off],
+      ['relay-status-ignored-count', counts.ignored],
+    ];
+    for (const [id, n] of map) {
+      const el = qs(id);
+      if (!el) continue;
+      if (n > 0) {
+        el.textContent = String(n);
+        el.classList.remove('is-hidden');
+      } else {
+        el.classList.add('is-hidden');
+      }
     }
   }
 
-  function switchRelaySubTab(subtab) {
+  function syncRelayFilterBarVisibility() {
+    const sub = state.relay.subTab;
+    const stageSel = qs('relay-stage-filter');
+    const statusTabs = qs('relay-received-status-tabs');
+    if (stageSel) stageSel.classList.toggle('is-hidden', sub === 'links');
+    if (statusTabs) statusTabs.classList.toggle('is-hidden', sub !== 'received');
+    document.querySelectorAll('[data-relay-status]').forEach((btn) => {
+      const active = btn.dataset.relayStatus === state.relay.receivedStatusTab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+
+  function switchRelaySubTab(subtab, opts = {}) {
     const next = subtab === 'sent' || subtab === 'links' ? subtab : 'received';
     state.relay.subTab = next;
     document.querySelectorAll('[data-relay-tab]').forEach((btn) => {
@@ -3833,6 +4106,9 @@
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
     });
     syncRelayFilterBarVisibility();
+    if (opts.skipLoad) {
+      return;
+    }
     if (!isAccountLoggedIn()) {
       renderRelayList();
       return;
@@ -3844,6 +4120,55 @@
     } else {
       loadRelayShareLinks();
     }
+  }
+
+  function scheduleRelayHighlightClear() {
+    if (state.relay.highlightTimer) {
+      clearTimeout(state.relay.highlightTimer);
+    }
+    state.relay.highlightTimer = setTimeout(() => {
+      state.relay.highlightShareId = '';
+      state.relay.highlightLinkId = '';
+      state.relay.highlightTimer = null;
+      document.querySelectorAll('.relay-card.is-just-created').forEach((el) => {
+        el.classList.remove('is-just-created');
+      });
+    }, 3500);
+  }
+
+  async function navigateAfterShareCreated({ subTab, highlightId = '', stageVal = '' }) {
+    closeShareModal();
+    closeDrawer();
+
+    if (state.relay.query) {
+      state.relay.query = '';
+      const searchEl = qs('relay-search-input');
+      if (searchEl) searchEl.value = '';
+    }
+    if (subTab === 'sent' && state.relay.stageFilter && stageVal && state.relay.stageFilter !== stageVal) {
+      state.relay.stageFilter = '';
+      const stageSel = qs('relay-stage-filter');
+      if (stageSel) stageSel.value = '';
+    }
+
+    state.relay.highlightShareId = subTab === 'sent' ? String(highlightId || '') : '';
+    state.relay.highlightLinkId = subTab === 'links' ? String(highlightId || '') : '';
+    if (highlightId) {
+      scheduleRelayHighlightClear();
+    }
+
+    switchRelaySubTab(subTab, { skipLoad: true });
+    if (state.activeTab !== 'relay') {
+      switchTab('relay');
+    } else {
+      await loadRelayTab();
+    }
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    document.querySelector('.main-area')?.scrollTo?.(0, 0);
+    requestAnimationFrame(() => {
+      document.querySelector('.relay-card.is-just-created')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   }
 
   async function loadRelayTab() {
@@ -3951,9 +4276,11 @@
     const needle = (state.relay.query || '').trim().toLowerCase();
 
     if (sub === 'received') {
-      let shares = state.relay.receivedShares || [];
+      const allRecv = state.relay.receivedShares || [];
+      updateRelayStatusTabCounts(allRecv);
+      const statusTab = state.relay.receivedStatusTab || 'pending';
+      let shares = allRecv.filter((sh) => normalizeRelayMyStatus(sh) === statusTab);
       if (stageFilter) shares = shares.filter((sh) => sh.stage === stageFilter);
-      if (state.relay.unackOnly) shares = shares.filter((sh) => sh.my_status !== 'acknowledged');
       if (needle) {
         shares = shares.filter((sh) => {
           const hay = [sh.title, sh.handoff_note, sh.shared_by_name, sh.project_name, sh.project_key, sh.session_id]
@@ -3963,26 +4290,67 @@
         });
       }
       if (shares.length === 0) {
-        listEl.innerHTML = '<div class="empty-state">暂无待我接力的协作任务，点击右上角「+ 发起接力」可发起新接力。</div>';
+        const emptyHints = {
+          pending: '暂无待接力的协作任务，点击右上角「+ 发起接力」可发起新接力。',
+          acknowledged: '暂无已接力的协作任务。',
+          handed_off: '暂无已向下游移交的协作任务。',
+          ignored: '暂无已忽略的协作任务。',
+        };
+        listEl.innerHTML = `<div class="empty-state">${emptyHints[statusTab] || emptyHints.pending}</div>`;
         return;
       }
+
+      const statusBadgeMap = {
+        pending: '<span class="badge badge-warn">待接力</span>',
+        acknowledged: '<span class="badge badge-success">已接力</span>',
+        handed_off: '<span class="badge badge-primary">已移交</span>',
+        ignored: '<span class="badge badge-muted">已忽略</span>',
+      };
 
       listEl.innerHTML = shares
         .map((sh) => {
           const safeId = escapeHtml(sh.id);
-          const acked = sh.my_status === 'acknowledged';
+          const myStatus = normalizeRelayMyStatus(sh);
           const sessCount = Number(sh.session_count || (Array.isArray(sh.session_ids) ? sh.session_ids.length : 1) || 1);
           const artCount = Number(sh.chain_artifact_count || sh.artifact_count || 0);
           const agentBadges = Array.isArray(sh.agent_types)
             ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
             : '';
           const title = escapeHtml(sh.title || sh.session_id || '协作接力');
+
+          let actionsHtml = '';
+          if (myStatus === 'pending') {
+            actionsHtml = `
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">复制提示词</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-ack="${safeId}">确认接力</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">继续移交</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">忽略</button>
+            `;
+          } else if (myStatus === 'acknowledged') {
+            actionsHtml = `
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">复制提示词</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">继续移交</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">忽略</button>
+            `;
+          } else if (myStatus === 'handed_off') {
+            actionsHtml = `
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">复制提示词</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">再次移交</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">详情</button>
+            `;
+          } else {
+            actionsHtml = `
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-restore="${safeId}">恢复待接力</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">详情</button>
+            `;
+          }
+
           return `
-            <div class="relay-card is-clickable ${acked ? '' : 'is-unacked'}" data-share-card="${safeId}">
+            <div class="relay-card is-clickable ${myStatus === 'pending' ? 'is-unacked' : ''}" data-share-card="${safeId}">
               <div class="relay-card-main">
                 <div class="relay-card-top">
                   <span class="badge badge-primary">${escapeHtml(sh.stage_label || STAGE_LABELS[sh.stage] || sh.stage || '协作')}</span>
-                  <span class="badge ${acked ? 'badge-success' : 'badge-warn'}">${acked ? '已确认' : '待接力'}</span>
+                  ${statusBadgeMap[myStatus] || statusBadgeMap.pending}
                   <span class="relay-card-title" title="${title}">${title}</span>
                   <span class="relay-card-time tabular">${formatTime(sh.created_at)}</span>
                 </div>
@@ -3995,11 +4363,7 @@
                   ${sessCount > 1 ? `<span class="badge badge-muted">${sessCount} 会话</span>` : ''}
                 </div>
               </div>
-              <div class="relay-card-actions">
-                ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">复制提示词</button>` : ''}
-                <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">继续接力</button>
-                ${!acked ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-ack="${safeId}">确认接收</button>` : ''}
-              </div>
+              <div class="relay-card-actions">${actionsHtml}</div>
             </div>
           `;
         })
@@ -4024,41 +4388,77 @@
         return;
       }
 
-      listEl.innerHTML = sent
-        .map((sh) => {
-          const safeId = escapeHtml(sh.id);
-          const targetNames = (sh.targets || []).map((t) => t.target_name).filter(Boolean).join(', ') || '全团队';
-          const sessCount = Number(sh.session_count || (Array.isArray(sh.session_ids) ? sh.session_ids.length : 1) || 1);
-          const artCount = Number(sh.chain_artifact_count || sh.artifact_count || 0);
-          const agentBadges = Array.isArray(sh.agent_types)
-            ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
-            : '';
-          const title = escapeHtml(sh.title || sh.session_id || '团队接力');
-          return `
-            <div class="relay-card is-clickable" data-share-card="${safeId}">
-              <div class="relay-card-main">
-                <div class="relay-card-top">
-                  <span class="badge badge-primary">${escapeHtml(sh.stage_label || STAGE_LABELS[sh.stage] || sh.stage || '协作')}</span>
-                  <span class="relay-card-title" title="${title}">${title}</span>
-                  <span class="relay-card-time tabular">${formatTime(sh.created_at)}</span>
-                </div>
-                ${sh.handoff_note ? `<p class="relay-card-note">${escapeHtml(sh.handoff_note)}</p>` : ''}
-                <div class="relay-card-meta">
-                  <span>接收方：${escapeHtml(targetNames)}</span>
-                  <span class="tabular">· 已读 ${Number(sh.viewed_count || 0)} · 已确认 ${Number(sh.acknowledged_count || 0)}</span>
-                  ${agentBadges ? `<span>·</span> ${agentBadges}` : ''}
-                  ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
-                  ${sessCount > 1 ? `<span class="badge badge-muted">${sessCount} 会话</span>` : ''}
-                </div>
+      const renderSentCard = (sh, groupBadgeHtml) => {
+        const safeId = escapeHtml(sh.id);
+        const targetNames = (sh.targets || []).map((t) => t.target_name).filter(Boolean).join(', ') || '全团队';
+        const sessCount = Number(sh.session_count || (Array.isArray(sh.session_ids) ? sh.session_ids.length : 1) || 1);
+        const artCount = Number(sh.chain_artifact_count || sh.artifact_count || 0);
+        const downstreamCount = Number(sh.downstream_count || 0);
+        const agentBadges = Array.isArray(sh.agent_types)
+          ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
+          : '';
+        const title = escapeHtml(sh.title || sh.session_id || '团队接力');
+        const justCreatedCls = state.relay.highlightShareId && sh.id === state.relay.highlightShareId ? ' is-just-created' : '';
+        return `
+          <div class="relay-card is-clickable${justCreatedCls}" data-share-card="${safeId}">
+            <div class="relay-card-main">
+              <div class="relay-card-top">
+                <span class="badge badge-primary">${escapeHtml(sh.stage_label || STAGE_LABELS[sh.stage] || sh.stage || '协作')}</span>
+                ${groupBadgeHtml}
+                <span class="relay-card-title" title="${title}">${title}</span>
+                <span class="relay-card-time tabular">${formatTime(sh.created_at)}</span>
               </div>
-              <div class="relay-card-actions">
-                ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-sent-mcp="${safeId}">复制提示词</button>` : ''}
-                <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">详情</button>
-                <button type="button" class="btn btn-danger-outline btn-xs" data-relay-revoke-share="${safeId}">撤销</button>
+              ${sh.handoff_note ? `<p class="relay-card-note">${escapeHtml(sh.handoff_note)}</p>` : ''}
+              <div class="relay-card-meta">
+                <span>接收方：${escapeHtml(targetNames)}</span>
+                <span class="tabular">· 已读 ${Number(sh.viewed_count || 0)} · 已确认 ${Number(sh.acknowledged_count || 0)}${downstreamCount > 0 ? ` · 下游移交 ${downstreamCount}` : ''}</span>
+                ${agentBadges ? `<span>·</span> ${agentBadges}` : ''}
+                ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
+                ${sessCount > 1 ? `<span class="badge badge-muted">${sessCount} 会话</span>` : ''}
               </div>
             </div>
-          `;
-        })
+            <div class="relay-card-actions">
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-sent-mcp="${safeId}">复制提示词</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">详情</button>
+              <button type="button" class="btn btn-danger-outline btn-xs" data-relay-revoke-share="${safeId}">撤销</button>
+            </div>
+          </div>
+        `;
+      };
+
+      const sentGroups = [
+        { key: 'pending', label: '待对方接力', badge: '<span class="badge badge-warn">待对方接力</span>', items: [] },
+        { key: 'acked', label: '对方已接力', badge: '<span class="badge badge-success">对方已接力</span>', items: [] },
+        { key: 'handed_off', label: '已继续移交', badge: '<span class="badge badge-primary">已继续移交</span>', items: [] },
+      ];
+      for (const sh of sent) {
+        const downstream = Number(sh.downstream_count || 0);
+        const acked = Number(sh.acknowledged_count || 0);
+        const handedOff = Number(sh.handed_off_count || 0);
+        if (downstream > 0) {
+          sentGroups[2].items.push(sh);
+        } else if (acked > 0 || handedOff > 0) {
+          sentGroups[1].items.push(sh);
+        } else {
+          sentGroups[0].items.push(sh);
+        }
+      }
+
+      listEl.innerHTML = sentGroups
+        .filter((g) => g.items.length > 0)
+        .map(
+          (g) => `
+            <div class="relay-sent-group">
+              <div class="relay-sent-group-header">
+                <span>${escapeHtml(g.label)}</span>
+                <span class="pill-count">${g.items.length}</span>
+              </div>
+              <div class="relay-sent-group-list">
+                ${g.items.map((sh) => renderSentCard(sh, g.badge)).join('')}
+              </div>
+            </div>
+          `
+        )
         .join('');
       return;
     }
@@ -4087,8 +4487,9 @@
           : '';
         const title = escapeHtml(lnk.title || lnk.session_id || '只读外链');
         const expiryText = lnk.expires_at ? `过期：${formatTime(lnk.expires_at)}` : '永久有效';
+        const justCreatedCls = state.relay.highlightLinkId && lnk.id === state.relay.highlightLinkId ? ' is-just-created' : '';
         return `
-          <div class="relay-card">
+          <div class="relay-card${justCreatedCls}">
             <div class="relay-card-main">
               <div class="relay-card-top">
                 <span class="badge ${lnk.status === 'active' ? 'badge-success' : 'badge-muted'}">${lnk.status === 'active' ? '有效' : escapeHtml(lnk.status || '已失效')}</span>
@@ -4371,16 +4772,22 @@
     }
   }
 
-  async function ackShare(shareId) {
+  async function ackShare(shareId, status = 'acknowledged') {
     try {
       await apiFetch('/api/local/remote/shares/ack', {
         method: 'POST',
-        body: { share_id: shareId, memory_note: '' },
+        body: { share_id: shareId, memory_note: '', status },
       });
-      showToast('已确认接收协作分享', 'success');
+      const msgMap = {
+        acknowledged: '已确认接力',
+        ignored: '已忽略该接力',
+        pending: '已恢复到待接力',
+        handed_off: '已标记为已移交',
+      };
+      showToast(msgMap[status] || '状态已更新', 'success');
       await loadRelayReceivedShares();
     } catch (err) {
-      showToast(`确认失败: ${err.message}`, 'error');
+      showToast(`操作失败: ${err.message}`, 'error');
     }
   }
 
@@ -4826,7 +5233,11 @@
     updateShareAttachmentsSummary();
 
     switchShareModalTab(opts.defaultTab === 'link' ? 'link' : 'relay');
-    qs('share-modal-backdrop').classList.remove('is-hidden');
+    const modalBackdrop = qs('share-modal-backdrop');
+    if (modalBackdrop) {
+      modalBackdrop.classList.remove('is-hidden');
+      modalBackdrop.setAttribute('aria-hidden', 'false');
+    }
 
     const tasks = [
       loadColleaguesForModal(),
@@ -4841,6 +5252,13 @@
       tasks.push(loadExistingSessionLinks(primaryId, sessionIds));
     }
     await Promise.all(tasks);
+  }
+
+  function closeShareModal() {
+    const modalBackdrop = qs('share-modal-backdrop');
+    if (!modalBackdrop) return;
+    modalBackdrop.classList.add('is-hidden');
+    modalBackdrop.setAttribute('aria-hidden', 'true');
   }
 
   function switchShareModalTab(tab) {
@@ -5058,12 +5476,15 @@
     document.querySelectorAll('#priv-upload-mode-seg [data-priv-mode]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.privMode === mode);
     });
+    const terms = Array.isArray(policy.custom_redact_terms) ? policy.custom_redact_terms : [];
     qs('priv-default-allow-box').checked = policy.default_allow_project_box !== false;
-    qs('priv-terms-textarea').value = Array.isArray(policy.custom_redact_terms)
-      ? policy.custom_redact_terms.join('\n')
-      : '';
+    qs('priv-terms-textarea').value = terms.join('\n');
 
     const rules = Array.isArray(policy.project_rules) ? policy.project_rules : [];
+    const rulesCountBadge = qs('priv-rules-count-badge');
+    if (rulesCountBadge) rulesCountBadge.textContent = `${rules.length} 条规则`;
+    const termsCountBadge = qs('priv-terms-count-badge');
+    if (termsCountBadge) termsCountBadge.textContent = `${terms.length} 条敏感词`;
     const wrap = qs('priv-rules-list');
     if (rules.length === 0) {
       wrap.innerHTML = '<div class="empty-state">尚未配置任何项目目录规则。</div>';
@@ -5127,7 +5548,7 @@
 
     const osMap = { darwin: 'macOS (菜单栏常驻)', windows: 'Windows (系统托盘常驻)', linux: 'Linux (后台/浏览器模式)' };
     qs('set-os-label').textContent = osMap[st.os] || st.os || '-';
-    qs('set-autostart-toggle').checked = Boolean(st.autostart ?? state.policy?.auto_start);
+    qs('set-autostart-toggle').checked = Boolean(st.autostart ?? state.policy?.auto_start ?? true);
     renderSettingsUpdateCard();
 
     const targets = Array.isArray(st.hook_targets) ? st.hook_targets : [];
@@ -5225,9 +5646,6 @@
     });
 
     // Overview actions
-    qs('ov-goto-settings-btn')?.addEventListener('click', () => switchTab('settings'));
-    qs('ov-goto-privacy-btn')?.addEventListener('click', () => switchTab('privacy'));
-
     qs('ov-analytics-scope')?.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-analytics-scope]');
       if (!btn) return;
@@ -5365,10 +5783,12 @@
       state.relay.stageFilter = ev.target.value;
       renderRelayList();
     });
-    qs('relay-unack-toggle')?.addEventListener('click', () => {
-      state.relay.unackOnly = !state.relay.unackOnly;
-      syncRelayFilterBarVisibility();
-      renderRelayList();
+    document.querySelectorAll('[data-relay-status]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.relay.receivedStatusTab = btn.dataset.relayStatus || 'pending';
+        syncRelayFilterBarVisibility();
+        renderRelayList();
+      });
     });
     qs('relay-refresh-btn')?.addEventListener('click', () => loadRelayTab());
     qs('relay-new-btn')?.addEventListener('click', () => {
@@ -5397,7 +5817,17 @@
       }
       const ackBtn = ev.target.closest('[data-relay-ack]');
       if (ackBtn) {
-        await ackShare(ackBtn.dataset.relayAck);
+        await ackShare(ackBtn.dataset.relayAck, 'acknowledged');
+        return;
+      }
+      const ignoreBtn = ev.target.closest('[data-relay-ignore]');
+      if (ignoreBtn) {
+        await ackShare(ignoreBtn.dataset.relayIgnore, 'ignored');
+        return;
+      }
+      const restoreBtn = ev.target.closest('[data-relay-restore]');
+      if (restoreBtn) {
+        await ackShare(restoreBtn.dataset.relayRestore, 'pending');
         return;
       }
       const copySentBtn = ev.target.closest('[data-relay-copy-sent-mcp]');
@@ -5531,39 +5961,62 @@
       selectedSet: state.sessions.selectedUids,
       collapsedNodes: state.sessions.collapsedNodes,
       expandedMembers: state.sessions.expandedMembers,
+      projectNodesMap: state.sessions.projectNodes,
+      idField: 'uid',
       onSelectionChange: updateSessionsStickyBar,
     });
 
+    const relayProjectSessions = async (list, node, btn) => {
+      if (!Array.isArray(list) || list.length === 0) return;
+      const agentId = node?.agentId || '';
+      const projectKey = node?.projectKey || '';
+      const projectName = node?.projectName || projectKey || '项目会话';
+      await ensureSessionsSyncedAndRelay(
+        list,
+        {
+          shareScope: 'project',
+          projectKey,
+          projectName,
+          agentTypes: agentId ? [agentId] : [],
+          workspacePath: node?.workspacePath || '',
+          title: `${projectName}（${agentLabel(agentId)} · ${list.length} 个会话）`,
+        },
+        btn
+      );
+    };
+
     qs('sessions-tree-list')?.addEventListener('click', async (ev) => {
-      const projRelayBtn = ev.target.closest('[data-sessions-relay-project]');
-      if (projRelayBtn) {
+      const toggleMoreBtn = ev.target.closest('[data-toggle-more-sessions]');
+      if (toggleMoreBtn) {
         ev.stopPropagation();
-        const nodeId = projRelayBtn.dataset.sessionsRelayProject;
-        const node = state.sessions.projectNodes.get(nodeId);
-        const list = Array.isArray(node?.sessions) ? node.sessions : [];
-        if (list.length === 0) return;
-        const agentId = node?.agentId || '';
-        const projectKey = node?.projectKey || '';
-        const projectName = node?.projectName || projectKey || '项目会话';
-        await ensureSessionsSyncedAndRelay(
-          list,
-          {
-            shareScope: 'project',
-            projectKey,
-            projectName,
-            agentTypes: agentId ? [agentId] : [],
-            workspacePath: node?.workspacePath || '',
-            title: `${projectName}（${agentLabel(agentId)} · ${list.length} 个会话）`,
-          },
-          projRelayBtn
-        );
+        const nodeId = toggleMoreBtn.dataset.toggleMoreSessions;
+        if (nodeId) {
+          if (state.sessions.expandedProjectLeaves.has(nodeId)) {
+            state.sessions.expandedProjectLeaves.delete(nodeId);
+          } else {
+            state.sessions.expandedProjectLeaves.add(nodeId);
+          }
+          renderUnifiedSessionList();
+        }
         return;
       }
 
-      const relayBtn = ev.target.closest('[data-session-relay]');
-      if (relayBtn) {
-        const s = (state.sessions.merged || []).find((x) => x.uid === relayBtn.dataset.sessionRelay);
-        if (s) await ensureSessionsSyncedAndRelay([s], {}, relayBtn);
+      const projRelaySelBtn = ev.target.closest('[data-sessions-relay-selected]');
+      if (projRelaySelBtn) {
+        ev.stopPropagation();
+        const node = state.sessions.projectNodes.get(projRelaySelBtn.dataset.sessionsRelaySelected);
+        const list = (Array.isArray(node?.sessions) ? node.sessions : []).filter((s) =>
+          state.sessions.selectedUids.has(s.uid)
+        );
+        await relayProjectSessions(list, node, projRelaySelBtn);
+        return;
+      }
+
+      const projRelayBtn = ev.target.closest('[data-sessions-relay-project]');
+      if (projRelayBtn) {
+        ev.stopPropagation();
+        const node = state.sessions.projectNodes.get(projRelayBtn.dataset.sessionsRelayProject);
+        await relayProjectSessions(node?.sessions, node, projRelayBtn);
         return;
       }
 
@@ -5587,11 +6040,6 @@
       }
     });
 
-    qs('sessions-batch-relay-btn')?.addEventListener('click', async (ev) => {
-      const selectedList = (state.sessions.merged || []).filter((s) => state.sessions.selectedUids.has(s.uid));
-      if (selectedList.length === 0) return;
-      await ensureSessionsSyncedAndRelay(selectedList, {}, ev.currentTarget);
-    });
     qs('sessions-batch-sync-btn')?.addEventListener('click', async (ev) => {
       const keys = (state.sessions.merged || [])
         .filter((s) => state.sessions.selectedUids.has(s.uid) && s.hasLocal && s.sync_status !== 'synced' && s.session_key)
@@ -5607,7 +6055,7 @@
     });
 
     // Share / Relay Modal events
-    qs('share-modal-close-btn')?.addEventListener('click', () => qs('share-modal-backdrop').classList.add('is-hidden'));
+    qs('share-modal-close-btn')?.addEventListener('click', closeShareModal);
     document.querySelectorAll('[data-share-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchShareModalTab(btn.dataset.shareTab));
     });
@@ -5808,24 +6256,18 @@
             renderStagedArtifactsList('share-relay-staged-list', state.shareModal.relayFiles, updateShareAttachmentsSummary);
           }
         }
-        const finalMcpPrompt = latestMcpPrompt || share.mcp_prompt || '接力创建成功';
-        const resultTitleEl = qs('share-relay-result-title');
-        if (resultTitleEl) {
-          resultTitleEl.textContent =
-            uploadedCount > 0
-              ? `已创建接力（已随附 ${uploadedCount} 个产物，下方 MCP 提示词已包含产物读取指引）：`
-              : '已创建接力！复制下方 MCP 提示词发送给同事：';
-        }
-        qs('share-mcp-prompt-out').textContent = finalMcpPrompt;
-        qs('share-relay-result').classList.remove('is-hidden');
         if (uploadErrors.length > 0) {
-          showToast(`接力已创建，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+          showToast(`接力已创建，已跳转至「我发起的」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
         } else if (uploadedCount > 0) {
-          showToast(`团队接力已创建（附带 ${uploadedCount} 个交付产物）`, 'success');
+          showToast(`团队接力已创建（附带 ${uploadedCount} 个交付产物），已跳转至「我发起的」`, 'success');
         } else {
-          showToast('团队接力已创建', 'success');
+          showToast('团队接力已创建，已跳转至「我发起的」，可直接点击「复制提示词」', 'success');
         }
-        loadRelayTab();
+        await navigateAfterShareCreated({
+          subTab: 'sent',
+          highlightId: share.id || '',
+          stageVal,
+        });
       } catch (err) {
         showToast(`发起接力失败: ${err.message}`, 'error');
       } finally {
@@ -5906,17 +6348,17 @@
             renderStagedArtifactsList('share-link-staged-list', state.shareModal.linkFiles, updateShareAttachmentsSummary);
           }
         }
-        qs('share-link-url-out').value = link.share_url || '';
-        qs('share-link-created-box').classList.remove('is-hidden');
         if (uploadErrors.length > 0) {
-          showToast(`外链已生成，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+          showToast(`只读外链已生成，已跳转至「只读外链」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
         } else if (uploadedCount > 0) {
-          showToast(`只读分享外链已生成（附带 ${uploadedCount} 个产物）`, 'success');
+          showToast(`只读外链已生成（附带 ${uploadedCount} 个产物），已跳转至「只读外链」`, 'success');
         } else {
-          showToast('只读分享外链已生成', 'success');
+          showToast('只读分享外链已生成，已跳转至「只读外链」', 'success');
         }
-        loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
-        loadRelayTab();
+        await navigateAfterShareCreated({
+          subTab: 'links',
+          highlightId: link.id || '',
+        });
       } catch (err) {
         showToast(`生成外链失败: ${err.message}`, 'error');
       } finally {
@@ -6048,8 +6490,40 @@
     });
 
     // Settings Tab (Clean Auth + Switch Connections + Scan/Config + Autostart)
+    qs('set-server-url-input')?.addEventListener('input', () => {
+      state.serverConfig.setDirty = true;
+    });
+    qs('set-server-url-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveServerUrl({
+          inputEl: qs('set-server-url-input'),
+          hintEl: qs('set-server-url-hint'),
+          saveBtn: qs('set-save-server-btn'),
+        });
+      }
+    });
+    qs('set-save-server-btn')?.addEventListener('click', () => {
+      saveServerUrl({
+        inputEl: qs('set-server-url-input'),
+        hintEl: qs('set-server-url-hint'),
+        saveBtn: qs('set-save-server-btn'),
+      });
+    });
+    qs('set-reset-server-btn')?.addEventListener('click', () => {
+      saveServerUrl({
+        inputEl: qs('set-server-url-input'),
+        hintEl: qs('set-server-url-hint'),
+        saveBtn: qs('set-save-server-btn'),
+        resetDefault: true,
+      });
+    });
+
     qs('set-browser-login-btn')?.addEventListener('click', () => {
-      triggerBrowserLogin(qs('set-login-pending-banner'));
+      triggerBrowserLogin(
+        qs('set-login-pending-banner'),
+        qs('set-server-url-input')?.value?.trim() || ''
+      );
     });
 
     qs('set-scan-agents-btn')?.addEventListener('click', (ev) => {
@@ -6102,8 +6576,39 @@
     qs('onboarding-backdrop')?.addEventListener('click', (ev) => {
       if (ev.target === qs('onboarding-backdrop')) closeOnboardingModal(true);
     });
+    qs('ob-server-url-input')?.addEventListener('input', () => {
+      state.serverConfig.obDirty = true;
+    });
+    qs('ob-server-url-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        saveServerUrl({
+          inputEl: qs('ob-server-url-input'),
+          hintEl: qs('ob-server-url-hint'),
+          saveBtn: qs('ob-save-server-btn'),
+        });
+      }
+    });
+    qs('ob-save-server-btn')?.addEventListener('click', () => {
+      saveServerUrl({
+        inputEl: qs('ob-server-url-input'),
+        hintEl: qs('ob-server-url-hint'),
+        saveBtn: qs('ob-save-server-btn'),
+      });
+    });
+    qs('ob-reset-server-btn')?.addEventListener('click', () => {
+      saveServerUrl({
+        inputEl: qs('ob-server-url-input'),
+        hintEl: qs('ob-server-url-hint'),
+        saveBtn: qs('ob-save-server-btn'),
+        resetDefault: true,
+      });
+    });
     qs('ob-browser-login-btn')?.addEventListener('click', () => {
-      triggerBrowserLogin(qs('ob-login-pending-hint'));
+      triggerBrowserLogin(
+        qs('ob-login-pending-hint'),
+        qs('ob-server-url-input')?.value?.trim() || ''
+      );
     });
     qs('ob-scan-agents-btn')?.addEventListener('click', (ev) => {
       runAgentScan(true, ev.currentTarget);
@@ -6474,7 +6979,7 @@
       state.assistant.defaultWeeklyPrompt = data.default_weekly_prompt || '';
 
       if (!state.assistant.selectedEngine) {
-        state.assistant.selectedEngine = data.config?.default_engine || '';
+        state.assistant.selectedEngine = data.config?.default_engine || state.assistant.engines[0]?.id || '';
       }
       if (data.config?.default_permission) {
         state.assistant.permissionMode = data.config.default_permission;
@@ -6567,17 +7072,202 @@
 
     const banner = qs('asst-engine-hint-banner');
     if (banner) {
-      const cur = engines.find((e) => e.id === state.assistant.selectedEngine);
+      const cur = getSelectedAssistantEngine();
       const anyAvail = engines.some((e) => e.available);
       if (!anyAvail) {
-        banner.innerHTML = '未检测到可用的本地 AI CLI（claude / codex / agy / cursor-agent / codebuddy）。请至少安装一个本地工具后再使用。';
+        const targetId = escapeHtml(cur?.id || engines[0]?.id || '');
+        banner.innerHTML = `<div class="asst-hint-banner-row"><span>未检测到可用的本地 AI CLI（claude / codex / agy / cursor-agent / codebuddy），请先安装至少一个本地工具。</span><button type="button" class="btn btn-primary btn-xs" data-open-engine-install="${targetId}">查看安装引导</button></div>`;
         banner.classList.remove('is-hidden');
       } else if (cur && !cur.available) {
-        banner.innerHTML = `当前选择的 <strong>${escapeHtml(cur.name)}</strong> 未在本地检测到 <code>${escapeHtml(cur.command)}</code>。安装方式：<code>${escapeHtml(cur.install_hint || '')}</code>`;
+        banner.innerHTML = `<div class="asst-hint-banner-row"><span>当前选择的 <strong>${escapeHtml(cur.name)}</strong> 未在本地检测到 <code>${escapeHtml(cur.command)}</code>。</span><button type="button" class="btn btn-primary btn-xs" data-open-engine-install="${escapeHtml(cur.id)}">查看安装引导</button></div>`;
         banner.classList.remove('is-hidden');
       } else {
         banner.classList.add('is-hidden');
       }
+    }
+  }
+
+  function getSelectedAssistantEngine(engineIdOverride = '') {
+    const engines = state.assistant.engines || [];
+    const targetId = String(engineIdOverride || state.assistant.selectedEngine || qs('asst-engine-select')?.value || '').trim();
+    if (targetId) {
+      const found = engines.find((e) => e.id === targetId);
+      if (found) return found;
+    }
+    return engines[0] || null;
+  }
+
+  function openEngineInstallModal(engineOrId, pendingAction = null) {
+    const engines = state.assistant.engines || [];
+    const requestedId =
+      typeof engineOrId === 'object' && engineOrId !== null ? engineOrId.id : String(engineOrId || '').trim();
+    let target = engines.find((e) => e.id === requestedId) || null;
+    if (!target && typeof engineOrId === 'object' && engineOrId !== null && engineOrId.id) {
+      target = engineOrId;
+    }
+    if (!target) {
+      target = engines.find((e) => !e.available) || engines[0] || null;
+    }
+    state.assistant.installModal = {
+      open: true,
+      activeEngineId: target?.id || '',
+      pendingAction,
+      checking: false,
+      recheckNotice: '',
+    };
+    renderEngineInstallModal();
+    const backdrop = qs('engine-install-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeEngineInstallModal() {
+    state.assistant.installModal.open = false;
+    state.assistant.installModal.pendingAction = null;
+    state.assistant.installModal.recheckNotice = '';
+    const backdrop = qs('engine-install-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.add('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  function renderEngineInstallModal() {
+    const modal = state.assistant.installModal;
+    const engines = state.assistant.engines || [];
+    const cur =
+      engines.find((e) => e.id === modal.activeEngineId) ||
+      (modal.pendingAction?.engineInfo && modal.pendingAction.engineInfo.id === modal.activeEngineId
+        ? modal.pendingAction.engineInfo
+        : null) ||
+      engines[0] ||
+      null;
+    if (cur && cur.id !== modal.activeEngineId) {
+      modal.activeEngineId = cur.id;
+    }
+
+    const titleEl = qs('engine-install-modal-title');
+    const subEl = qs('engine-install-modal-subtitle');
+    if (titleEl) {
+      titleEl.textContent = cur ? `${cur.name} 未安装，按以下指引安装后即可使用` : '需要安装本地 AI 工具';
+    }
+    if (subEl) {
+      subEl.textContent =
+        modal.pendingAction?.action === 'report'
+          ? '安装并登录完成后点击「重新检测」，将自动继续生成日/周报；也可直接切换为本机已安装工具。'
+          : modal.pendingAction?.action === 'chat'
+            ? '您的提问已保留在输入框，安装完成并点击「重新检测」后将自动发送；也可直接切换为本机已安装工具。'
+            : 'AI 助手直接调用您本机安装的 AI CLI 工具与内置 AgentFlow MCP 协作。';
+    }
+
+    const tabsEl = qs('engine-install-tabs');
+    if (tabsEl) {
+      tabsEl.innerHTML = engines
+        .map((eng) => {
+          const activeCls = eng.id === cur?.id ? ' is-active' : '';
+          const mark = eng.available ? '✓' : '未安装';
+          return `<button type="button" class="engine-install-tab${activeCls}" data-install-engine-tab="${escapeHtml(eng.id)}">${escapeHtml(eng.name)} <span class="muted-meta">${mark}</span></button>`;
+        })
+        .join('');
+    }
+
+    const statusEl = qs('engine-install-status-box');
+    if (statusEl) {
+      if (!cur) {
+        statusEl.className = 'engine-install-status-box';
+        statusEl.textContent = '暂未检测到支持的本地引擎元数据，请点击下方重新检测。';
+      } else if (cur.available) {
+        statusEl.className = 'engine-install-status-box is-ready';
+        statusEl.innerHTML = `<strong>✓ 已检测到 ${escapeHtml(cur.name)}</strong>（命令 <code>${escapeHtml(cur.command)}</code>${cur.binary_path ? ` · 路径 <code>${escapeHtml(cur.binary_path)}</code>` : ''}），可直接用于 AI 助手对话与报告生成。`;
+      } else {
+        statusEl.className = 'engine-install-status-box';
+        statusEl.innerHTML = `未在本机 PATH 或常用安装目录检测到 <strong>${escapeHtml(cur.name)}</strong> 的命令 <code>${escapeHtml(cur.command)}</code>。请按下方步骤安装并完成登录授权。`;
+      }
+    }
+
+    const cmdWrap = qs('engine-install-cmd-wrap');
+    const cmdCode = qs('engine-install-cmd-code');
+    const cmdText = String(cur?.install_cmd || '').trim();
+    if (cmdWrap && cmdCode) {
+      if (cmdText) {
+        cmdCode.textContent = cmdText;
+        cmdWrap.classList.remove('is-hidden');
+      } else {
+        cmdCode.textContent = '';
+        cmdWrap.classList.add('is-hidden');
+      }
+    }
+
+    const stepsList = qs('engine-install-steps-list');
+    const docLink = qs('engine-install-doc-link');
+    const steps = Array.isArray(cur?.install_steps) && cur.install_steps.length > 0
+      ? cur.install_steps
+      : cur?.install_hint
+        ? [`参考安装指引：${cur.install_hint}`, '完成后回到本页面点击「重新检测本地引擎」']
+        : ['请先安装对应 CLI 工具并添加到 PATH，再点击「重新检测本地引擎」'];
+    if (stepsList) {
+      stepsList.innerHTML = steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('');
+    }
+    if (docLink) {
+      if (cur?.install_url) {
+        docLink.href = cur.install_url;
+        docLink.classList.remove('is-hidden');
+      } else {
+        docLink.href = '#';
+        docLink.classList.add('is-hidden');
+      }
+    }
+
+    const switchWrap = qs('engine-install-switch-wrap');
+    const switchList = qs('engine-install-switch-list');
+    const availableOthers = engines.filter((e) => e.available);
+    if (switchWrap && switchList) {
+      if (availableOthers.length > 0) {
+        const suffix =
+          modal.pendingAction?.action === 'report'
+            ? '并生成报告'
+            : modal.pendingAction?.action === 'chat'
+              ? '并发送'
+              : '';
+        switchList.innerHTML = availableOthers
+          .map(
+            (e) =>
+              `<button type="button" class="btn btn-secondary btn-xs" data-switch-available-engine="${escapeHtml(e.id)}">改用 ${escapeHtml(e.name)} (${escapeHtml(e.command)})${suffix ? ` ${suffix}` : ''}</button>`
+          )
+          .join('');
+        switchWrap.classList.remove('is-hidden');
+      } else {
+        switchList.innerHTML = '';
+        switchWrap.classList.add('is-hidden');
+      }
+    }
+
+    const recheckHint = qs('engine-install-recheck-hint');
+    if (recheckHint) {
+      if (modal.recheckNotice) {
+        recheckHint.textContent = modal.recheckNotice;
+        recheckHint.classList.remove('is-hidden');
+      } else {
+        recheckHint.textContent = '';
+        recheckHint.classList.add('is-hidden');
+      }
+    }
+
+    const recheckBtn = qs('engine-install-recheck-btn');
+    if (recheckBtn) {
+      recheckBtn.disabled = Boolean(modal.checking);
+      recheckBtn.textContent = modal.checking ? '检测中...' : '重新检测本地引擎';
+    }
+  }
+
+  async function resumePendingActionAfterEngineReady(pendingAction) {
+    if (!pendingAction) return;
+    if (pendingAction.action === 'chat') {
+      await sendAssistantMessage(pendingAction.overridePrompt || pendingAction.prompt || '');
+    } else if (pendingAction.action === 'report') {
+      await triggerReportGenerate(pendingAction.reportKind || 'daily');
     }
   }
 
@@ -6779,6 +7469,19 @@
     const prompt = String(overridePrompt || inputEl?.value || '').trim();
     if (!prompt) return;
 
+    if ((state.assistant.engines || []).length === 0) {
+      await loadAssistantStatus(false);
+    }
+    const selectedEng = getSelectedAssistantEngine();
+    if (selectedEng && !selectedEng.available) {
+      openEngineInstallModal(selectedEng, {
+        action: 'chat',
+        prompt,
+        overridePrompt,
+      });
+      return;
+    }
+
     if (!overridePrompt && inputEl) {
       inputEl.value = '';
     }
@@ -6801,10 +7504,19 @@
       renderAssistantChatMessages();
       loadAssistantChats();
     } catch (err) {
-      showToast(err.message || '发送失败', 'error');
       if (inputEl && !overridePrompt) {
         inputEl.value = prompt;
       }
+      if (err?.data?.code === 'engine_not_installed') {
+        openEngineInstallModal(err.data.engine || selectedEng, {
+          action: 'chat',
+          prompt,
+          overridePrompt,
+          engineInfo: err.data.engine || null,
+        });
+        return;
+      }
+      showToast(err.message || '发送失败', 'error');
     }
   }
 
@@ -6927,8 +7639,22 @@
   }
 
   async function triggerReportGenerate(kind) {
-    const engine = kind === 'weekly' ? qs('asst-weekly-engine')?.value || state.assistant.selectedEngine : qs('asst-daily-engine')?.value || state.assistant.selectedEngine;
+    if ((state.assistant.engines || []).length === 0) {
+      await loadAssistantStatus(false);
+    }
+    const selectEl = kind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
+    const engine = selectEl?.value || state.assistant.selectedEngine;
     const prompt = kind === 'weekly' ? qs('asst-weekly-prompt')?.value || '' : qs('asst-daily-prompt')?.value || '';
+    const engines = state.assistant.engines || [];
+    const anyAvail = engines.some((e) => e.available);
+    const targetEng = engine ? getSelectedAssistantEngine(engine) : getSelectedAssistantEngine();
+    if ((targetEng && !targetEng.available) || !anyAvail) {
+      openEngineInstallModal(targetEng, {
+        action: 'report',
+        reportKind: kind,
+      });
+      return;
+    }
     try {
       const res = await apiFetch('/api/local/assistant/reports/generate', {
         method: 'POST',
@@ -6937,6 +7663,14 @@
       showToast(`已开始生成${kind === 'weekly' ? '周报' : '日报'}...`, 'info');
       await loadAssistantReports(res.report?.id || '');
     } catch (err) {
+      if (err?.data?.code === 'engine_not_installed') {
+        openEngineInstallModal(err.data.engine || targetEng, {
+          action: 'report',
+          reportKind: kind,
+          engineInfo: err.data.engine || null,
+        });
+        return;
+      }
       showToast(err.message || '触发生成失败', 'error');
     }
   }
@@ -7044,6 +7778,88 @@
     qs('asst-engine-select')?.addEventListener('change', (ev) => {
       state.assistant.selectedEngine = ev.target.value;
       renderAssistantEngineSelectors();
+    });
+
+    qs('asst-engine-hint-banner')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-open-engine-install]');
+      if (!btn) return;
+      openEngineInstallModal(btn.dataset.openEngineInstall || state.assistant.selectedEngine, null);
+    });
+
+    qs('engine-install-close-btn')?.addEventListener('click', closeEngineInstallModal);
+    qs('engine-install-cancel-btn')?.addEventListener('click', closeEngineInstallModal);
+    qs('engine-install-modal-backdrop')?.addEventListener('click', (ev) => {
+      if (ev.target === qs('engine-install-modal-backdrop')) {
+        closeEngineInstallModal();
+      }
+    });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && state.assistant.installModal.open) {
+        closeEngineInstallModal();
+      }
+    });
+    qs('engine-install-tabs')?.addEventListener('click', (ev) => {
+      const tabBtn = ev.target.closest('[data-install-engine-tab]');
+      if (!tabBtn) return;
+      state.assistant.installModal.activeEngineId = tabBtn.dataset.installEngineTab || '';
+      state.assistant.installModal.recheckNotice = '';
+      renderEngineInstallModal();
+    });
+    qs('engine-install-copy-cmd-btn')?.addEventListener('click', () => {
+      const cmd = qs('engine-install-cmd-code')?.textContent || '';
+      if (cmd) copyToClipboard(cmd, '已复制安装命令');
+    });
+    qs('engine-install-switch-wrap')?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-switch-available-engine]');
+      if (!btn) return;
+      const nextId = btn.dataset.switchAvailableEngine || '';
+      const eng = (state.assistant.engines || []).find((e) => e.id === nextId && e.available);
+      if (!eng) return;
+      const pending = state.assistant.installModal.pendingAction;
+      state.assistant.selectedEngine = eng.id;
+      if (pending?.action === 'report') {
+        const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
+        if (repSel && repSel.value) {
+          repSel.value = eng.id;
+        }
+      }
+      renderAssistantEngineSelectors();
+      closeEngineInstallModal();
+      showToast(`已切换本地引擎为 ${eng.name}`, 'success');
+      await resumePendingActionAfterEngineReady(pending);
+    });
+    qs('engine-install-recheck-btn')?.addEventListener('click', async () => {
+      if (state.assistant.installModal.checking) return;
+      state.assistant.installModal.checking = true;
+      state.assistant.installModal.recheckNotice = '';
+      renderEngineInstallModal();
+      await loadAssistantStatus(false);
+      state.assistant.installModal.checking = false;
+
+      const modal = state.assistant.installModal;
+      const activeEng = (state.assistant.engines || []).find((e) => e.id === modal.activeEngineId);
+      const anyReady = (state.assistant.engines || []).find((e) => e.available);
+      if (activeEng && activeEng.available) {
+        const pending = modal.pendingAction;
+        state.assistant.selectedEngine = activeEng.id;
+        if (pending?.action === 'report') {
+          const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
+          if (repSel && repSel.value) {
+            repSel.value = activeEng.id;
+          }
+        }
+        renderAssistantEngineSelectors();
+        closeEngineInstallModal();
+        showToast(`已检测到 ${activeEng.name}，正在继续...`, 'success');
+        await resumePendingActionAfterEngineReady(pending);
+      } else if (!modal.pendingAction && anyReady) {
+        state.assistant.installModal.recheckNotice = `已检测到可用引擎 ${anyReady.name}，当前选择的 ${activeEng?.name || ''} 仍未检测到。`;
+        renderEngineInstallModal();
+      } else {
+        const cmdName = activeEng?.command || '对应 CLI';
+        state.assistant.installModal.recheckNotice = `仍未检测到 ${cmdName}。请确认已完成安装并登录，若刚修改过系统 PATH 请重启 AgentFlow 后再试。`;
+        renderEngineInstallModal();
+      }
     });
 
     document.querySelectorAll('[data-asst-perm]').forEach((btn) => {
@@ -7158,6 +7974,42 @@
     });
   }
 
+  function navigateToTarget({ tab = '', subtab = '', chat_id = '', report_id = '', status = '' } = {}) {
+    const cleanTab = String(tab || '').trim();
+    const cleanSubtab = String(subtab || '').trim();
+    const cleanChatId = String(chat_id || '').trim();
+    const cleanReportId = String(report_id || '').trim();
+    const cleanStatus = String(status || '').trim();
+
+    const targetTab = cleanTab ? normalizeTabName(cleanTab) : state.activeTab;
+    if (cleanTab) {
+      switchTab(targetTab);
+    }
+
+    if (targetTab === 'relay') {
+      if (cleanStatus && ['pending', 'acknowledged', 'handed_off', 'ignored'].includes(cleanStatus)) {
+        state.relay.receivedStatusTab = cleanStatus;
+      }
+      if (cleanSubtab && ['received', 'sent', 'links'].includes(cleanSubtab)) {
+        switchRelaySubTab(cleanSubtab);
+      } else if (cleanStatus) {
+        switchRelaySubTab('received');
+      }
+    } else if (targetTab === 'assistant') {
+      if (cleanSubtab === 'reports' || cleanReportId) {
+        switchAssistantSubTab('reports');
+        loadAssistantReports(cleanReportId || '');
+      } else {
+        switchAssistantSubTab('chat');
+        if (cleanChatId) {
+          openAssistantChat(cleanChatId);
+        }
+      }
+    }
+  }
+
+  window.__agentFlowNavigate = navigateToTarget;
+
   // =========================================================
   // Bootstrap
   // =========================================================
@@ -7199,6 +8051,13 @@
     bindControlCenterEvents();
     connectSSE();
 
+    window.addEventListener('hashchange', () => {
+      const h = window.location.hash.replace(/^#/, '');
+      if (h) {
+        switchTab(normalizeTabName(h));
+      }
+    });
+
     const hashTab = window.location.hash.replace(/^#/, '');
     const queryTab = (params.get('tab') || '').trim();
     const candidate = queryTab || hashTab || 'relay';
@@ -7207,6 +8066,20 @@
       refreshStatusAndPending();
     }
     switchTab(initialTab);
+
+    const initSubtab = (params.get('subtab') || '').trim();
+    const initChatId = (params.get('chat_id') || '').trim();
+    const initReportId = (params.get('report_id') || '').trim();
+    const initStatus = (params.get('status') || '').trim();
+    if (initSubtab || initChatId || initReportId || initStatus) {
+      navigateToTarget({
+        tab: initialTab,
+        subtab: initSubtab,
+        chat_id: initChatId,
+        report_id: initReportId,
+        status: initStatus,
+      });
+    }
   }
 
   if (document.readyState === 'loading') {

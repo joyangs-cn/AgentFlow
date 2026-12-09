@@ -797,3 +797,22 @@ func TestRunWorkBuddyInternationalAndCustomOverrideBackfill(t *testing.T) {
 		t.Fatalf("missing expected events: sawWBIntl=%v sawClaudeCustom=%v items=%+v", sawWBIntl, sawClaudeCustom, items)
 	}
 }
+
+func TestInferAntigravityWorkspaceNormalizesToRepoRoot(t *testing.T) {
+	repoRoot := filepath.Join(t.TempDir(), "ModelReporter")
+	subFile := filepath.Join(repoRoot, "agent-flow-plugin", "cmd", "agent-flow-gui", "main.go")
+	if err := os.MkdirAll(filepath.Join(repoRoot, ".git"), 0o755); err != nil {
+		t.Fatalf("mkdir .git: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(subFile), 0o755); err != nil {
+		t.Fatalf("mkdir subFile: %v", err)
+	}
+	if err := os.WriteFile(subFile, []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write subFile: %v", err)
+	}
+
+	gotRoot := resolveInferredRepoRoot(filepath.Dir(subFile))
+	if gotRoot != filepath.Clean(repoRoot) {
+		t.Fatalf("resolveInferredRepoRoot() = %q, want %q", gotRoot, filepath.Clean(repoRoot))
+	}
+}

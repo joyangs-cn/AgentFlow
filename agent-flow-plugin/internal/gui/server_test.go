@@ -10,12 +10,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"modelreporter/agent-flow/internal/autostart"
 	"modelreporter/agent-flow/internal/config"
 	"modelreporter/agent-flow/internal/installer"
 	"modelreporter/agent-flow/internal/model"
@@ -1862,5 +1864,230 @@ func TestLocalSessionArtifactsDiscoveryAndFromPathUpload(t *testing.T) {
 	}
 	if c, _ := postJSON("/api/local/remote/shares/artifacts/from-path", map[string]any{"share_id": "shr_1", "path": emptyFile}); c != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty file, got %d", c)
+	}
+}
+
+func TestRequestLocalDaemonOpenWindow(t *testing.T) {
+	var gotMethod, gotPath, gotToken, gotTab string
+	statusToReturn := http.StatusOK
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotToken = r.Header.Get("X-Local-Token")
+		var body struct {
+			Tab string `json:"tab"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotTab = body.Tab
+		w.WriteHeader(statusToReturn)
+	}))
+	defer srv.Close()
+
+	if ok := requestLocalDaemonOpenWindow(srv.URL+"/", "tok-secret", " settings "); !ok {
+		t.Fatalf("expected requestLocalDaemonOpenWindow to return true on 200")
+	}
+	if gotMethod != http.MethodPost || gotPath != "/api/local/window/open" || gotToken != "tok-secret" || gotTab != "settings" {
+		t.Fatalf("unexpected request: method=%q path=%q token=%q tab=%q", gotMethod, gotPath, gotToken, gotTab)
+	}
+
+	statusToReturn = http.StatusUnauthorized
+	if ok := requestLocalDaemonOpenWindow(srv.URL, "bad-token", "overview"); ok {
+		t.Fatalf("expected requestLocalDaemonOpenWindow to return false on 401")
+	}
+}
+
+func TestEnsureDefaultAutoStart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows autostart writes to HKCU Run registry; skipping live mutation in unit test")
+	}
+
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	if _, err := policy.EnsureFrontendInitialized(homeDir); err != nil {
+		t.Fatalf("EnsureFrontendInitialized failed: %v", err)
+	}
+
+	srv, err := NewServer(Options{
+		HomeDir:          homeDir,
+		UserHome:         userHome,
+		AutoStartCommand: "/usr/local/bin/agent-flow",
+		AutoStartArgs:    []string{"gui", "--silent"},
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	srv.ensureDefaultAutoStart()
+	if !autostart.IsEnabled(userHome) {
+		t.Fatalf("expected ensureDefaultAutoStart to enable OS autostart on first run")
+	}
+	pol, err := policy.LoadFrom(homeDir)
+	if err != nil || !pol.AutoStart || !pol.AutoStartConfigured {
+		t.Fatalf("expected AutoStart=true and AutoStartConfigured=true, got %+v (err=%v)", pol, err)
+	}
+
+	// User explicitly disables autostart via API -> subsequent ensureDefaultAutoStart respects opt-out.
+	req := httptest.NewRequest(http.MethodPost, "/api/local/autostart", strings.NewReader(`{"enabled":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.handleAutoStart(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("handleAutoStart disable failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if autostart.IsEnabled(userHome) {
+		t.Fatalf("expected autostart to be disabled after user opt-out")
+	}
+
+	srv.ensureDefaultAutoStart()
+	if autostart.IsEnabled(userHome) {
+		t.Fatalf("expected ensureDefaultAutoStart to preserve user opt-out across restarts")
+	}
+	polAfter, err := policy.LoadFrom(homeDir)
+	if err != nil || polAfter.AutoStart || !polAfter.AutoStartConfigured {
+		t.Fatalf("expected AutoStart=false and AutoStartConfigured=true after opt-out, got %+v (err=%v)", polAfter, err)
+	}
+}
+
+func TestHandleAuthConfigAndLoginStartServerURL(t *testing.T) {
+	newMockRemote := func(ver string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/health":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status":  "ok",
+					"version": ver,
+				})
+			case "/api/auth/me":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"authenticated":  strings.TrimSpace(r.Header.Get("Authorization")) != "",
+					"login_required": true,
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	srvA := newMockRemote("0.2.15")
+	defer srvA.Close()
+	srvB := newMockRemote("0.2.16")
+	defer srvB.Close()
+
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	if err := config.Save(homeDir, config.Config{
+		ServerURL:     srvA.URL,
+		APIKey:        "mr_pat_old",
+		Org:           "oldorg",
+		InitialSyncAt: "2026-12-01T00:00:00Z",
+		Employee:      model.Employee{ID: "emp-1", Name: "Old User"},
+	}); err != nil {
+		t.Fatalf("Save initial config: %v", err)
+	}
+
+	srv, err := NewServer(Options{
+		HomeDir:              homeDir,
+		UserHome:             userHome,
+		Token:                "test-auth-server-url-token",
+		SkipPersistGUIConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	doReq := func(method, path string, body any) (int, map[string]any) {
+		var rdr io.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, rdr)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Local-Token", srv.Token())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. /api/local/status exposes server_url and default_server_url
+	code, st := doReq(http.MethodGet, "/api/local/status", nil)
+	if code != http.StatusOK || st["server_url"] != srvA.URL || st["default_server_url"] != config.DefaultServerURL {
+		t.Fatalf("unexpected status response: code=%d body=%v", code, st)
+	}
+
+	// 2. Switching to srvB strips trailing slash, persists, clears old credentials, probes health
+	code, res := doReq(http.MethodPost, "/api/local/auth/config", map[string]any{
+		"server_url": srvB.URL + "/",
+	})
+	if code != http.StatusOK || res["server_changed"] != true || res["server_reachable"] != true || res["server_version"] != "0.2.16" {
+		t.Fatalf("unexpected switch response: code=%d body=%v", code, res)
+	}
+	cfgAfterSwitch, err := config.LoadFrom(homeDir)
+	if err != nil {
+		t.Fatalf("LoadFrom after switch: %v", err)
+	}
+	if cfgAfterSwitch.ServerURL != srvB.URL || cfgAfterSwitch.APIKey != "" || cfgAfterSwitch.Org != "" || cfgAfterSwitch.Employee.ID != "" || cfgAfterSwitch.InitialSyncAt != "" {
+		t.Fatalf("expected credentials cleared on server switch, got %+v", cfgAfterSwitch)
+	}
+
+	// 3. Re-saving the same srvB preserves existing credentials
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: srvB.URL,
+		APIKey:    "mr_pat_b",
+		Org:       "orgb",
+		Employee:  model.Employee{ID: "emp-2", Name: "Bob"},
+	}); err != nil {
+		t.Fatalf("Save srvB credentials: %v", err)
+	}
+	code, resSame := doReq(http.MethodPost, "/api/local/auth/config", map[string]any{
+		"server_url": srvB.URL,
+	})
+	if code != http.StatusOK || resSame["server_changed"] != false || resSame["server_reachable"] != true || resSame["connected"] != true {
+		t.Fatalf("unexpected same-server save response: code=%d body=%v", code, resSame)
+	}
+	cfgPreserved, err := config.LoadFrom(homeDir)
+	if err != nil {
+		t.Fatalf("LoadFrom after same save: %v", err)
+	}
+	if cfgPreserved.APIKey != "mr_pat_b" || cfgPreserved.Org != "orgb" || cfgPreserved.Employee.ID != "emp-2" {
+		t.Fatalf("expected credentials preserved when server unchanged, got %+v", cfgPreserved)
+	}
+
+	// 4. Invalid server URLs return 400 and leave config untouched
+	for _, bad := range []string{"", "   ", "ftp://bad.local", "not-a-url", "http://bad host/path"} {
+		c, _ := doReq(http.MethodPost, "/api/local/auth/config", map[string]any{"server_url": bad})
+		if c != http.StatusBadRequest {
+			t.Fatalf("expected 400 for invalid server_url %q, got %d", bad, c)
+		}
+	}
+	cfgStillB, _ := config.LoadFrom(homeDir)
+	if cfgStillB.ServerURL != srvB.URL || cfgStillB.APIKey != "mr_pat_b" {
+		t.Fatalf("expected config untouched after invalid URLs, got %+v", cfgStillB)
+	}
+
+	// 5. login/start rejects invalid server_url with 400
+	if c, _ := doReq(http.MethodPost, "/api/local/auth/login/start", map[string]any{"server_url": "ftp://invalid"}); c != http.StatusBadRequest {
+		t.Fatalf("expected 400 from login/start for invalid server_url, got %d", c)
+	}
+
+	// 6. reset_default restores DefaultServerURL
+	code, resReset := doReq(http.MethodPost, "/api/local/auth/config", map[string]any{
+		"reset_default": true,
+	})
+	if code != http.StatusOK || resReset["server_changed"] != true {
+		t.Fatalf("unexpected reset_default response: code=%d body=%v", code, resReset)
+	}
+	cfgReset, _ := config.LoadFrom(homeDir)
+	if cfgReset.ServerURL != config.DefaultServerURL || cfgReset.APIKey != "" {
+		t.Fatalf("expected DefaultServerURL and cleared APIKey after reset, got %+v", cfgReset)
 	}
 }

@@ -106,7 +106,7 @@
   <!-- 2. 桌面控制中心视图 (4 Tabs) -->
   <div id="app-shell" class="app-shell is-hidden">
     <aside class="sidebar" aria-label="主导航">
-      <div class="sidebar-brand">
+      <div class="sidebar-brand" title="AgentFlow">
         <div class="brand-mark" aria-hidden="true">
           <svg width="28" height="28" viewBox="0 0 64 64" fill="none">
             <defs>
@@ -134,36 +134,36 @@
       </div>
 
       <nav class="sidebar-nav" role="tablist">
-        <button type="button" class="nav-item is-active" data-tab="relay" role="tab" aria-selected="true">
+        <button type="button" class="nav-item is-active" data-tab="relay" role="tab" aria-selected="true" title="接力" aria-label="接力">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="m22 2-7 20-4-9-9-4Z"></path></svg>
-          <span>接力</span>
+          <span class="nav-label">接力</span>
           <span class="nav-badges">
             <span id="nav-relay-badge" class="nav-badge nav-badge-info is-hidden">0</span>
           </span>
         </button>
-        <button type="button" class="nav-item" data-tab="sessions" role="tab" aria-selected="false">
+        <button type="button" class="nav-item" data-tab="sessions" role="tab" aria-selected="false" title="会话" aria-label="会话">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-          <span>会话</span>
+          <span class="nav-label">会话</span>
         </button>
-        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false">
+        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false" title="概览" aria-label="概览">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
-          <span>概览</span>
+          <span class="nav-label">概览</span>
           <span class="nav-badges">
             <span id="nav-pending-badge" class="nav-badge is-hidden">0</span>
             <span id="nav-queue-badge" class="nav-badge nav-badge-info is-hidden" title="待发送队列: 0">0</span>
           </span>
         </button>
-        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false">
+        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false" title="AI 助手" aria-label="AI 助手">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path></svg>
-          <span>AI 助手</span>
+          <span class="nav-label">AI 助手</span>
           <span class="nav-badges">
             <span id="nav-assistant-badge" class="nav-badge nav-badge-info is-hidden">0</span>
           </span>
         </button>
         <div class="sidebar-spacer" aria-hidden="true"></div>
-        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false">
+        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" title="设置" aria-label="设置">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-          <span id="nav-settings-label">设置</span>
+          <span id="nav-settings-label" class="nav-label">设置</span>
           <span class="nav-badges">
             <span id="nav-update-badge" class="nav-badge nav-badge-info is-hidden">新</span>
           </span>
@@ -177,7 +177,7 @@
         <div class="relay-header-bar">
           <div class="subtab-bar relay-pill-tabs" role="tablist" aria-label="接力分类">
             <button type="button" class="subtab-btn is-active" data-relay-tab="received" role="tab" aria-selected="true">
-              待我接力 <span id="relay-recv-count" class="pill-count is-hidden">0</span>
+              他人发起 <span id="relay-recv-count" class="pill-count is-hidden">0</span>
             </button>
             <button type="button" class="subtab-btn" data-relay-tab="sent" role="tab" aria-selected="false">
               我发起的 <span id="relay-sent-count" class="pill-count is-hidden">0</span>
@@ -197,10 +197,24 @@
               <option value="qa">测试验收</option>
               <option value="ops">发布运维</option>
             </select>
-            <button type="button" id="relay-unack-toggle" class="relay-filter-pill" aria-pressed="false">仅未确认</button>
             <button type="button" id="relay-refresh-btn" class="btn btn-secondary btn-sm">刷新</button>
             <button type="button" id="relay-new-btn" class="btn btn-primary btn-sm">+ 发起接力</button>
           </div>
+        </div>
+
+        <div id="relay-received-status-tabs" class="relay-status-tabs" role="tablist" aria-label="他人发起接力状态">
+          <button type="button" class="relay-status-tab is-active" data-relay-status="pending" role="tab" aria-selected="true">
+            待接力 <span id="relay-status-pending-count" class="pill-count is-hidden">0</span>
+          </button>
+          <button type="button" class="relay-status-tab" data-relay-status="acknowledged" role="tab" aria-selected="false">
+            已接力 <span id="relay-status-ack-count" class="pill-count is-hidden">0</span>
+          </button>
+          <button type="button" class="relay-status-tab" data-relay-status="handed_off" role="tab" aria-selected="false">
+            已移交 <span id="relay-status-handed-count" class="pill-count is-hidden">0</span>
+          </button>
+          <button type="button" class="relay-status-tab" data-relay-status="ignored" role="tab" aria-selected="false">
+            已忽略 <span id="relay-status-ignored-count" class="pill-count is-hidden">0</span>
+          </button>
         </div>
 
         <div id="relay-offline-banner" class="info-banner relay-offline-banner is-hidden">
@@ -231,69 +245,8 @@
           </div>
         </div>
 
-        <div class="overview-grid">
-          <!-- Account & Server Card -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">账号与服务端连接</h2>
-                <p class="card-desc">当前上报身份与云端连接状态</p>
-              </div>
-              <span id="ov-conn-badge" class="badge badge-muted">检查中</span>
-            </div>
-            <div class="kv-list">
-              <div class="kv-row"><span>服务地址</span><strong id="ov-server-url" class="mono">-</strong></div>
-              <div class="kv-row"><span>企业 / 组织</span><strong id="ov-org">-</strong></div>
-              <div class="kv-row"><span>汇报身份</span><strong id="ov-employee">-</strong></div>
-              <div class="kv-row"><span>已连接工具</span><strong id="ov-hooks-summary" class="tabular">0 / 5</strong></div>
-            </div>
-            <div id="ov-auth-error" class="info-banner is-hidden" style="background: var(--rose-soft); border-color: #fecaca; color: var(--rose); margin: 10px 0 0; padding: 7px 10px; font-size: 12px;"></div>
-            <div class="card-actions">
-              <button type="button" id="ov-goto-settings-btn" class="btn btn-secondary btn-sm">配置账号与连接</button>
-            </div>
-          </div>
-
-          <!-- Upload Mode & Pause Card -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">实时连接上传模式</h2>
-                <p class="card-desc">控制新会话产生时的自动同步行为</p>
-              </div>
-              <span id="ov-mode-badge" class="badge badge-primary">询问模式</span>
-            </div>
-            <div class="segmented-control" id="ov-mode-switch" role="group" aria-label="上传模式">
-              <button type="button" class="seg-btn" data-mode="ask">每次询问</button>
-              <button type="button" class="seg-btn" data-mode="auto">自动同步</button>
-              <button type="button" class="seg-btn" data-mode="manual">仅手动</button>
-            </div>
-            <p id="ov-mode-hint" class="mode-hint">未配置规则的项目将弹出确认卡片，避免隐私会话误上传。</p>
-            <div class="card-actions">
-              <button type="button" id="ov-pause-btn" class="btn btn-secondary btn-sm">暂停同步 1 小时</button>
-              <button type="button" id="ov-resume-btn" class="btn btn-primary btn-sm is-hidden">恢复同步</button>
-              <button type="button" id="ov-goto-privacy-btn" class="btn btn-ghost btn-sm">管理项目规则</button>
-            </div>
-          </div>
-
-          <!-- Local Queue Card -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">本地离线上传队列</h2>
-                <p class="card-desc">已脱敏待发送事件缓冲池</p>
-              </div>
-              <span id="ov-queue-count" class="queue-big-num tabular">0</span>
-            </div>
-            <p class="mode-hint">当网络波动或暂停同步后恢复时，队列中的事件会按序安全上传至服务器。</p>
-            <div class="card-actions">
-              <button type="button" id="ov-flush-btn" class="btn btn-primary btn-sm">立即上传队列</button>
-              <button type="button" id="ov-clear-queue-btn" class="btn btn-danger-outline btn-sm">清空队列</button>
-            </div>
-          </div>
-        </div>
-
         <!-- Pending Sessions (auto-hidden when empty) -->
-        <div id="ov-pending-card" class="card section-gap is-hidden">
+        <div id="ov-pending-card" class="card ov-pending-card is-hidden">
           <div class="card-header">
             <div>
               <h2 class="card-title">待确认会话 <span id="ov-pending-count-pill" class="pill-count">0</span></h2>
@@ -304,7 +257,7 @@
         </div>
 
         <!-- AI Consumption & Share Analytics -->
-        <section id="ov-analytics-section" class="section-gap">
+        <section id="ov-analytics-section">
           <div class="ov-analytics-toolbar">
             <div>
               <h2 class="card-title">AI 消耗与占比看板</h2>
@@ -455,7 +408,6 @@
             <span id="sessions-selected-detail" class="muted-meta"></span>
           </div>
           <div class="row-gap">
-            <button type="button" id="sessions-batch-relay-btn" class="btn btn-primary btn-sm">批量接力 (0)</button>
             <button type="button" id="sessions-batch-sync-btn" class="btn btn-secondary btn-sm" disabled>同步到云端 (0)</button>
             <button type="button" id="sessions-batch-delete-btn" class="btn btn-danger-outline btn-sm" disabled>删除云端 (0)</button>
           </div>
@@ -676,21 +628,75 @@
         </div>
       </section>
 
-      <!-- Tab 5: Settings (Auth, Connections, Autostart & Privacy Policy) -->
+      <!-- Tab 5: Settings (Status Summary, Connections, Privacy Policy, Autostart & Version) -->
       <section id="tab-settings" class="tab-panel is-hidden">
-        <div id="settings-auth-card" class="card">
-          <div class="row-between">
-            <div>
-              <h2 class="card-title">服务端账号认证</h2>
-              <p class="card-desc">通过浏览器完成团队账号登录授权，凭证将安全保存在本地</p>
+        <div class="overview-grid settings-summary-grid">
+          <!-- Account & Server Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">账号与服务端连接</h2>
+              </div>
+              <span id="ov-conn-badge" class="badge badge-muted">检查中</span>
             </div>
-            <div class="row-gap">
-              <span id="set-authorized-badge" class="badge badge-success is-hidden">✓ 已授权</span>
-              <button type="button" id="set-browser-login-btn" class="btn btn-primary btn-sm">通过浏览器一键授权</button>
+            <div class="kv-list">
+              <div class="server-url-config">
+                <div class="server-url-label-row">
+                  <span>服务地址</span>
+                  <button type="button" id="set-reset-server-btn" class="btn btn-ghost btn-xs server-reset-btn" title="恢复默认官方服务地址">默认</button>
+                </div>
+                <div class="server-url-input-row">
+                  <input type="url" id="set-server-url-input" class="input input-xs mono server-url-input" placeholder="https://agent-reporter.modelpk.cn" aria-label="远端服务地址" />
+                  <button type="button" id="set-save-server-btn" class="btn btn-secondary btn-xs">保存</button>
+                </div>
+                <div id="set-server-url-hint" class="server-url-hint is-hidden"></div>
+              </div>
+              <div class="kv-row"><span>企业 / 组织</span><strong id="ov-org">-</strong></div>
+              <div class="kv-row"><span>汇报身份</span><strong id="ov-employee">-</strong></div>
+              <div class="kv-row"><span>已连接工具</span><strong id="ov-hooks-summary" class="tabular">0 / 5</strong></div>
+            </div>
+            <div id="ov-auth-error" class="info-banner is-hidden" style="background: var(--rose-soft); border-color: #fecaca; color: var(--rose); margin: 8px 0 0; padding: 6px 8px; font-size: 11.5px;"></div>
+            <div id="set-login-pending-banner" class="info-banner is-hidden" style="margin: 8px 0 0; padding: 6px 8px; font-size: 11.5px;">
+              <span>已在浏览器打开授权页面，请在网页中确认登录...</span>
+            </div>
+            <div class="card-actions">
+              <button type="button" id="set-browser-login-btn" class="btn btn-primary btn-xs">通过浏览器一键授权</button>
             </div>
           </div>
-          <div id="set-login-pending-banner" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;">
-            <span>已在浏览器打开授权页面，请在网页中确认登录后等待自动完成...</span>
+
+          <!-- Upload Mode & Pause Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">实时连接上传模式</h2>
+              </div>
+              <span id="ov-mode-badge" class="badge badge-primary">询问模式</span>
+            </div>
+            <div class="segmented-control" id="ov-mode-switch" role="group" aria-label="上传模式">
+              <button type="button" class="seg-btn" data-mode="ask">每次询问</button>
+              <button type="button" class="seg-btn" data-mode="auto">自动同步</button>
+              <button type="button" class="seg-btn" data-mode="manual">仅手动</button>
+            </div>
+            <p id="ov-mode-hint" class="mode-hint">未配置规则的项目将弹出确认卡片，避免隐私会话误上传。</p>
+            <div class="card-actions">
+              <button type="button" id="ov-pause-btn" class="btn btn-secondary btn-xs">暂停 1 小时</button>
+              <button type="button" id="ov-resume-btn" class="btn btn-primary btn-xs is-hidden">恢复同步</button>
+            </div>
+          </div>
+
+          <!-- Local Queue Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">本地离线上传队列</h2>
+              </div>
+              <span id="ov-queue-count" class="queue-big-num tabular">0</span>
+            </div>
+            <p class="mode-hint">网络波动或暂停恢复后，待发送事件将按序安全上传至服务端。</p>
+            <div class="card-actions">
+              <button type="button" id="ov-flush-btn" class="btn btn-primary btn-xs">立即上传</button>
+              <button type="button" id="ov-clear-queue-btn" class="btn btn-danger-outline btn-xs">清空队列</button>
+            </div>
           </div>
         </div>
 
@@ -705,53 +711,6 @@
             </div>
           </div>
           <div id="set-hooks-list" class="hooks-grid"></div>
-        </div>
-
-        <div id="settings-update-card" class="card section-gap">
-          <div class="row-between">
-            <div>
-              <h2 class="card-title">版本与软件更新</h2>
-              <p class="card-desc">
-                当前版本：<strong id="set-app-version" class="mono">-</strong>
-                <span class="muted-meta" style="margin-left:8px;">平台：<span id="set-app-platform">-</span></span>
-              </p>
-            </div>
-            <div class="row-gap">
-              <span id="set-update-badge" class="badge badge-muted">未检查</span>
-              <button type="button" id="set-check-update-btn" class="btn btn-secondary btn-sm">检查更新</button>
-              <button type="button" id="set-apply-update-btn" class="btn btn-primary btn-sm is-hidden">立即更新并重启</button>
-              <button type="button" id="set-download-update-btn" class="btn btn-ghost btn-sm is-hidden">浏览器下载</button>
-            </div>
-          </div>
-          <div id="set-update-detail" class="muted-meta" style="margin-top:8px;">点击「检查更新」获取服务端最新发布版本</div>
-          <div id="set-update-progress-wrap" class="update-progress-wrap is-hidden">
-            <div class="update-progress-track">
-              <div id="set-update-progress-bar" class="update-progress-fill" style="width:0%"></div>
-            </div>
-            <div id="set-update-progress-text" class="muted-meta" style="margin-top:6px;">准备中...</div>
-          </div>
-        </div>
-
-        <div id="settings-autostart-card" class="card section-gap">
-          <div class="settings-item-list">
-            <div class="settings-item-row">
-              <div>
-                <div class="settings-item-title">开机自启动</div>
-                <div class="settings-item-desc">当前运行平台：<strong id="set-os-label">-</strong> · 开启后登录系统时将在顶部状态栏 / 右下角托盘静默驻留</div>
-              </div>
-              <label class="ui-switch" aria-label="开机自动启动">
-                <input type="checkbox" id="set-autostart-toggle" />
-                <span class="ui-switch-slider"></span>
-              </label>
-            </div>
-            <div class="settings-item-row">
-              <div>
-                <div class="settings-item-title">退出客户端</div>
-                <div class="settings-item-desc">完全退出后台常驻与实时监控，随时可重新打开应用</div>
-              </div>
-              <button type="button" id="set-quit-app-btn" class="btn btn-danger-outline btn-sm">退出客户端</button>
-            </div>
-          </div>
         </div>
 
         <section id="settings-privacy-section" class="section-gap">
@@ -787,51 +746,118 @@
             </div>
           </div>
 
-          <div class="card section-gap">
-            <div class="card-header">
+          <details id="settings-rules-redact-fold" class="card section-gap settings-fold-card">
+            <summary class="settings-fold-summary">
               <div>
-                <h2 class="card-title">项目文件夹规则（白名单 / 询问 / 忽略）</h2>
-                <p class="card-desc">按工作区路径前缀或项目 Key 匹配，精确控制每个仓库是否允许自动同步</p>
+                <h2 class="card-title">项目文件夹规则与自定义脱敏</h2>
+                <p class="card-desc">白名单 / 询问 / 忽略目录规则、自定义敏感词库与脱敏实时测试</p>
               </div>
-            </div>
-            <form id="priv-add-rule-form" class="rule-add-form">
-              <input type="text" id="priv-rule-path" class="input input-sm flex-1" placeholder="项目文件夹路径，例如 /Users/you/work/secret-repo" required />
-              <input type="text" id="priv-rule-name" class="input input-sm" placeholder="显示名称（可选）" />
-              <select id="priv-rule-decision" class="input input-sm">
-                <option value="allow">允许自动同步</option>
-                <option value="ask">每次询问</option>
-                <option value="deny">一律忽略</option>
-              </select>
-              <button type="submit" class="btn btn-primary btn-sm">添加规则</button>
-            </form>
-            <div id="priv-rules-list" class="rules-table-wrap"></div>
-          </div>
-
-          <div class="card section-gap">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">自定义脱敏词库与实时测试</h2>
-                <p class="card-desc">在内置 Token/密钥脱敏基础上，补充公司内网域名、客户名称或正则规则（前缀 <code>re:</code>）</p>
+              <div class="settings-fold-meta">
+                <span id="priv-rules-count-badge" class="badge badge-muted tabular">0 条规则</span>
+                <span id="priv-terms-count-badge" class="badge badge-muted tabular">0 条敏感词</span>
+                <svg class="settings-fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
               </div>
-              <button type="button" id="priv-save-terms-btn" class="btn btn-primary btn-sm">保存脱敏词库</button>
-            </div>
-            <div class="form-grid-2">
-              <div>
-                <label class="field-label" for="priv-terms-textarea">自定义敏感词（每行一条，正则请以 <code>re:</code> 开头）</label>
-                <textarea id="priv-terms-textarea" class="textarea mono" rows="7" placeholder="示例：&#10;internal.secret.local&#10;ACME-CORP-CONFIDENTIAL&#10;re:sk-[a-zA-Z0-9]{16,}"></textarea>
-              </div>
-              <div>
-                <label class="field-label" for="priv-redact-input">脱敏效果实时测试</label>
-                <textarea id="priv-redact-input" class="textarea mono" rows="4" placeholder="粘贴一段包含密钥、内网域名或敏感词汇的文本..."></textarea>
-                <div class="row-between" style="margin: 8px 0;">
-                  <button type="button" id="priv-test-redact-btn" class="btn btn-secondary btn-sm">测试脱敏效果</button>
-                  <span class="muted-meta">将实时使用左侧词库预览脱敏结果</span>
+            </summary>
+            <div class="settings-fold-body">
+              <div class="settings-fold-section">
+                <div class="settings-fold-section-head">
+                  <div>
+                    <h3 class="settings-fold-section-title">项目文件夹规则（白名单 / 询问 / 忽略）</h3>
+                    <p class="card-desc">按工作区路径前缀或项目 Key 匹配，精确控制每个仓库是否允许自动同步</p>
+                  </div>
                 </div>
-                <pre id="priv-redact-output" class="redact-preview-box">等待测试...</pre>
+                <form id="priv-add-rule-form" class="rule-add-form">
+                  <input type="text" id="priv-rule-path" class="input input-sm flex-1" placeholder="项目文件夹路径，例如 /Users/you/work/secret-repo" required />
+                  <input type="text" id="priv-rule-name" class="input input-sm" placeholder="显示名称（可选）" />
+                  <select id="priv-rule-decision" class="input input-sm">
+                    <option value="allow">允许自动同步</option>
+                    <option value="ask">每次询问</option>
+                    <option value="deny">一律忽略</option>
+                  </select>
+                  <button type="submit" class="btn btn-primary btn-sm">添加规则</button>
+                </form>
+                <div id="priv-rules-list" class="rules-table-wrap"></div>
+              </div>
+
+              <div class="settings-fold-divider"></div>
+
+              <div class="settings-fold-section">
+                <div class="settings-fold-section-head">
+                  <div>
+                    <h3 class="settings-fold-section-title">自定义脱敏词库与实时测试</h3>
+                    <p class="card-desc">在内置 Token/密钥脱敏基础上，补充公司内网域名、客户名称或正则规则（前缀 <code>re:</code>）</p>
+                  </div>
+                  <button type="button" id="priv-save-terms-btn" class="btn btn-primary btn-sm">保存脱敏词库</button>
+                </div>
+                <div class="form-grid-2">
+                  <div>
+                    <label class="field-label" for="priv-terms-textarea">自定义敏感词（每行一条，正则请以 <code>re:</code> 开头）</label>
+                    <textarea id="priv-terms-textarea" class="textarea mono" rows="7" placeholder="示例：&#10;internal.secret.local&#10;ACME-CORP-CONFIDENTIAL&#10;re:sk-[a-zA-Z0-9]{16,}"></textarea>
+                  </div>
+                  <div>
+                    <label class="field-label" for="priv-redact-input">脱敏效果实时测试</label>
+                    <textarea id="priv-redact-input" class="textarea mono" rows="4" placeholder="粘贴一段包含密钥、内网域名或敏感词汇的文本..."></textarea>
+                    <div class="row-between" style="margin: 8px 0;">
+                      <button type="button" id="priv-test-redact-btn" class="btn btn-secondary btn-sm">测试脱敏效果</button>
+                      <span class="muted-meta">将实时使用左侧词库预览脱敏结果</span>
+                    </div>
+                    <pre id="priv-redact-output" class="redact-preview-box">等待测试...</pre>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          </details>
         </section>
+
+        <div id="settings-autostart-card" class="card section-gap">
+          <div class="settings-item-list">
+            <div class="settings-item-row">
+              <div>
+                <div class="settings-item-title">开机自启动</div>
+                <div class="settings-item-desc">当前运行平台：<strong id="set-os-label">-</strong> · 开启后登录系统时将在顶部状态栏 / 右下角托盘静默驻留</div>
+              </div>
+              <label class="ui-switch" aria-label="开机自动启动">
+                <input type="checkbox" id="set-autostart-toggle" checked />
+                <span class="ui-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-version-block">
+              <div class="settings-item-row">
+                <div>
+                  <div class="settings-item-title settings-version-title-row">
+                    <span>版本号</span>
+                    <strong id="set-app-version" class="mono">-</strong>
+                    <span id="set-update-badge" class="badge badge-muted">未检查</span>
+                  </div>
+                  <div class="settings-item-desc">
+                    <span id="set-update-detail">点击「检查更新」获取服务端最新发布版本</span>
+                    <span class="muted-meta" style="margin-left:8px;">平台：<span id="set-app-platform">-</span></span>
+                  </div>
+                </div>
+                <div class="row-gap">
+                  <button type="button" id="set-check-update-btn" class="btn btn-secondary btn-sm">检查更新</button>
+                  <button type="button" id="set-apply-update-btn" class="btn btn-primary btn-sm is-hidden">立即更新并重启</button>
+                  <button type="button" id="set-download-update-btn" class="btn btn-ghost btn-sm is-hidden">浏览器下载</button>
+                </div>
+              </div>
+              <div id="set-update-progress-wrap" class="update-progress-wrap is-hidden">
+                <div class="update-progress-track">
+                  <div id="set-update-progress-bar" class="update-progress-fill" style="width:0%"></div>
+                </div>
+                <div id="set-update-progress-text" class="muted-meta" style="margin-top:6px;">准备中...</div>
+              </div>
+            </div>
+
+            <div class="settings-item-row">
+              <div>
+                <div class="settings-item-title">退出客户端</div>
+                <div class="settings-item-desc">完全退出后台常驻与实时监控，随时可重新打开应用</div>
+              </div>
+              <button type="button" id="set-quit-app-btn" class="btn btn-danger-outline btn-sm">退出客户端</button>
+            </div>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -1101,6 +1127,15 @@
             </div>
             <span id="ob-step1-badge" class="badge badge-warn">待授权</span>
           </div>
+          <div class="ob-server-row">
+            <label class="field-label" for="ob-server-url-input">远端服务地址（私有部署可修改）</label>
+            <div class="ob-server-input-group">
+              <input type="url" id="ob-server-url-input" class="input input-sm mono flex-1" placeholder="https://agent-reporter.modelpk.cn" aria-label="远端服务地址" />
+              <button type="button" id="ob-save-server-btn" class="btn btn-secondary btn-sm">保存并测试</button>
+              <button type="button" id="ob-reset-server-btn" class="btn btn-ghost btn-sm">恢复默认</button>
+            </div>
+            <div id="ob-server-url-hint" class="server-url-hint is-hidden"></div>
+          </div>
           <div class="ob-login-row">
             <button type="button" id="ob-browser-login-btn" class="btn btn-primary btn-sm">打开浏览器一键授权</button>
             <span class="muted-text">将在默认浏览器打开团队登录页面</span>
@@ -1157,6 +1192,46 @@
           </div>
         </section>
       </div>
+    </div>
+  </div>
+
+  <!-- Engine Install Guide Modal -->
+  <div id="engine-install-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="engine-install-modal-title">
+      <header class="modal-header">
+        <div>
+          <h2 id="engine-install-modal-title" class="modal-title">需要安装本地 AI 工具</h2>
+          <p id="engine-install-modal-subtitle" class="muted-meta">安装并完成登录后，点击「重新检测」即可继续执行。</p>
+        </div>
+        <button type="button" id="engine-install-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+      </header>
+      <div class="modal-body">
+        <div id="engine-install-tabs" class="engine-install-tabs" role="tablist" aria-label="切换本地引擎安装指引"></div>
+        <div id="engine-install-status-box" class="engine-install-status-box"></div>
+        <div id="engine-install-cmd-wrap" class="engine-install-cmd-wrap is-hidden">
+          <div class="engine-install-section-head">
+            <span class="field-label" style="margin-bottom:0;">终端安装命令</span>
+            <button type="button" id="engine-install-copy-cmd-btn" class="btn btn-secondary btn-xs">复制安装命令</button>
+          </div>
+          <pre id="engine-install-cmd-code" class="engine-install-cmd-box"></pre>
+        </div>
+        <div id="engine-install-steps-wrap" class="engine-install-steps-wrap">
+          <div class="engine-install-section-head">
+            <span class="field-label" style="margin-bottom:0;">安装与配置步骤</span>
+            <a id="engine-install-doc-link" class="btn btn-ghost btn-xs is-hidden" href="#" target="_blank" rel="noopener noreferrer">查看官方文档 ↗</a>
+          </div>
+          <ol id="engine-install-steps-list" class="engine-install-steps"></ol>
+        </div>
+        <div id="engine-install-switch-wrap" class="engine-install-switch-wrap is-hidden">
+          <div class="field-label">或者直接切换至本机已安装引擎</div>
+          <div id="engine-install-switch-list" class="engine-install-switch-list"></div>
+        </div>
+        <div id="engine-install-recheck-hint" class="info-banner is-hidden" style="margin-top:12px; margin-bottom:0;"></div>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" id="engine-install-cancel-btn" class="btn btn-secondary btn-sm">暂不安装</button>
+        <button type="button" id="engine-install-recheck-btn" class="btn btn-primary btn-sm">重新检测本地引擎</button>
+      </footer>
     </div>
   </div>
 

@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"modelreporter/agent-flow/internal/assistant"
 	"modelreporter/agent-flow/internal/authcli"
 	"modelreporter/agent-flow/internal/autostart"
 	"modelreporter/agent-flow/internal/config"
@@ -52,7 +53,7 @@ const (
 )
 
 // AppVersion is the running client version, optionally overridden at build time via -ldflags.
-var AppVersion = "0.2.14"
+var AppVersion = "0.2.17"
 
 type cachedRemoteAuth struct {
 	cacheKey  string
@@ -89,8 +90,9 @@ type Options struct {
 }
 
 type sseClient struct {
-	id int64
-	ch chan sseMessage
+	id           int64
+	ch           chan sseMessage
+	nativeNotify bool
 }
 
 type sseMessage struct {
@@ -383,6 +385,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	if !s.skipPersist {
 		s.startCodexWatcher(ctx)
+		s.startRelayPoller(ctx)
 		s.assistant.startScheduler(ctx)
 	}
 
@@ -435,6 +438,36 @@ func (s *Server) Broadcast(event string, data any) {
 			// Drop slow client event rather than blocking callers.
 		}
 	}
+}
+
+func (s *Server) hasNativeNotifyClient() bool {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	for _, cl := range s.sseClients {
+		if cl.nativeNotify {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) sendDesktopNotification(title, subtitle, body, tab string, extra map[string]string) {
+	payload := map[string]any{
+		"title":    title,
+		"subtitle": subtitle,
+		"body":     body,
+		"tab":      tab,
+	}
+	for k, v := range extra {
+		if strings.TrimSpace(v) != "" {
+			payload[k] = v
+		}
+	}
+	s.Broadcast("desktop_notification", payload)
+	if s.hasNativeNotifyClient() {
+		return
+	}
+	assistant.NotifyDesktop(title, subtitle, body)
 }
 
 // SyncTrayState refreshes the tray controller tooltip/menu state from disk.
@@ -686,10 +719,12 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
+	nativeNotify := r.URL.Query().Get("native_notify") == "1"
+
 	s.sseMu.Lock()
 	s.sseNextID++
 	id := s.sseNextID
-	cl := &sseClient{id: id, ch: make(chan sseMessage, 32)}
+	cl := &sseClient{id: id, ch: make(chan sseMessage, 32), nativeNotify: nativeNotify}
 	s.sseClients[id] = cl
 	s.sseMu.Unlock()
 
@@ -933,20 +968,22 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	connected, authMe, authErrStr := s.checkRemoteAuthStatus(r.Context(), cfg, forceRefresh)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"connected":     connected,
-		"version":       s.version,
-		"arch":          runtime.GOARCH,
-		"server_url":    cfg.ServerURL,
-		"org":           cfg.Org,
-		"employee":      cfg.Employee,
-		"queue_count":   qCount,
-		"pending_count": len(pending),
-		"policy":        pol,
-		"hook_targets":  s.doctorDTOs(),
-		"autostart":     autostart.IsEnabled(s.userHome),
-		"os":            runtime.GOOS,
-		"auth_me":       authMe,
-		"auth_error":    authErrStr,
+		"connected":               connected,
+		"version":                 s.version,
+		"arch":                    runtime.GOARCH,
+		"server_url":              cfg.ServerURL,
+		"default_server_url":      config.DefaultServerURL,
+		"server_url_env_override": strings.TrimSpace(os.Getenv(config.EnvServerURL)) != "",
+		"org":                     cfg.Org,
+		"employee":                cfg.Employee,
+		"queue_count":             qCount,
+		"pending_count":           len(pending),
+		"policy":                  pol,
+		"hook_targets":            s.doctorDTOs(),
+		"autostart":               autostart.IsEnabled(s.userHome),
+		"os":                      runtime.GOOS,
+		"auth_me":                 authMe,
+		"auth_error":              authErrStr,
 	})
 }
 
@@ -1936,6 +1973,7 @@ func (s *Server) handleRemoteShareAck(w http.ResponseWriter, r *http.Request) {
 		ShareID         string `json:"share_id"`
 		MemoryNote      string `json:"memory_note"`
 		LinkedSessionID string `json:"linked_session_id"`
+		Status          string `json:"status"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -1948,6 +1986,7 @@ func (s *Server) handleRemoteShareAck(w http.ResponseWriter, r *http.Request) {
 	res, err := rc.AckShare(r.Context(), body.ShareID, remote.AckShareRequest{
 		MemoryNote:      body.MemoryNote,
 		LinkedSessionID: body.LinkedSessionID,
+		Status:          body.Status,
 	})
 	if err != nil {
 		writeRemoteError(w, err)
@@ -2392,6 +2431,25 @@ func (s *Server) handleRemoteShareArtifactDownload(w http.ResponseWriter, r *htt
 // Auth, Hooks, Autostart & Notify Handlers
 // =========================================================
 
+func normalizeServerURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", errors.New("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", errors.New("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Host) == "" {
+		return "", errors.New("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）")
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
 func (s *Server) handleAuthLoginStart(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2405,12 +2463,35 @@ func (s *Server) handleAuthLoginStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	existing, _ := config.LoadFrom(s.homeDir)
-	serverURL := strings.TrimSpace(body.ServerURL)
+	prevServerURL := strings.TrimRight(strings.TrimSpace(existing.ServerURL), "/")
+	serverURL := ""
+	if strings.TrimSpace(body.ServerURL) != "" {
+		normalized, err := normalizeServerURL(body.ServerURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		serverURL = normalized
+	}
 	if serverURL == "" {
-		serverURL = existing.ServerURL
+		serverURL = prevServerURL
 	}
 	if serverURL == "" {
 		serverURL = config.DefaultServerURL
+	}
+
+	if prevServerURL != "" && serverURL != prevServerURL {
+		existing.ServerURL = serverURL
+		existing.APIKey = ""
+		existing.Org = ""
+		existing.Employee = model.Employee{}
+		existing.InitialSyncAt = ""
+		if err := config.Save(s.homeDir, existing); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.invalidateAuthCache()
+		s.notifyStateChanged()
 	}
 
 	s.mu.Lock()
@@ -2476,26 +2557,53 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ServerURL string         `json:"server_url"`
-		APIKey    string         `json:"api_key"`
-		Org       string         `json:"org"`
-		Employee  model.Employee `json:"employee"`
+		ServerURL    *string        `json:"server_url"`
+		ResetDefault bool           `json:"reset_default"`
+		APIKey       *string        `json:"api_key"`
+		Org          *string        `json:"org"`
+		Employee     model.Employee `json:"employee"`
 	}
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	cfg, _ := config.LoadFrom(s.homeDir)
-	if u := strings.TrimSpace(body.ServerURL); u != "" {
-		cfg.ServerURL = strings.TrimRight(u, "/")
+	prevServerURL := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+
+	if body.ResetDefault {
+		cfg.ServerURL = config.DefaultServerURL
+	} else if body.ServerURL != nil {
+		rawURL := strings.TrimSpace(*body.ServerURL)
+		if rawURL == "" {
+			writeError(w, http.StatusBadRequest, "请输入远端服务地址")
+			return
+		}
+		normalized, err := normalizeServerURL(rawURL)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		cfg.ServerURL = normalized
 	}
 	if cfg.ServerURL == "" {
 		cfg.ServerURL = config.DefaultServerURL
 	}
-	if k := strings.TrimSpace(body.APIKey); k != "" {
-		cfg.APIKey = k
+
+	serverChanged := prevServerURL != "" && cfg.ServerURL != prevServerURL
+	hasNewKey := body.APIKey != nil && strings.TrimSpace(*body.APIKey) != ""
+	if serverChanged && !hasNewKey {
+		cfg.APIKey = ""
+		cfg.Org = ""
+		cfg.Employee = model.Employee{}
+		cfg.InitialSyncAt = ""
 	}
-	cfg.Org = strings.TrimSpace(body.Org)
+
+	if hasNewKey {
+		cfg.APIKey = strings.TrimSpace(*body.APIKey)
+	}
+	if body.Org != nil {
+		cfg.Org = strings.TrimSpace(*body.Org)
+	}
 	if strings.TrimSpace(body.Employee.ID) != "" {
 		cfg.Employee.ID = strings.TrimSpace(body.Employee.ID)
 	}
@@ -2513,15 +2621,37 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.invalidateAuthCache()
+	if serverChanged {
+		healAndSyncHooks(s.userHome, s.homeDir, false)
+	}
+
+	rc := remote.NewClient(cfg)
+	rc.HTTPClient = &http.Client{Timeout: 5 * time.Second}
+	health, healthErr := rc.GetHealth(r.Context())
+	serverReachable := healthErr == nil && health != nil && strings.EqualFold(strings.TrimSpace(health.Status), "ok")
+	serverVersion := ""
+	if health != nil {
+		serverVersion = strings.TrimSpace(health.Version)
+	}
+	healthErrStr := ""
+	if healthErr != nil {
+		healthErrStr = healthErr.Error()
+	} else if !serverReachable {
+		healthErrStr = "服务端健康检查未就绪"
+	}
 
 	connected, _, authErrStr := s.checkRemoteAuthStatus(r.Context(), cfg, true)
 
 	s.notifyStateChanged()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":         true,
-		"connected":  connected,
-		"auth_error": authErrStr,
-		"config":     cfg,
+		"ok":               true,
+		"connected":        connected,
+		"auth_error":       authErrStr,
+		"server_changed":   serverChanged,
+		"server_reachable": serverReachable,
+		"server_version":   serverVersion,
+		"health_error":     healthErrStr,
+		"config":           cfg,
 	})
 }
 
@@ -2945,6 +3075,7 @@ func (s *Server) handleAutoStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if pol, err := policy.LoadFrom(s.homeDir); err == nil {
 		pol.AutoStart = enable
+		pol.AutoStartConfigured = true
 		_ = policy.Save(s.homeDir, pol)
 	}
 	actual := autostart.IsEnabled(s.userHome)
@@ -2953,6 +3084,22 @@ func (s *Server) handleAutoStart(w http.ResponseWriter, r *http.Request) {
 		"ok":        true,
 		"autostart": actual,
 	})
+}
+
+func (s *Server) ensureDefaultAutoStart() {
+	pol, err := policy.LoadFrom(s.homeDir)
+	if err != nil || pol.AutoStartConfigured {
+		return
+	}
+	if !autostart.IsEnabled(s.userHome) {
+		launchCmd, launchArgs := s.resolveAutoStartCommand()
+		if err := autostart.SetEnabled(s.userHome, launchCmd, launchArgs, true); err != nil {
+			return
+		}
+	}
+	pol.AutoStart = autostart.IsEnabled(s.userHome)
+	pol.AutoStartConfigured = true
+	_ = policy.Save(s.homeDir, pol)
 }
 
 func (s *Server) resolveAutoStartCommand() (string, []string) {
@@ -3171,12 +3318,14 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 		if alive, runningVer := probeLocalDaemon(existing.URL, existing.Token); alive {
 			if desiredVersion == "" || runningVer == desiredVersion {
 				if opts.Open || !opts.Silent {
-					ctrl := tray.New(existing.URL, existing.Token, tray.Callbacks{})
-					targetURL := existing.URL + "/?token=" + url.QueryEscape(existing.Token)
-					if t := strings.TrimPrefix(strings.TrimSpace(opts.Tab), "#"); t != "" {
-						targetURL += "#" + t
+					if !requestLocalDaemonOpenWindow(existing.URL, existing.Token, opts.Tab) {
+						ctrl := tray.New(existing.URL, existing.Token, tray.Callbacks{})
+						targetURL := existing.URL + "/?token=" + url.QueryEscape(existing.Token)
+						if t := strings.TrimPrefix(strings.TrimSpace(opts.Tab), "#"); t != "" {
+							targetURL += "#" + t
+						}
+						_ = ctrl.OpenAppWindow(targetURL, 1120, 760, false)
 					}
-					_ = ctrl.OpenAppWindow(targetURL, 1120, 760, false)
 				}
 				return nil
 			}
@@ -3211,6 +3360,10 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 	})
 	if err != nil {
 		return err
+	}
+
+	if exe, exeErr := os.Executable(); exeErr == nil && !isGoTestBinary(exe) {
+		srv.ensureDefaultAutoStart()
 	}
 
 	if err := srv.Start(runCtx); err != nil {
@@ -3279,6 +3432,7 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 			if err := autostart.SetEnabled(userHome, cmd, args, next); err == nil {
 				if pol, pErr := policy.LoadFrom(opts.HomeDir); pErr == nil {
 					pol.AutoStart = next
+					pol.AutoStartConfigured = true
 					_ = policy.Save(opts.HomeDir, pol)
 				}
 				srv.notifyStateChanged()
@@ -3348,6 +3502,27 @@ func probeLocalDaemon(baseURL, token string) (bool, string) {
 		}
 	}
 	return false, ""
+}
+
+func requestLocalDaemonOpenWindow(baseURL, token, tab string) bool {
+	base := strings.TrimRight(baseURL, "/")
+	payload, err := json.Marshal(map[string]string{"tab": strings.TrimSpace(tab)})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/api/local/window/open", strings.NewReader(string(payload)))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Local-Token", token)
+	client := &http.Client{Timeout: time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
 func requestLocalDaemonQuit(baseURL, token string) error {

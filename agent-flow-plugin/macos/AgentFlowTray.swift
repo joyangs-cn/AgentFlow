@@ -1,7 +1,14 @@
 import Cocoa
 import Darwin
 import Foundation
+import UserNotifications
 import WebKit
+
+private func isRunningInsideAppBundle() -> Bool {
+    let url = Bundle.main.bundleURL
+    let bundleID = (Bundle.main.bundleIdentifier ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return url.pathExtension.caseInsensitiveCompare("app") == .orderedSame && !bundleID.isEmpty
+}
 
 struct LocalGUIConfig: Decodable {
     let url: String?
@@ -65,9 +72,14 @@ final class SSEClient: NSObject, URLSessionDataDelegate {
     private func connect() {
         guard !stopped else { return }
         var components = URLComponents(string: baseURL + "/api/local/events")
-        if !token.isEmpty {
-            components?.queryItems = [URLQueryItem(name: "token", value: token)]
+        var qItems: [URLQueryItem] = []
+        if isRunningInsideAppBundle() {
+            qItems.append(URLQueryItem(name: "native_notify", value: "1"))
         }
+        if !token.isEmpty {
+            qItems.append(URLQueryItem(name: "token", value: token))
+        }
+        components?.queryItems = qItems
         guard let url = components?.url else { return }
 
         let config = URLSessionConfiguration.default
@@ -149,7 +161,7 @@ final class SSEClient: NSObject, URLSessionDataDelegate {
     }
 }
 
-final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UNUserNotificationCenterDelegate {
     private var localURL: String = ""
     private var localToken: String = ""
     private var backendProcess: Process?
@@ -179,6 +191,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
         setupHiddenMainMenu()
         setupStatusBar()
+        setupNotifications()
         parseArguments()
 
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -240,6 +253,8 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = "cn.modelpk.agent-flow.status-item"
+        statusItem.isVisible = true
         if let button = statusItem.button {
             button.image = makeTemplateTrayIcon()
             button.imagePosition = .imageLeft
@@ -659,6 +674,26 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             let tab = (jsonObj?["tab"] as? String) ?? ""
             openMainWindow(tab: tab)
 
+        case "desktop_notification":
+            let title = (jsonObj?["title"] as? String) ?? "AgentFlow"
+            let subtitle = (jsonObj?["subtitle"] as? String) ?? ""
+            let body = (jsonObj?["body"] as? String) ?? ""
+            let tab = (jsonObj?["tab"] as? String) ?? ""
+            let subtab = (jsonObj?["subtab"] as? String) ?? ""
+            let chatId = (jsonObj?["chat_id"] as? String) ?? ""
+            let reportId = (jsonObj?["report_id"] as? String) ?? ""
+            let status = (jsonObj?["status"] as? String) ?? ""
+            postNativeNotification(
+                title: title,
+                subtitle: subtitle,
+                body: body,
+                tab: tab,
+                subtab: subtab,
+                chatId: chatId,
+                reportId: reportId,
+                status: status
+            )
+
         default:
             break
         }
@@ -759,7 +794,16 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     // MARK: - Windows & WebViews
 
-    private func buildAppURL(tab: String = "", view: String = "", sessionKey: String = "", cacheBust: Bool = false) -> URL? {
+    private func buildAppURL(
+        tab: String = "",
+        view: String = "",
+        sessionKey: String = "",
+        subtab: String = "",
+        chatId: String = "",
+        reportId: String = "",
+        status: String = "",
+        cacheBust: Bool = false
+    ) -> URL? {
         guard !localURL.isEmpty, var components = URLComponents(string: localURL + "/") else {
             return nil
         }
@@ -772,6 +816,18 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
         if !sessionKey.isEmpty {
             items.append(URLQueryItem(name: "session_key", value: sessionKey))
+        }
+        if !subtab.isEmpty {
+            items.append(URLQueryItem(name: "subtab", value: subtab))
+        }
+        if !chatId.isEmpty {
+            items.append(URLQueryItem(name: "chat_id", value: chatId))
+        }
+        if !reportId.isEmpty {
+            items.append(URLQueryItem(name: "report_id", value: reportId))
+        }
+        if !status.isEmpty {
+            items.append(URLQueryItem(name: "status", value: status))
         }
         if cacheBust {
             items.append(URLQueryItem(name: "t", value: "\(Int(Date().timeIntervalSince1970 * 1000))"))
@@ -795,9 +851,13 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             defer: false
         )
         win.title = "AgentFlow 控制中心"
+        win.minSize = NSSize(width: 560, height: 460)
         win.isReleasedWhenClosed = false
         win.delegate = self
-        win.center()
+        if !win.setFrameUsingName("AgentFlowMainWindow") {
+            win.center()
+        }
+        win.setFrameAutosaveName("AgentFlowMainWindow")
 
         let config = WKWebViewConfiguration()
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -813,18 +873,100 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         return win
     }
 
-    private func openMainWindow(tab: String) {
+    private func setupNotifications() {
+        guard isRunningInsideAppBundle() else { return }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    private func postNativeNotification(
+        title: String,
+        subtitle: String,
+        body: String,
+        tab: String,
+        subtab: String,
+        chatId: String,
+        reportId: String,
+        status: String
+    ) {
+        guard isRunningInsideAppBundle() else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title.isEmpty ? "AgentFlow" : title
+        if !subtitle.isEmpty {
+            content.subtitle = subtitle
+        }
+        content.body = body
+        content.sound = .default
+        content.userInfo = [
+            "tab": tab,
+            "subtab": subtab,
+            "chat_id": chatId,
+            "report_id": reportId,
+            "status": status,
+        ]
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let info = response.notification.request.content.userInfo
+        let tab = (info["tab"] as? String) ?? ""
+        let subtab = (info["subtab"] as? String) ?? ""
+        let chatId = (info["chat_id"] as? String) ?? ""
+        let reportId = (info["report_id"] as? String) ?? ""
+        let status = (info["status"] as? String) ?? ""
+        DispatchQueue.main.async { [weak self] in
+            self?.openMainWindow(tab: tab, subtab: subtab, chatId: chatId, reportId: reportId, status: status)
+        }
+        completionHandler()
+    }
+
+    private func openMainWindow(
+        tab: String,
+        subtab: String = "",
+        chatId: String = "",
+        reportId: String = "",
+        status: String = ""
+    ) {
         let win = ensureMainWindow()
+        let cleanTab = tab.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
         if !mainLoadedBase {
-            if let url = buildAppURL(tab: tab) {
+            if let url = buildAppURL(
+                tab: cleanTab,
+                subtab: subtab,
+                chatId: chatId,
+                reportId: reportId,
+                status: status
+            ) {
                 mainWebView?.load(URLRequest(url: url))
                 mainLoadedBase = true
             }
-        } else {
-            let cleanTab = tab.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-            if !cleanTab.isEmpty {
-                let escaped = cleanTab.replacingOccurrences(of: "'", with: "\\'")
-                mainWebView?.evaluateJavaScript("window.location.hash = '#\(escaped)';", completionHandler: nil)
+        } else if !cleanTab.isEmpty || !subtab.isEmpty || !chatId.isEmpty || !reportId.isEmpty || !status.isEmpty {
+            let navObj: [String: String] = [
+                "tab": cleanTab,
+                "subtab": subtab,
+                "chat_id": chatId,
+                "report_id": reportId,
+                "status": status,
+            ]
+            if let jsonData = try? JSONSerialization.data(withJSONObject: navObj),
+               let jsonStr = String(data: jsonData, encoding: .utf8) {
+                let escapedTab = cleanTab.replacingOccurrences(of: "'", with: "\\'")
+                let js = "if (window.__agentFlowNavigate) { window.__agentFlowNavigate(\(jsonStr)); } else if ('\(escapedTab)') { window.location.hash = '#\(escapedTab)'; }"
+                mainWebView?.evaluateJavaScript(js, completionHandler: nil)
             }
         }
         NSRunningApplication.current.activate(options: [.activateIgnoringOtherApps])

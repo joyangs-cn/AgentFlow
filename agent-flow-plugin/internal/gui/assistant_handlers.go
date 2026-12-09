@@ -17,10 +17,11 @@ import (
 )
 
 type assistantManager struct {
-	srv       *Server
-	store     *assistant.Store
-	runner    *assistant.Runner
-	scheduler *assistant.Scheduler
+	srv           *Server
+	store         *assistant.Store
+	runner        *assistant.Runner
+	scheduler     *assistant.Scheduler
+	detectEngines func(userHome string, hookTargets []installer.DoctorItem, mcpCfg assistant.MCPConfig) []assistant.EngineInfo
 
 	mu         sync.Mutex
 	activeRuns map[string]context.CancelFunc
@@ -30,11 +31,12 @@ type assistantManager struct {
 func newAssistantManager(srv *Server) *assistantManager {
 	st, _ := assistant.NewStore(srv.homeDir)
 	am := &assistantManager{
-		srv:        srv,
-		store:      st,
-		runner:     assistant.NewRunner(),
-		activeRuns: make(map[string]context.CancelFunc),
-		baseCtx:    context.Background(),
+		srv:           srv,
+		store:         st,
+		runner:        assistant.NewRunner(),
+		detectEngines: assistant.DetectEngines,
+		activeRuns:    make(map[string]context.CancelFunc),
+		baseCtx:       context.Background(),
 	}
 	if st != nil {
 		am.scheduler = assistant.NewScheduler(assistant.SchedulerOptions{
@@ -115,8 +117,51 @@ func (am *assistantManager) contextBundle(ctx context.Context) (config.Config, a
 	rc := assistant.RoleContextFromAuth(authMe, cfg)
 
 	hookItems, _ := installer.Doctor(am.srv.installerOptions(installer.AllTargets()))
-	engines := assistant.DetectEngines(am.srv.userHome, hookItems, mcpCfg)
+	detectFn := am.detectEngines
+	if detectFn == nil {
+		detectFn = assistant.DetectEngines
+	}
+	engines := detectFn(am.srv.userHome, hookItems, mcpCfg)
 	return cfg, mcpCfg, rc, engines
+}
+
+type engineNotInstalledError struct {
+	EngineID assistant.EngineID
+	Engine   assistant.EngineInfo
+	HasInfo  bool
+	Message  string
+}
+
+func (e *engineNotInstalledError) Error() string {
+	return e.Message
+}
+
+func newEngineNotInstalledError(reqEngine assistant.EngineID, engInfo assistant.EngineInfo, hasInfo bool) *engineNotInstalledError {
+	msg := "未检测到可用的本地 AI CLI 工具（claude / codex / agy / cursor-agent / codebuddy）"
+	if reqEngine != "" {
+		hint := ""
+		if hasInfo && engInfo.InstallHint != "" {
+			hint = "（安装参考：" + engInfo.InstallHint + "）"
+		}
+		msg = fmt.Sprintf("本地未检测到可用的 %s CLI 工具%s", assistant.EngineDisplayName(reqEngine), hint)
+	}
+	return &engineNotInstalledError{
+		EngineID: reqEngine,
+		Engine:   engInfo,
+		HasInfo:  hasInfo,
+		Message:  msg,
+	}
+}
+
+func writeEngineNotInstalledError(w http.ResponseWriter, err *engineNotInstalledError) {
+	resp := map[string]any{
+		"error": err.Message,
+		"code":  "engine_not_installed",
+	}
+	if err.HasInfo {
+		resp["engine"] = err.Engine
+	}
+	writeJSON(w, http.StatusBadRequest, resp)
 }
 
 func findEngineInfo(engines []assistant.EngineInfo, id assistant.EngineID) (assistant.EngineInfo, bool) {
@@ -444,11 +489,7 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 	}
 	engInfo, ok := findEngineInfo(engines, reqEngine)
 	if !ok || !engInfo.Available {
-		hint := ""
-		if ok && engInfo.InstallHint != "" {
-			hint = "（安装参考：" + engInfo.InstallHint + "）"
-		}
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("本地未检测到可用的 %s CLI 工具%s", assistant.EngineDisplayName(reqEngine), hint))
+		writeEngineNotInstalledError(w, newEngineNotInstalledError(reqEngine, engInfo, ok))
 		return
 	}
 
@@ -572,7 +613,11 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 		}
 
 		// Persist final result back into chat session.
+		chatTitle := "AI 助手对话"
 		if latest, loadErr := s.assistant.store.GetChat(chatID); loadErr == nil {
+			if strings.TrimSpace(latest.Title) != "" {
+				chatTitle = strings.TrimSpace(latest.Title)
+			}
 			if res.ExternalSessionID != "" {
 				latest.ExternalSessionID = res.ExternalSessionID
 			}
@@ -605,6 +650,18 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 			"duration_ms":         res.DurationMs,
 			"external_session_id": res.ExternalSessionID,
 		})
+
+		if status == "done" {
+			s.sendDesktopNotification("AgentFlow AI 助手", chatTitle+" · 回答完毕", truncateNotifyBody(res.Content, 80), "assistant", map[string]string{
+				"subtab":  "chat",
+				"chat_id": chatID,
+			})
+		} else if status == "error" {
+			s.sendDesktopNotification("AgentFlow AI 助手", chatTitle+" · 回答失败", truncateNotifyBody(errStr, 80), "assistant", map[string]string{
+				"subtab":  "chat",
+				"chat_id": chatID,
+			})
+		}
 	}(chat.ID, assistantMsgID, runID, engInfo, perm, extSessionID, effectivePrompt, settings.AutoSyncMCP)
 
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -759,6 +816,11 @@ func (s *Server) handleAssistantReportGenerate(w http.ResponseWriter, r *http.Re
 		CustomPrompt: body.Prompt,
 	})
 	if err != nil {
+		var notInstalledErr *engineNotInstalledError
+		if errors.As(err, &notInstalledErr) {
+			writeEngineNotInstalledError(w, notInstalledErr)
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -807,23 +869,36 @@ func (am *assistantManager) startReportGeneration(ctx context.Context, req repor
 	_, mcpCfg, rc, engines := am.contextBundle(ctx)
 	settings, _ := am.store.LoadSettings()
 
-	preferred := req.Engine
-	if preferred == "" {
-		if req.Kind == "weekly" && settings.WeeklyReport.Engine != "" {
-			preferred = settings.WeeklyReport.Engine
-		} else if req.Kind == "daily" && settings.DailyReport.Engine != "" {
-			preferred = settings.DailyReport.Engine
-		} else {
-			preferred = settings.DefaultEngine
+	var engInfo assistant.EngineInfo
+	var ok bool
+	if req.TriggeredBy == "manual" && req.Engine != "" {
+		engInfo, ok = findEngineInfo(engines, req.Engine)
+		if !ok || !engInfo.Available {
+			return assistant.ReportRecord{}, newEngineNotInstalledError(req.Engine, engInfo, ok)
 		}
-	}
-	chosenEngine := assistant.PickDefaultEngine(engines, preferred)
-	if chosenEngine == "" {
-		return assistant.ReportRecord{}, errors.New("未检测到可用的本地 AI CLI 工具（claude / codex / agy / cursor-agent / codebuddy）")
-	}
-	engInfo, ok := findEngineInfo(engines, chosenEngine)
-	if !ok || !engInfo.Available {
-		return assistant.ReportRecord{}, fmt.Errorf("未检测到本地 %s CLI 工具", assistant.EngineDisplayName(chosenEngine))
+	} else {
+		preferred := req.Engine
+		if preferred == "" {
+			if req.Kind == "weekly" && settings.WeeklyReport.Engine != "" {
+				preferred = settings.WeeklyReport.Engine
+			} else if req.Kind == "daily" && settings.DailyReport.Engine != "" {
+				preferred = settings.DailyReport.Engine
+			} else {
+				preferred = settings.DefaultEngine
+			}
+		}
+		chosenEngine := assistant.PickDefaultEngine(engines, preferred)
+		if chosenEngine == "" {
+			if preferred != "" {
+				engInfo, ok = findEngineInfo(engines, preferred)
+				return assistant.ReportRecord{}, newEngineNotInstalledError(preferred, engInfo, ok)
+			}
+			return assistant.ReportRecord{}, newEngineNotInstalledError("", assistant.EngineInfo{}, false)
+		}
+		engInfo, ok = findEngineInfo(engines, chosenEngine)
+		if !ok || !engInfo.Available {
+			return assistant.ReportRecord{}, newEngineNotInstalledError(chosenEngine, engInfo, ok)
+		}
 	}
 
 	customPrompt := strings.TrimSpace(req.CustomPrompt)
@@ -931,9 +1006,15 @@ func (am *assistantManager) startReportGeneration(ctx context.Context, req repor
 		})
 
 		if record.Status == "done" {
-			assistant.NotifyDesktop("AgentFlow AI 助手", record.Title, "报告已生成，点击客户端查看或导出 Markdown。")
+			am.srv.sendDesktopNotification("AgentFlow AI 助手", record.Title, "报告已生成，点击客户端查看或导出 Markdown。", "assistant", map[string]string{
+				"subtab":    "reports",
+				"report_id": record.ID,
+			})
 		} else {
-			assistant.NotifyDesktop("AgentFlow AI 助手", record.Title+" 生成失败", record.Error)
+			am.srv.sendDesktopNotification("AgentFlow AI 助手", record.Title+" 生成失败", record.Error, "assistant", map[string]string{
+				"subtab":    "reports",
+				"report_id": record.ID,
+			})
 		}
 	}(rec, engInfo, fullPrompt, settings.AutoSyncMCP)
 

@@ -21,6 +21,24 @@ type engineSpec struct {
 	mcpMode        string
 	supportsResume bool
 	installHint    string
+	installCmd     string
+	installCmdWin  string
+	installURL     string
+	installSteps   []string
+}
+
+func (s engineSpec) resolvedInstallCmd() string {
+	if runtime.GOOS == "windows" && strings.TrimSpace(s.installCmdWin) != "" {
+		return s.installCmdWin
+	}
+	return s.installCmd
+}
+
+func (s engineSpec) resolvedInstallHint() string {
+	if cmd := s.resolvedInstallCmd(); cmd != "" {
+		return cmd
+	}
+	return s.installHint
 }
 
 var engineSpecs = []engineSpec{
@@ -31,6 +49,13 @@ var engineSpecs = []engineSpec{
 		mcpMode:        "ephemeral",
 		supportsResume: true,
 		installHint:    "npm install -g @anthropic-ai/claude-code",
+		installCmd:     "npm install -g @anthropic-ai/claude-code",
+		installURL:     "https://docs.anthropic.com/en/docs/claude-code/overview",
+		installSteps: []string{
+			"确认本机已安装 Node.js (v18+)，打开终端执行上方 npm 全局安装命令",
+			"安装完成后在终端运行 claude，按引导完成账号登录授权",
+			"回到本页面点击「重新检测本地引擎」即可立即发送对话",
+		},
 	},
 	{
 		id:             EngineCodex,
@@ -39,6 +64,13 @@ var engineSpecs = []engineSpec{
 		mcpMode:        "ephemeral",
 		supportsResume: true,
 		installHint:    "npm install -g @openai/codex",
+		installCmd:     "npm install -g @openai/codex",
+		installURL:     "https://github.com/openai/codex",
+		installSteps: []string{
+			"确认本机已安装 Node.js，打开终端执行上方 npm 全局安装命令",
+			"安装完成后在终端运行 codex 并登录 ChatGPT 或配置 OpenAI API",
+			"回到本页面点击「重新检测本地引擎」即可开始使用",
+		},
 	},
 	{
 		id:             EngineAntigravity,
@@ -47,6 +79,13 @@ var engineSpecs = []engineSpec{
 		mcpMode:        "managed",
 		supportsResume: true,
 		installHint:    "在 Antigravity IDE 中执行 Install 'agy' command in PATH",
+		installURL:     "https://antigravity.google",
+		installSteps: []string{
+			"打开 Antigravity IDE 客户端并确保已登录账号",
+			"按 ⌘⇧P（Windows 为 Ctrl+Shift+P）打开命令面板",
+			"搜索并执行 Shell Command: Install 'agy' command in PATH",
+			"回到本页面点击「重新检测本地引擎」（如刚写入 PATH 未生效可重启 AgentFlow）",
+		},
 	},
 	{
 		id:             EngineCursor,
@@ -55,6 +94,14 @@ var engineSpecs = []engineSpec{
 		mcpMode:        "managed",
 		supportsResume: true,
 		installHint:    "curl https://cursor.com/install -fsSL | bash",
+		installCmd:     "curl https://cursor.com/install -fsSL | bash",
+		installCmdWin:  "irm 'https://cursor.com/install?win32=true' | iex",
+		installURL:     "https://cursor.com/cli",
+		installSteps: []string{
+			"打开终端（macOS / Linux）或 PowerShell（Windows），执行上方安装命令",
+			"安装完成后在终端运行 cursor-agent login 登录 Cursor 账号",
+			"回到本页面点击「重新检测本地引擎」即可使用",
+		},
 	},
 	{
 		id:             EngineWorkBuddy,
@@ -63,6 +110,13 @@ var engineSpecs = []engineSpec{
 		mcpMode:        "ephemeral",
 		supportsResume: false,
 		installHint:    "npm install -g @tencent-ai/codebuddy-code",
+		installCmd:     "npm install -g @tencent-ai/codebuddy-code",
+		installURL:     "https://www.npmjs.com/package/@tencent-ai/codebuddy-code",
+		installSteps: []string{
+			"确认本机已安装 Node.js，打开终端执行上方 npm 全局安装命令",
+			"安装完成后在终端运行 codebuddy 并完成登录授权",
+			"回到本页面点击「重新检测本地引擎」即可使用",
+		},
 	},
 }
 
@@ -132,7 +186,10 @@ func DetectEngines(userHome string, hookTargets []installer.DoctorItem, mcpCfg M
 			HookInstalled:  hookInstalled[spec.id],
 			MCPMode:        spec.mcpMode,
 			MCPConfigured:  mcpConfigured,
-			InstallHint:    spec.installHint,
+			InstallHint:    spec.resolvedInstallHint(),
+			InstallCmd:     spec.resolvedInstallCmd(),
+			InstallURL:     spec.installURL,
+			InstallSteps:   append([]string(nil), spec.installSteps...),
 			SupportsResume: spec.supportsResume,
 		})
 	}

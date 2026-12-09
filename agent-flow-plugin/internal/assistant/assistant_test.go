@@ -62,6 +62,12 @@ func TestDetectEnginesAndCursorPrecedence(t *testing.T) {
 	if !byID[EngineClaude].Available {
 		t.Fatalf("expected claude to be detected")
 	}
+	if byID[EngineClaude].InstallCmd == "" || byID[EngineClaude].InstallURL == "" || len(byID[EngineClaude].InstallSteps) == 0 {
+		t.Fatalf("expected install metadata on EngineClaude, got %+v", byID[EngineClaude])
+	}
+	if byID[EngineAntigravity].InstallCmd != "" || byID[EngineAntigravity].InstallURL == "" || len(byID[EngineAntigravity].InstallSteps) == 0 {
+		t.Fatalf("expected IDE steps and URL on EngineAntigravity, got %+v", byID[EngineAntigravity])
+	}
 	if !byID[EngineCodex].Available || !byID[EngineCodex].HookInstalled {
 		t.Fatalf("expected codex available and hook_installed=true, got %+v", byID[EngineCodex])
 	}
