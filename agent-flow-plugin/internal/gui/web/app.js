@@ -131,7 +131,9 @@
       pickerQuery: '',
       pickerSessions: [],
       pickerLoading: false,
-      pickedSession: null,
+      pickedUids: new Set(),
+      pickerProjectGroups: new Map(),
+      pickerExpandedProjects: new Set(),
       sessionId: '',
       sessionIds: [],
       shareScope: 'session',
@@ -4878,45 +4880,113 @@
     const needle = (state.shareModal.pickerQuery || '').trim().toLowerCase();
     const list = (state.shareModal.pickerSessions || []).filter((s) => {
       if (!needle) return true;
-      const hay = [s.title, s.first_prompt, s.project_name, s.project_key, s.workspace_path, s.session_id]
+      const hay = [s.title, s.first_prompt, s.project_name, s.project_key, s.workspace_path, s.agent_type, s.session_id]
         .join(' ')
         .toLowerCase();
       return hay.includes(needle);
     });
 
     if (list.length === 0) {
-      listEl.innerHTML = '<div class="muted-meta" style="padding:8px;">未找到匹配的会话，可尝试清空搜索词。</div>';
+      listEl.innerHTML = '<div class="muted-meta" style="padding:8px;">未找到匹配的项目或会话，可尝试清空搜索词。</div>';
       return;
     }
 
-    const pickedUid = state.shareModal.pickedSession?.uid || '';
-    listEl.innerHTML = list
-      .slice(0, 60)
-      .map((s) => {
-        const isSel = s.uid === pickedUid;
-        const syncBadge =
-          s.hasRemote && s.sync_status === 'synced'
-            ? '<span class="badge badge-success">已同步</span>'
-            : s.sync_status === 'partial'
-              ? '<span class="badge badge-warn">有更新·自动同步</span>'
-              : '<span class="badge badge-muted">本地·自动同步</span>';
-        const title = escapeHtml(s.title || s.first_prompt || s.session_id || '未命名会话');
-        const proj = escapeHtml(s.project_name || s.project_key || '未绑定项目');
+    const agentGroups = buildSessionTree(list, { idField: 'uid', isSyncMode: true });
+    const flatGroups = [];
+    for (const ag of agentGroups) {
+      for (const pg of ag.projects) {
+        flatGroups.push({
+          groupId: `${ag.agentId}::${pg.projKey}`,
+          agentId: ag.agentId,
+          projGroup: pg,
+        });
+      }
+    }
+    flatGroups.sort((a, b) =>
+      String(b.projGroup.latestActivityAt || '').localeCompare(String(a.projGroup.latestActivityAt || ''))
+    );
+
+    state.shareModal.pickerProjectGroups.clear();
+    const pickedUids = state.shareModal.pickedUids;
+    const partialGroupIds = [];
+
+    listEl.innerHTML = flatGroups
+      .slice(0, 30)
+      .map(({ groupId, agentId, projGroup }) => {
+        state.shareModal.pickerProjectGroups.set(groupId, { groupId, agentId, projGroup });
+        const safeGroupId = escapeHtml(groupId);
+        const sessions = projGroup.sessions || [];
+        const selectedCount = sessions.filter((s) => pickedUids.has(s.uid)).length;
+        const allSelected = sessions.length > 0 && selectedCount === sessions.length;
+        const partial = selectedCount > 0 && !allSelected;
+        if (partial) partialGroupIds.push(groupId);
+
+        const isExpanded = Boolean(needle) || state.shareModal.pickerExpandedProjects.has(groupId);
+        const visibleSessions = isExpanded || sessions.length <= 5 ? sessions : sessions.slice(0, 5);
+        const hiddenCount = sessions.length - visibleSessions.length;
+
+        const rowsHtml = visibleSessions
+          .map((s) => {
+            const safeUid = escapeHtml(s.uid);
+            const isSel = pickedUids.has(s.uid);
+            const syncBadge =
+              s.hasRemote && s.sync_status === 'synced'
+                ? '<span class="badge badge-success">已同步</span>'
+                : s.sync_status === 'partial'
+                  ? '<span class="badge badge-warn">有更新·自动同步</span>'
+                  : '<span class="badge badge-muted">本地·自动同步</span>';
+            const title = escapeHtml(s.title || s.first_prompt || s.session_id || '未命名会话');
+            return `
+              <label class="relay-picker-row${isSel ? ' is-selected' : ''}" data-pick-uid="${safeUid}">
+                <div class="relay-picker-row-left">
+                  <input type="checkbox" class="tree-cb" data-pick-uid-cb="${safeUid}" ${isSel ? 'checked' : ''} />
+                  <div class="relay-picker-item-left">
+                    <div class="relay-picker-item-title">${title}</div>
+                    <div class="relay-picker-item-meta">
+                      <span>${formatTime(s.last_activity_at)}</span>
+                      <span>· ${Number(s.turn_count || 0)} 轮</span>
+                    </div>
+                  </div>
+                </div>
+                ${syncBadge}
+              </label>
+            `;
+          })
+          .join('');
+
+        const moreBtnHtml =
+          hiddenCount > 0
+            ? `<button type="button" class="relay-picker-fold-btn" data-picker-more="${safeGroupId}">展开其余 ${hiddenCount} 个会话</button>`
+            : sessions.length > 5 && isExpanded && !needle
+              ? `<button type="button" class="relay-picker-fold-btn" data-picker-more="${safeGroupId}">收起至最新 5 个会话</button>`
+              : '';
+
         return `
-          <button type="button" class="relay-picker-item ${isSel ? 'is-selected' : ''}" data-pick-uid="${escapeHtml(s.uid)}">
-            <div class="relay-picker-item-left">
-              <div class="relay-picker-item-title">${title}</div>
-              <div class="relay-picker-item-meta">
-                ${agentBadgeHtml(s.agent_type)}
-                <span>${proj}</span>
-                <span>· ${formatTime(s.last_activity_at)}</span>
+          <div class="relay-picker-group" data-picker-group="${safeGroupId}">
+            <div class="relay-picker-group-head">
+              <div class="relay-picker-group-left">
+                <input type="checkbox" class="tree-cb" data-pick-proj-cb="${safeGroupId}" ${allSelected ? 'checked' : ''} />
+                ${agentBadgeHtml(agentId)}
+                <span class="relay-picker-group-name" title="${escapeHtml(projGroup.projPath || projGroup.projName)}">${escapeHtml(projGroup.projName)}</span>
+                <span class="badge badge-muted">${sessions.length}</span>
+                ${selectedCount > 0 ? `<span class="badge badge-primary">已选 ${selectedCount}</span>` : ''}
               </div>
+              <button type="button" class="btn btn-ghost btn-xs" data-pick-proj-toggle="${safeGroupId}">${allSelected ? '取消整项目' : '接力整项目'}</button>
             </div>
-            ${syncBadge}
-          </button>
+            <div class="relay-picker-group-list">
+              ${rowsHtml}
+              ${moreBtnHtml}
+            </div>
+          </div>
         `;
       })
       .join('');
+
+    for (const gid of partialGroupIds) {
+      listEl.querySelectorAll('[data-pick-proj-cb]').forEach((cb) => {
+        if (cb.dataset.pickProjCb === gid) cb.indeterminate = true;
+      });
+    }
   }
 
   async function loadSharePickerSessions() {
@@ -4960,30 +5030,80 @@
     }
   }
 
-  function selectPickerSession(uid) {
-    const s = (state.shareModal.pickerSessions || []).find((x) => x.uid === uid);
-    if (!s) return;
-    state.shareModal.pickedSession = s;
-    state.shareModal.sessionId = s.session_id || '';
-    state.shareModal.sessionIds = s.session_id ? [s.session_id] : [];
-    state.shareModal.shareScope = 'session';
-    state.shareModal.projectKey = s.project_key || '';
-    state.shareModal.projectName = s.project_name || '';
-    state.shareModal.agentTypes = s.agent_type ? [s.agent_type] : [];
-    state.shareModal.workspacePath = s.workspace_path || '';
-    state.shareModal.filesTouched = Array.isArray(s.files_touched) ? s.files_touched.slice() : [];
+  function getPickedShareSessions() {
+    const uids = state.shareModal.pickedUids;
+    if (!uids || uids.size === 0) return [];
+    return (state.shareModal.pickerSessions || []).filter((s) => uids.has(s.uid));
+  }
 
-    const autoTitle = s.title || s.first_prompt || s.session_id || '';
+  function syncShareModalFromPickedUids() {
+    const picked = getPickedShareSessions();
+    if (picked.length === 0) {
+      state.shareModal.sessionId = '';
+      state.shareModal.sessionIds = [];
+      state.shareModal.shareScope = 'session';
+      state.shareModal.projectKey = '';
+      state.shareModal.projectName = '';
+      state.shareModal.agentTypes = [];
+      state.shareModal.workspacePath = '';
+      state.shareModal.filesTouched = [];
+      if (!state.shareModal.titleEdited && qs('share-relay-title')) {
+        qs('share-relay-title').value = '';
+      }
+      if (!state.shareModal.linkTitleEdited && qs('share-link-title')) {
+        qs('share-link-title').value = '';
+      }
+      if (qs('share-modal-subtitle')) {
+        qs('share-modal-subtitle').textContent = '从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）';
+      }
+      renderShareSessionPicker();
+      const box = qs('share-existing-links-list');
+      if (box) box.innerHTML = '<span class="muted-meta">请先选择一个项目或会话查看有效外链。</span>';
+      loadModalLocalArtifacts();
+      return;
+    }
+
+    const fullGroups = Array.from(state.shareModal.pickerProjectGroups.values());
+    const coversSingleFullProject = fullGroups.some((g) => {
+      const grpSessions = g.projGroup?.sessions || [];
+      return (
+        g.projGroup?.projKey !== '__temp__' &&
+        grpSessions.length > 0 &&
+        grpSessions.length === picked.length &&
+        grpSessions.every((s) => state.shareModal.pickedUids.has(s.uid))
+      );
+    });
+    const opts = buildRelayModalOptsFromSessions(picked, {
+      shareScope: picked.length > 1 || coversSingleFullProject ? 'project' : 'session',
+    });
+
+    state.shareModal.sessionId = opts.sessionId || '';
+    state.shareModal.sessionIds = Array.isArray(opts.sessionIds) ? opts.sessionIds : [];
+    state.shareModal.shareScope = opts.shareScope || 'session';
+    state.shareModal.projectKey = opts.projectKey || '';
+    state.shareModal.projectName = opts.projectName || '';
+    state.shareModal.agentTypes = Array.isArray(opts.agentTypes) ? opts.agentTypes : [];
+    state.shareModal.workspacePath = opts.workspacePath || '';
+    state.shareModal.filesTouched = Array.isArray(opts.filesTouched) ? opts.filesTouched : [];
+
+    const autoTitle = opts.title || '';
     if (!state.shareModal.titleEdited && qs('share-relay-title')) {
       qs('share-relay-title').value = autoTitle;
     }
     if (!state.shareModal.linkTitleEdited && qs('share-link-title')) {
       qs('share-link-title').value = autoTitle;
     }
-    qs('share-modal-subtitle').textContent = `已选：${autoTitle}`;
+    if (qs('share-modal-subtitle')) {
+      qs('share-modal-subtitle').textContent =
+        state.shareModal.shareScope === 'project'
+          ? `项目打包 · ${opts.projectName || opts.projectKey || '所选会话'}（${picked.length} 个会话）`
+          : `已选会话：${autoTitle}`;
+    }
+
     renderShareSessionPicker();
-    if (s.hasRemote && s.session_id) {
-      loadExistingSessionLinks(s.session_id, [s.session_id]);
+    const remoteIds = picked.filter((s) => s.hasRemote && s.session_id).map((s) => s.session_id);
+    if (remoteIds.length > 0) {
+      loadExistingSessionLinks(remoteIds[0], remoteIds);
     } else {
       const box = qs('share-existing-links-list');
       if (box) box.innerHTML = '<span class="muted-meta">会话同步并生成外链后将显示在此处。</span>';
@@ -5163,7 +5283,9 @@
       pickerQuery: '',
       pickerSessions: [],
       pickerLoading: false,
-      pickedSession: null,
+      pickedUids: new Set(),
+      pickerProjectGroups: new Map(),
+      pickerExpandedProjects: new Set(),
       sessionId: primaryId,
       sessionIds,
       shareScope,
@@ -5208,7 +5330,7 @@
 
     qs('share-modal-title').textContent = parentShare ? '继续接力' : '发起接力';
     qs('share-modal-subtitle').textContent = pickerMode
-      ? '从本地或云端选择一个会话，本地会话将自动同步后发起接力'
+      ? '从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）'
       : parentShare
         ? `下游接力 · 上游：${parentShare.title || parentShare.id}`
         : shareScope === 'project' || sessionIds.length > 1
@@ -5343,24 +5465,27 @@
       !state.shareModal.sessionId &&
       (!state.shareModal.sessionIds || state.shareModal.sessionIds.length === 0)
     ) {
-      showToast('请先选择要接力的会话', 'error');
+      showToast('请先选择要接力的项目或会话', 'error');
       return false;
     }
-    const picked = state.shareModal.pickedSession;
-    if (!picked) return true;
-    const needsSync = picked.hasLocal && (!picked.hasRemote || picked.sync_status !== 'synced') && picked.session_key;
-    if (!needsSync) return true;
+    const pickedList = state.shareModal.pickerMode ? getPickedShareSessions() : [];
+    const toSync = pickedList.filter(
+      (s) => s.hasLocal && (!s.hasRemote || s.sync_status !== 'synced') && s.session_key
+    );
+    if (toSync.length === 0) return true;
 
     if (!isAccountLoggedIn()) {
       showToast('请先登录团队账号后再同步并接力', 'error');
       return false;
     }
-    if (btnEl) btnEl.textContent = '正在自动同步会话...';
-    showToast('正在自动同步会话到云端...', 'info');
+    if (btnEl) {
+      btnEl.textContent = toSync.length > 1 ? `正在自动同步 ${toSync.length} 个会话...` : '正在自动同步会话...';
+    }
+    showToast(`正在自动同步 ${toSync.length} 个会话到云端...`, 'info');
     const syncRes = await apiFetch('/api/local/sync/run', {
       method: 'POST',
       body: {
-        session_keys: [picked.session_key],
+        session_keys: toSync.map((s) => s.session_key),
         flush: true,
       },
     });
@@ -5368,9 +5493,11 @@
       showToast(`自动同步失败: ${syncRes.flush_error}`, 'error');
       return false;
     }
-    picked.hasRemote = true;
-    picked.sync_status = 'synced';
-    picked.synced_turns = picked.turn_count;
+    toSync.forEach((s) => {
+      s.hasRemote = true;
+      s.sync_status = 'synced';
+      s.synced_turns = s.turn_count;
+    });
     renderShareSessionPicker();
     if (state.sessions.loaded) {
       loadUnifiedSessions().catch(() => {});
@@ -6188,9 +6315,53 @@
       renderShareSessionPicker();
     });
     qs('share-session-picker-list')?.addEventListener('click', (ev) => {
-      const item = ev.target.closest('[data-pick-uid]');
-      if (!item) return;
-      selectPickerSession(item.dataset.pickUid);
+      const moreBtn = ev.target.closest('[data-picker-more]');
+      if (moreBtn) {
+        const gid = moreBtn.dataset.pickerMore;
+        if (gid) {
+          if (state.shareModal.pickerExpandedProjects.has(gid)) {
+            state.shareModal.pickerExpandedProjects.delete(gid);
+          } else {
+            state.shareModal.pickerExpandedProjects.add(gid);
+          }
+          renderShareSessionPicker();
+        }
+        return;
+      }
+      const toggleBtn = ev.target.closest('[data-pick-proj-toggle]');
+      if (toggleBtn) {
+        const grp = state.shareModal.pickerProjectGroups.get(toggleBtn.dataset.pickProjToggle);
+        if (!grp) return;
+        const sessions = grp.projGroup?.sessions || [];
+        const allSelected = sessions.length > 0 && sessions.every((s) => state.shareModal.pickedUids.has(s.uid));
+        sessions.forEach((s) => {
+          if (allSelected) state.shareModal.pickedUids.delete(s.uid);
+          else state.shareModal.pickedUids.add(s.uid);
+        });
+        syncShareModalFromPickedUids();
+      }
+    });
+    qs('share-session-picker-list')?.addEventListener('change', (ev) => {
+      const projCb = ev.target.closest('[data-pick-proj-cb]');
+      if (projCb) {
+        const grp = state.shareModal.pickerProjectGroups.get(projCb.dataset.pickProjCb);
+        if (!grp) return;
+        const sessions = grp.projGroup?.sessions || [];
+        sessions.forEach((s) => {
+          if (projCb.checked) state.shareModal.pickedUids.add(s.uid);
+          else state.shareModal.pickedUids.delete(s.uid);
+        });
+        syncShareModalFromPickedUids();
+        return;
+      }
+      const uidCb = ev.target.closest('[data-pick-uid-cb]');
+      if (uidCb) {
+        const uid = uidCb.dataset.pickUidCb;
+        if (!uid) return;
+        if (uidCb.checked) state.shareModal.pickedUids.add(uid);
+        else state.shareModal.pickedUids.delete(uid);
+        syncShareModalFromPickedUids();
+      }
     });
     qs('share-relay-title')?.addEventListener('input', () => {
       state.shareModal.titleEdited = true;
