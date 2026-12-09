@@ -749,11 +749,7 @@
     const denyBtn = qs('consent-btn-deny');
 
     if (isBoundProject) {
-      const folderName =
-        session.project_name ||
-        (session.workspace_path ? session.workspace_path.split(/[\\/]/).filter(Boolean).pop() : '') ||
-        session.project_key ||
-        '未命名项目';
+      const folderName = readableProjectLabel(session, '未命名项目');
       qs('consent-project-name').textContent = folderName;
       const pathEl = qs('consent-workspace-path');
       pathEl.textContent = session.workspace_path || session.project_key;
@@ -766,7 +762,7 @@
       }
       checkbox.checked = state.policy ? state.policy.default_allow_project_box !== false : true;
     } else {
-      qs('consent-project-name').textContent = session.project_name || '临时会话';
+      qs('consent-project-name').textContent = readableProjectLabel(session, '临时会话');
       const pathEl = qs('consent-workspace-path');
       pathEl.textContent = '当前会话未关联本地项目文件夹';
       pathEl.title = '';
@@ -1699,7 +1695,7 @@
           const safeKey = escapeHtml(item.session_key);
           const { isBoundProject: isBound } = classifyProjectBinding(item);
           const folder = escapeHtml(
-            isBound ? item.project_name || item.project_key || '未命名项目' : item.project_name || '临时会话'
+            readableProjectLabel(item, isBound ? '未命名项目' : '临时会话')
           );
           const path = escapeHtml(isBound ? item.workspace_path || '-' : '临时会话');
           const prompt = escapeHtml(item.latest_prompt || item.first_prompt || item.title || '（无提示词预览）');
@@ -2176,6 +2172,20 @@
     const remoteTokens = Number(remote?.total_tokens || 0);
     const totalTokens = Math.max(localTokens, remoteTokens);
 
+    const rawLocalProjName = String(local?.project_name || '').trim();
+    const rawRemoteProjName = String(remote?.project_name || '').trim();
+    const explicitProjName =
+      (rawLocalProjName && !isGenericProjectName(rawLocalProjName) ? rawLocalProjName : '') ||
+      (rawRemoteProjName && !isGenericProjectName(rawRemoteProjName) ? rawRemoteProjName : '');
+    const unifiedWs = local?.workspace_path || remote?.workspace_path || '';
+    const unifiedKey = local?.project_key || remote?.project_key || '';
+    const isTempKey = unifiedKey === 'general' || unifiedKey.startsWith('general:');
+    const fallbackProjName = explicitProjName
+      ? ''
+      : (!isTempKey ? basenameOfPath(unifiedWs) || basenameOfPath(unifiedKey) : '') ||
+        rawLocalProjName ||
+        rawRemoteProjName;
+
     return {
       uid: local ? local.session_key : `remote:${remote.session_id}`,
       session_key: local?.session_key || '',
@@ -2188,9 +2198,10 @@
       hasLocal,
       hasRemote,
       sync_status: syncStatus,
-      workspace_path: local?.workspace_path || remote?.workspace_path || '',
-      project_key: local?.project_key || remote?.project_key || '',
-      project_name: local?.project_name || remote?.project_name || '',
+      workspace_path: unifiedWs,
+      project_key: unifiedKey,
+      project_name: explicitProjName || fallbackProjName,
+      _hasExplicitProjectName: Boolean(explicitProjName),
       policy_decision: local?.policy_decision || '',
       files_touched: Array.isArray(local?.files_touched)
         ? local.files_touched
@@ -2780,11 +2791,26 @@
     return fallbackDecision || '';
   }
 
+  function isGenericProjectName(name) {
+    return /^cli\s+project$/i.test(String(name || '').trim());
+  }
+
   function basenameOfPath(p) {
     const parts = String(p || '')
       .split(/[\\/]/)
       .filter(Boolean);
     return parts.length > 0 ? parts[parts.length - 1] : '';
+  }
+
+  function readableProjectLabel(item, emptyFallback = '未命名项目') {
+    const rawName = String(item?.project_name || '').trim();
+    if (rawName && !isGenericProjectName(rawName)) return rawName;
+    const pk = String(item?.project_key || '').trim();
+    const isTempKey = pk === 'general' || pk.startsWith('general:');
+    return (
+      (!isTempKey ? basenameOfPath(item?.workspace_path) || basenameOfPath(pk) || pk : '') ||
+      emptyFallback
+    );
   }
 
   function buildSessionTree(sessions, { idField, isSyncMode }) {
@@ -2809,12 +2835,16 @@
       const isTemp = !rawWs && (rawKey === 'general' || rawKey.startsWith('general:'));
       const hasSpecificKey = Boolean(rawKey && rawKey !== 'general' && !rawKey.startsWith('general:'));
 
+      const rawProjName = String(s.project_name || '').trim();
+      const explicitProjName =
+        s._hasExplicitProjectName === false || isGenericProjectName(rawProjName) ? '' : rawProjName;
+
       const projKey = isTemp
         ? '__temp__'
-        : (hasSpecificKey ? rawKey : '') || rawWs || rawKey || String(s.project_name || '').trim() || 'unknown';
+        : (hasSpecificKey ? rawKey : '') || rawWs || rawKey || explicitProjName || rawProjName || 'unknown';
       const projName = isTemp
         ? '临时会话（未绑定目录）'
-        : String(s.project_name || '').trim() || basenameOfPath(rawWs) || rawKey || '未命名项目';
+        : explicitProjName || basenameOfPath(rawWs) || basenameOfPath(rawKey) || rawKey || '未命名项目';
       const projPath = isTemp
         ? ''
         : rawWs || (rawKey && rawKey !== projName ? rawKey : '');
@@ -2836,6 +2866,7 @@
         projGroup = {
           projKey,
           projName,
+          hasExplicitProjName: Boolean(!isTemp && explicitProjName),
           projPath,
           workspacePath: rawWs,
           rawProjectKey: rawKey,
@@ -2848,11 +2879,20 @@
           latestActivityAt: '',
         };
         agentGroup.projectsMap.set(projKey, projGroup);
-      } else if (!isTemp && isBetterWs(rawWs, projGroup.workspacePath)) {
-        projGroup.workspacePath = rawWs;
-        projGroup.projPath = rawWs;
-        if (isSyncMode) {
-          projGroup.policyDecision = resolveProjectPolicyDecision(rawWs, rawKey, s.policy_decision);
+      } else {
+        if (!isTemp && !projGroup.hasExplicitProjName && explicitProjName) {
+          projGroup.projName = explicitProjName;
+          projGroup.hasExplicitProjName = true;
+          if (!projGroup.workspacePath && rawKey && rawKey !== explicitProjName) {
+            projGroup.projPath = rawKey;
+          }
+        }
+        if (!isTemp && isBetterWs(rawWs, projGroup.workspacePath)) {
+          projGroup.workspacePath = rawWs;
+          projGroup.projPath = rawWs;
+          if (isSyncMode) {
+            projGroup.policyDecision = resolveProjectPolicyDecision(rawWs, rawKey, s.policy_decision);
+          }
         }
       }
 

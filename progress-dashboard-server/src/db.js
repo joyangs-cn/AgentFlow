@@ -487,6 +487,26 @@ function resolveGeneralProject({
   return { projectKey: nextKey, projectName: nextName };
 }
 
+function isGenericCliProjectName(name) {
+  return /^cli\s+project$/i.test(String(name || '').trim());
+}
+
+function fallbackProjectNameFromContext(projectKey, workspacePath) {
+  const wsParts = String(workspacePath || '')
+    .trim()
+    .split(/[\\/]/)
+    .filter(Boolean);
+  if (wsParts.length > 0) {
+    return wsParts[wsParts.length - 1];
+  }
+  const pk = String(projectKey || '').trim();
+  if (!pk || pk.toLowerCase() === 'general' || pk.toLowerCase().startsWith('general:')) {
+    return '';
+  }
+  const keyParts = pk.split(/[\\/]/).filter(Boolean);
+  return keyParts.length > 0 ? keyParts[keyParts.length - 1] : pk;
+}
+
 function normalizeEvent(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new TypeError('Each event must be a JSON object');
@@ -513,8 +533,12 @@ function normalizeEvent(raw) {
   const department = rawDeptName || '未分组';
 
   const rawProjectKey = String(project.key ?? raw.project_key ?? 'general').trim() || 'general';
-  const rawProjectName = String(project.name ?? raw.project_name ?? rawProjectKey).trim() || rawProjectKey;
   const workspacePath = String(project.workspace_path ?? raw.workspace_path ?? '').trim();
+  const inputProjectName = String(project.name ?? raw.project_name ?? '').trim();
+  const wasGenericCliProjectName = isGenericCliProjectName(inputProjectName);
+  const rawProjectName = wasGenericCliProjectName
+    ? fallbackProjectNameFromContext(rawProjectKey, workspacePath) || rawProjectKey
+    : inputProjectName || rawProjectKey;
   const gitRepo = String(project.git_repo ?? raw.git_repo ?? '').trim();
   const gitBranch = String(project.git_branch ?? raw.git_branch ?? '').trim();
 
@@ -605,7 +629,8 @@ function normalizeEvent(raw) {
     created_at: new Date().toISOString(),
     _enterpriseHint: enterpriseHint,
     _orgSlugHint: orgSlugHint,
-    _hasExplicitDeptName: Boolean(rawDeptName)
+    _hasExplicitDeptName: Boolean(rawDeptName),
+    _wasGenericCliProjectName: wasGenericCliProjectName
   };
 }
 
@@ -843,6 +868,7 @@ function runMigrations(db) {
   }
 
   migrateLegacyGeneralEvents(db);
+  migrateLegacyGenericCliProjectEvents(db);
 }
 
 /**
@@ -899,6 +925,80 @@ function migrateLegacyGeneralEvents(db) {
       }
 
       updateStmt.run(resolved.projectKey, finalName, row.event_uid);
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback failure
+    }
+    throw err;
+  }
+}
+
+/**
+ * Repair historical events that were stored with Antigravity's placeholder "CLI Project" name.
+ */
+function migrateLegacyGenericCliProjectEvents(db) {
+  const genericRows = db
+    .prepare(
+      `
+    SELECT event_uid, enterprise_id, project_key, workspace_path, session_id, work_summary, prompt, response_summary
+    FROM events
+    WHERE lower(trim(project_name)) = 'cli project'
+  `
+    )
+    .all();
+
+  if (!genericRows.length) {
+    return;
+  }
+
+  const findDominantStmt = db.prepare(`
+    SELECT project_name
+    FROM events
+    WHERE enterprise_id = ?
+      AND project_key = ?
+      AND trim(project_name) != ''
+      AND lower(trim(project_name)) != 'cli project'
+    GROUP BY project_name
+    ORDER BY COUNT(*) DESC, MAX(timestamp) DESC
+    LIMIT 1
+  `);
+  const updateStmt = db.prepare('UPDATE events SET project_name = ? WHERE event_uid = ?');
+  const dominantCache = new Map();
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    for (const row of genericRows) {
+      const entId = String(row.enterprise_id || 'ent-default').trim() || 'ent-default';
+      const pk = String(row.project_key || '').trim();
+      let nextName = '';
+
+      if (pk.toLowerCase().startsWith('general:')) {
+        nextName = deriveTempSessionLabel(
+          row.work_summary,
+          row.prompt,
+          row.response_summary,
+          row.session_id,
+          row.event_uid
+        );
+      } else {
+        const cacheKey = `${entId}\0${pk}`;
+        if (!dominantCache.has(cacheKey)) {
+          const dominant = findDominantStmt.get(entId, pk);
+          dominantCache.set(cacheKey, dominant?.project_name ? String(dominant.project_name).trim() : '');
+        }
+        nextName =
+          dominantCache.get(cacheKey) ||
+          fallbackProjectNameFromContext(pk, row.workspace_path) ||
+          pk;
+      }
+
+      if (nextName && !isGenericCliProjectName(nextName)) {
+        updateStmt.run(nextName, row.event_uid);
+      }
     }
     db.exec('COMMIT;');
   } catch (err) {
@@ -987,6 +1087,18 @@ export function openDatabase(dbPath, options = {}) {
   const findTempSessionNameStmt = db.prepare(
     'SELECT project_name FROM events WHERE project_key = ? ORDER BY timestamp ASC LIMIT 1'
   );
+
+  const findDominantProjectNameStmt = db.prepare(`
+    SELECT project_name
+    FROM events
+    WHERE enterprise_id = ?
+      AND project_key = ?
+      AND trim(project_name) != ''
+      AND lower(trim(project_name)) != 'cli project'
+    GROUP BY project_name
+    ORDER BY COUNT(*) DESC, MAX(timestamp) DESC
+    LIMIT 1
+  `);
 
   const repairGeneralProjectStmt = db.prepare(`
     UPDATE events
@@ -1428,11 +1540,32 @@ export function openDatabase(dbPath, options = {}) {
     let accepted = 0;
     let deduplicated = 0;
     const tempSessionNameCache = new Map();
+    const dominantNameCache = new Map();
 
     db.exec('BEGIN IMMEDIATE;');
     try {
       for (const row of normalized) {
         resolveEventAttribution(row, enterpriseId, authenticatedUser);
+        if (row._wasGenericCliProjectName && !row.project_key.startsWith('general:')) {
+          const cacheKey = `${row.enterprise_id}\0${row.project_key}`;
+          let dominantName = dominantNameCache.get(cacheKey);
+          if (dominantName === undefined) {
+            const existingProj = findDominantProjectNameStmt.get(row.enterprise_id, row.project_key);
+            dominantName = existingProj?.project_name ? String(existingProj.project_name).trim() : '';
+            if (dominantName) {
+              dominantNameCache.set(cacheKey, dominantName);
+            }
+          }
+          if (dominantName) {
+            row.project_name = dominantName;
+          }
+        } else if (
+          !row._wasGenericCliProjectName &&
+          !row.project_key.startsWith('general:') &&
+          row.project_name
+        ) {
+          dominantNameCache.set(`${row.enterprise_id}\0${row.project_key}`, row.project_name);
+        }
         if (row.project_key.startsWith('general:') && row.session_id) {
           if (tempSessionNameCache.has(row.project_key)) {
             row.project_name = tempSessionNameCache.get(row.project_key);
@@ -1446,7 +1579,13 @@ export function openDatabase(dbPath, options = {}) {
             tempSessionNameCache.set(row.project_key, row.project_name);
           }
         }
-        const { _enterpriseHint, _orgSlugHint, _hasExplicitDeptName, ...dbRow } = row;
+        const {
+          _enterpriseHint,
+          _orgSlugHint,
+          _hasExplicitDeptName,
+          _wasGenericCliProjectName,
+          ...dbRow
+        } = row;
         const result = insertStmt.run(dbRow);
         if (Number(result.changes) > 0) {
           accepted += 1;

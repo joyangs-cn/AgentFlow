@@ -581,3 +581,135 @@ test('subagent sessions fold into parent conversation across listProjects and ge
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('generic "CLI Project" name resolves to real project on ingest and lossless migration repairs history', () => {
+  const { dir, dbPath } = createTempDbPath();
+  const repo = openDatabase(dbPath);
+  try {
+    const now = Date.now();
+    // 1. Ingest a real project event + legacy "CLI Project" events (with & without prior history)
+    repo.ingestEvents([
+      {
+        event_uid: 'real-mr-1',
+        agent_type: 'antigravity',
+        hook_event: 'turn_complete',
+        session_id: 'sess-mr-ide',
+        timestamp: new Date(now - 60_000).toISOString(),
+        employee: { id: 'emp-1', name: '罗剑', department: '研发' },
+        project: {
+          key: 'github.com/yueying0083/AgentReporter',
+          name: 'AgentReporter',
+          workspace_path: '/Users/luojian/Documents/git_repo/ModelReporter'
+        },
+        model: 'gemini-4-neon',
+        prompt: 'IDE task',
+        tokens: { input_tokens: 100, output_tokens: 50 }
+      },
+      {
+        event_uid: 'cli-mr-2',
+        agent_type: 'antigravity',
+        hook_event: 'turn_complete',
+        session_id: 'sess-mr-cli',
+        timestamp: new Date(now - 30_000).toISOString(),
+        employee: { id: 'emp-1', name: '罗剑', department: '研发' },
+        project: {
+          key: 'github.com/yueying0083/AgentReporter',
+          name: 'CLI Project',
+          workspace_path: '/Users/luojian/Documents/git_repo/ModelReporter'
+        },
+        model: 'gemini-4-neon',
+        prompt: 'CLI task under ModelReporter',
+        tokens: { input_tokens: 120, output_tokens: 60 }
+      },
+      {
+        event_uid: 'cli-win-1',
+        agent_type: 'antigravity',
+        hook_event: 'turn_complete',
+        session_id: 'sess-win-agy',
+        timestamp: new Date(now - 10_000).toISOString(),
+        employee: { id: 'emp-1', name: '罗剑', department: '研发' },
+        project: {
+          key: 'test-agy',
+          name: 'CLI Project',
+          workspace_path: 'C:\\Users\\luoj\\test-agy'
+        },
+        model: 'gemini-4-neon',
+        prompt: 'Windows CLI task',
+        tokens: { input_tokens: 80, output_tokens: 40 }
+      }
+    ]);
+
+    const listed = repo.listProjects({ days: 7 });
+    const mrProj = listed.projects.find((p) => p.project_key === 'github.com/yueying0083/AgentReporter');
+    const winProj = listed.projects.find((p) => p.project_key === 'test-agy');
+    assert.ok(mrProj);
+    assert.equal(mrProj.project_name, 'AgentReporter');
+    assert.ok(winProj);
+    assert.equal(winProj.project_name, 'test-agy');
+  } finally {
+    repo.close();
+  }
+
+  // 2. Insert legacy "CLI Project" rows directly into SQLite and reopen to verify lossless migration
+  const rawDb = new DatabaseSync(dbPath);
+  try {
+    const legacyIso = new Date().toISOString();
+    rawDb
+      .prepare(
+        `
+      INSERT INTO events (
+        event_uid, agent_type, hook_event, session_id, turn_id, timestamp,
+        enterprise_id, department_id, employee_id, employee_name, department,
+        project_key, project_name, workspace_path, model, prompt, total_tokens, created_at
+      ) VALUES (?, 'antigravity', 'turn_complete', ?, '', ?, 'ent-default', '', 'emp-1', '罗剑', '研发', ?, 'CLI Project', ?, 'gemini-4-neon', 'legacy cli prompt', 150, ?)
+    `
+      )
+      .run(
+        'legacy-cli-mr',
+        'sess-mr-cli-legacy',
+        legacyIso,
+        'github.com/yueying0083/AgentReporter',
+        '/Users/luojian/Documents/git_repo/ModelReporter',
+        legacyIso
+      );
+    rawDb
+      .prepare(
+        `
+      INSERT INTO events (
+        event_uid, agent_type, hook_event, session_id, turn_id, timestamp,
+        enterprise_id, department_id, employee_id, employee_name, department,
+        project_key, project_name, workspace_path, model, prompt, total_tokens, created_at
+      ) VALUES (?, 'antigravity', 'turn_complete', ?, '', ?, 'ent-default', '', 'emp-1', '罗剑', '研发', ?, 'CLI Project', ?, 'gemini-4-neon', 'legacy win prompt', 100, ?)
+    `
+      )
+      .run('legacy-cli-win', 'sess-win-legacy', legacyIso, 'test-claude', 'C:\\Users\\luoj\\test-claude', legacyIso);
+  } finally {
+    rawDb.close();
+  }
+
+  const migratedRepo = openDatabase(dbPath);
+  try {
+    const { projects } = migratedRepo.listProjects({ days: 7 });
+    const mrProj = projects.find((p) => p.project_key === 'github.com/yueying0083/AgentReporter');
+    const winClaude = projects.find((p) => p.project_key === 'test-claude');
+    assert.ok(mrProj);
+    assert.equal(mrProj.project_name, 'AgentReporter');
+    assert.equal(mrProj.total_events, 3);
+    assert.ok(winClaude);
+    assert.equal(winClaude.project_name, 'test-claude');
+    assert.equal(winClaude.total_events, 1);
+
+    const checkDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const remaining = checkDb
+        .prepare("SELECT COUNT(*) AS cnt FROM events WHERE lower(trim(project_name)) = 'cli project'")
+        .get();
+      assert.equal(Number(remaining?.cnt || 0), 0);
+    } finally {
+      checkDb.close();
+    }
+  } finally {
+    migratedRepo.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

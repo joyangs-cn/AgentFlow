@@ -70,6 +70,12 @@ type antigravityProjectFile struct {
 	} `json:"sidecar"`
 }
 
+func isGenericAntigravityProject(projectID, projectName string) bool {
+	id := strings.ToLower(strings.TrimSpace(projectID))
+	name := strings.ToLower(strings.TrimSpace(projectName))
+	return id == "default-cli-project" || id == "outside-of-project" || name == "cli project"
+}
+
 func antigravityGeminiRoots(userHome string, extraConfigDirs ...string) []string {
 	var roots []string
 	seen := make(map[string]bool)
@@ -162,7 +168,7 @@ func LoadAntigravityProjects(userHome string, extraConfigDirs ...string) *Antigr
 			IsSidecar:      isSidecar,
 		}
 		meta.ProjectsByID[id] = proj
-		if !isSidecar {
+		if !isSidecar && !isGenericAntigravityProject(id, projName) {
 			for _, p := range paths {
 				clean := filepath.Clean(p)
 				if _, exists := meta.ProjectsByPath[clean]; !exists {
@@ -373,14 +379,19 @@ func resolveConversationInheritanceAndProjects(meta *AntigravityMetadata) {
 	// Resolve parent chains (up to 8 hops) so subagents inherit project/workspace/title.
 	for id, conv := range meta.Conversations {
 		curParent := conv.ParentConversationID
-		for hop := 0; hop < 8 && curParent != ""; hop++ {
+		visited := map[string]bool{id: true}
+		for hop := 0; hop < 8 && curParent != "" && !visited[curParent]; hop++ {
+			visited[curParent] = true
 			parent, ok := meta.Conversations[curParent]
 			if !ok {
 				break
 			}
-			if (conv.ProjectID == "" || conv.ProjectID == "outside-of-project") &&
-				parent.ProjectID != "" && parent.ProjectID != "outside-of-project" {
+			if (conv.ProjectID == "" || isGenericAntigravityProject(conv.ProjectID, conv.ProjectName)) &&
+				parent.ProjectID != "" && !isGenericAntigravityProject(parent.ProjectID, parent.ProjectName) {
 				conv.ProjectID = parent.ProjectID
+				if parent.ProjectName != "" && !isGenericAntigravityProject(parent.ProjectID, parent.ProjectName) {
+					conv.ProjectName = parent.ProjectName
+				}
 			}
 			if conv.WorkspacePath == "" && parent.WorkspacePath != "" {
 				conv.WorkspacePath = parent.WorkspacePath
@@ -395,19 +406,30 @@ func resolveConversationInheritanceAndProjects(meta *AntigravityMetadata) {
 
 	// Enrich conversations with project names and workspace paths from ProjectsByID / ProjectsByPath.
 	for id, conv := range meta.Conversations {
-		if conv.ProjectID != "" && conv.ProjectID != "outside-of-project" {
+		if conv.ProjectID != "" && !isGenericAntigravityProject(conv.ProjectID, "") {
 			if proj, ok := meta.ProjectsByID[conv.ProjectID]; ok && !proj.IsSidecar {
-				if proj.Name != "" {
+				if proj.Name != "" && !isGenericAntigravityProject(proj.ID, proj.Name) {
 					conv.ProjectName = proj.Name
 				}
 				if conv.WorkspacePath == "" && len(proj.WorkspacePaths) > 0 {
 					conv.WorkspacePath = proj.WorkspacePaths[0]
 				}
 			}
-		} else if conv.WorkspacePath != "" {
-			if proj, ok := meta.MatchProjectByPath(conv.WorkspacePath); ok {
-				conv.ProjectID = proj.ID
-				conv.ProjectName = proj.Name
+		} else {
+			if conv.WorkspacePath == "" && conv.ProjectID != "" && conv.ProjectID != "outside-of-project" {
+				if proj, ok := meta.ProjectsByID[conv.ProjectID]; ok && !proj.IsSidecar && len(proj.WorkspacePaths) > 0 {
+					conv.WorkspacePath = proj.WorkspacePaths[0]
+				}
+			}
+			if conv.WorkspacePath != "" {
+				if matched, ok := meta.MatchProjectByPath(conv.WorkspacePath); ok {
+					conv.ProjectID = matched.ID
+					conv.ProjectName = matched.Name
+				} else if isGenericAntigravityProject(conv.ProjectID, conv.ProjectName) {
+					conv.ProjectName = ""
+				}
+			} else if isGenericAntigravityProject(conv.ProjectID, conv.ProjectName) {
+				conv.ProjectName = ""
 			}
 		}
 		meta.Conversations[id] = conv
@@ -623,8 +645,8 @@ func (m *AntigravityMetadata) ResolveProject(sessionID, workspacePath string) (m
 
 	if workspace != "" && m != nil {
 		if matched, ok := m.MatchProjectByPath(workspace); ok {
-			if conv.ProjectName == "" {
-				if conv.ProjectID == "" || conv.ProjectID == "outside-of-project" {
+			if conv.ProjectName == "" || isGenericAntigravityProject(conv.ProjectID, conv.ProjectName) {
+				if conv.ProjectID == "" || isGenericAntigravityProject(conv.ProjectID, conv.ProjectName) {
 					conv.ProjectID = matched.ID
 				}
 				conv.ProjectName = matched.Name
@@ -644,7 +666,7 @@ func (m *AntigravityMetadata) ResolveProject(sessionID, workspacePath string) (m
 
 	proj := project.Detect(workspace)
 
-	if conv.ProjectID != "" && conv.ProjectID != "outside-of-project" && conv.ProjectName != "" {
+	if conv.ProjectID != "" && !isGenericAntigravityProject(conv.ProjectID, conv.ProjectName) && conv.ProjectName != "" {
 		proj.Name = conv.ProjectName
 		var agProj AntigravityProject
 		if m != nil {
@@ -653,8 +675,13 @@ func (m *AntigravityMetadata) ResolveProject(sessionID, workspacePath string) (m
 		if len(agProj.WorkspacePaths) > 1 || proj.Key == "" || proj.Key == "general" {
 			proj.Key = "antigravity:" + conv.ProjectID
 		}
-	} else if proj.Key == "general" && conv.Title != "" {
-		proj.Name = "临时会话 · " + conv.Title
+	} else {
+		if isGenericAntigravityProject(conv.ProjectID, conv.ProjectName) {
+			conv.ProjectName = ""
+		}
+		if proj.Key == "general" && conv.Title != "" {
+			proj.Name = "临时会话 · " + conv.Title
+		}
 	}
 
 	return proj, conv

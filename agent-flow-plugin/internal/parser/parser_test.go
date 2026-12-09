@@ -1060,3 +1060,81 @@ func TestAntigravityResolveProjectNormalizesSubdirToProjectRoot(t *testing.T) {
 		t.Fatalf("unexpected project/conv: proj=%+v conv=%+v", proj, conv)
 	}
 }
+
+func TestAntigravityResolveProjectIgnoresGenericCLIProject(t *testing.T) {
+	tmpHome := t.TempDir()
+	rootMR := filepath.Join(tmpHome, "git_repo", "ModelReporter")
+	subMR := filepath.Join(rootMR, "progress-dashboard-server")
+	standaloneDir := filepath.Join(tmpHome, "test-agy")
+	for _, dir := range []string{subMR, standaloneDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	projectsDir := filepath.Join(tmpHome, ".gemini", "config", "projects")
+	if err := os.MkdirAll(projectsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(projectsDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON("default-cli-project.json", `{
+  "id": "default-cli-project",
+  "name": "CLI Project",
+  "projectResources": {"resources": [{"folderUri": "file://`+filepath.ToSlash(standaloneDir)+`"}]}
+}`)
+	writeJSON("proj-mr.json", `{
+  "id": "proj-mr",
+  "name": "AgentReporter",
+  "projectResources": {"resources": [{"gitFolder": {"folderUri": "file://`+filepath.ToSlash(rootMR)+`"}}]}
+}`)
+
+	meta := LoadAntigravityProjects(tmpHome)
+	meta.Conversations["conv-cli-mr"] = AntigravityConversationMeta{
+		ConversationID: "conv-cli-mr",
+		ProjectID:      "default-cli-project",
+		ProjectName:    "CLI Project",
+		WorkspacePath:  subMR,
+	}
+	meta.Conversations["conv-cli-standalone"] = AntigravityConversationMeta{
+		ConversationID: "conv-cli-standalone",
+		ProjectID:      "default-cli-project",
+		ProjectName:    "CLI Project",
+		WorkspacePath:  standaloneDir,
+	}
+
+	resolveConversationInheritanceAndProjects(meta)
+
+	// 1. CLI conversation under ModelReporter resolves to AgentReporter, not CLI Project
+	projMR, convMR := meta.ResolveProject("conv-cli-mr", "")
+	if projMR.Name != "AgentReporter" || convMR.ProjectID != "proj-mr" || convMR.ProjectName != "AgentReporter" {
+		t.Fatalf("expected AgentReporter for CLI session under ModelReporter, got proj=%+v conv=%+v", projMR, convMR)
+	}
+	if projMR.WorkspacePath != filepath.Clean(rootMR) {
+		t.Fatalf("expected normalized WorkspacePath %q, got %q", filepath.Clean(rootMR), projMR.WorkspacePath)
+	}
+
+	// 2. CLI conversation without IDE project JSON falls back to directory basename and strips CLI Project
+	projStandalone, convStandalone := meta.ResolveProject("conv-cli-standalone", "")
+	if projStandalone.Name != "test-agy" || projStandalone.Key != "test-agy" {
+		t.Fatalf("expected test-agy fallback, got proj=%+v", projStandalone)
+	}
+	if convStandalone.ProjectName != "" {
+		t.Fatalf("expected generic conv.ProjectName cleared, got %q", convStandalone.ProjectName)
+	}
+
+	// 3. Direct ResolveProject call even if conv wasn't pre-enriched ignores generic CLI Project
+	rawMeta := LoadAntigravityProjects(tmpHome)
+	rawMeta.Conversations["conv-direct"] = AntigravityConversationMeta{
+		ConversationID: "conv-direct",
+		ProjectID:      "default-cli-project",
+		ProjectName:    "CLI Project",
+	}
+	projDirect, convDirect := rawMeta.ResolveProject("conv-direct", subMR)
+	if projDirect.Name != "AgentReporter" || convDirect.ProjectID != "proj-mr" {
+		t.Fatalf("expected direct ResolveProject to override generic CLI Project, got proj=%+v conv=%+v", projDirect, convDirect)
+	}
+}

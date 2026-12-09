@@ -249,7 +249,8 @@ func TestAntigravitySyncLoadsProjectsJSONSQLiteAndParentInheritance(t *testing.T
 	wsSrvA := filepath.Join(userHome, "git", "traincomm")
 	wsSrvB := filepath.Join(userHome, "git", "trainwapv2")
 	wsTicket := filepath.Join(userHome, "git", "ticketjs")
-	for _, dir := range []string{wsCLI, wsSrvA, wsSrvB, wsTicket} {
+	wsStandalone := filepath.Join(userHome, "test-agy")
+	for _, dir := range []string{wsCLI, wsSrvA, wsSrvB, wsTicket, wsStandalone} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -303,6 +304,8 @@ CREATE TABLE conversation_parents (
 );
 INSERT INTO conversation_summaries VALUES
   ('conv-cli', '刷新全局配置', '', 'default-cli-project', '', '', 0, ''),
+  ('conv-cli-ticket', 'CLI Ticket Task', '', 'default-cli-project', '["file://` + filepath.ToSlash(wsTicket) + `"]', '', 0, ''),
+  ('conv-cli-standalone', 'CLI Adhoc Task', '', 'default-cli-project', '["file://` + filepath.ToSlash(wsStandalone) + `"]', '', 0, ''),
   ('conv-srv', 'MySQL Table Schema Analysis', '', 'proj-srv', '["file://` + filepath.ToSlash(wsSrvA) + `","file://` + filepath.ToSlash(wsSrvB) + `"]', '', 0, ''),
   ('conv-ticket-root', 'Reviewing Modifications', '', 'proj-ticket', '["file://` + filepath.ToSlash(wsTicket) + `"]', '', 0, ''),
   ('conv-ticket-sub', '', '', 'proj-ticket', '', 'conv-ticket-root', 1, 'v2-auditor'),
@@ -327,6 +330,8 @@ INSERT INTO conversation_parents VALUES
 		}, "\n")+"\n")
 	}
 	writeAgyTx("conv-cli", "刷新配置", "已刷新")
+	writeAgyTx("conv-cli-ticket", "Inspect ticketjs via CLI", "Checked")
+	writeAgyTx("conv-cli-standalone", "Init standalone script", "Done")
 	writeAgyTx("conv-srv", "分析表结构", "已分析")
 	writeAgyTx("conv-ticket-root", "Review code", "Reviewed")
 	writeAgyTx("conv-ticket-sub", "Audit module", "Audited")
@@ -350,7 +355,7 @@ INSERT INTO conversation_parents VALUES
 	if err != nil {
 		t.Fatalf("Run failed: %v", err)
 	}
-	if summary.SessionsScanned != 6 || summary.EventsQueued != 6 {
+	if summary.SessionsScanned != 8 || summary.EventsQueued != 8 {
 		t.Fatalf("unexpected summary: %+v", summary)
 	}
 
@@ -367,9 +372,17 @@ INSERT INTO conversation_parents VALUES
 		bySession[it.Event.SessionID] = it.Event
 	}
 
-	// 1. CLI Project with empty workspace_uris resolved via project_id -> projects/*.json
-	if ev := bySession["conv-cli"]; ev.Project.Name != "CLI Project" || ev.Project.Key == "general" || ev.Project.WorkspacePath != wsCLI {
+	// 1. CLI Project with empty workspace_uris recovers wsCLI via default-cli-project.json without using generic "CLI Project" name
+	if ev := bySession["conv-cli"]; ev.Project.Name != "sso-cli-helper" || ev.Project.Key == "general" || ev.Project.WorkspacePath != wsCLI {
 		t.Fatalf("conv-cli unexpected project: %+v", ev.Project)
+	}
+	// 1b. Antigravity CLI session under TicketJS workspace resolves to IDE project TicketJS (not CLI Project)
+	if ev := bySession["conv-cli-ticket"]; ev.Project.Name != "TicketJS" || ev.Project.Key != "ticketjs" {
+		t.Fatalf("conv-cli-ticket unexpected project: %+v", ev.Project)
+	}
+	// 1c. Antigravity CLI session in standalone workspace without IDE JSON resolves to directory basename
+	if ev := bySession["conv-cli-standalone"]; ev.Project.Name != "test-agy" || ev.Project.Key != "test-agy" {
+		t.Fatalf("conv-cli-standalone unexpected project: %+v", ev.Project)
 	}
 	// 2. Multi-repo project unified under antigravity:<project_id> with project display name
 	if ev := bySession["conv-srv"]; ev.Project.Name != "高铁服务端项目" || ev.Project.Key != "antigravity:proj-srv" {
