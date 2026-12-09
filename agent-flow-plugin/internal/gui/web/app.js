@@ -5480,7 +5480,18 @@
       sessionIds.length === 1
         ? `确定要永久删除云端会话 ${sessionIds[0]} 吗？`
         : `确定要批量永久删除选中的 ${sessionIds.length} 个云端会话吗？`;
-    qs('delete-modal-backdrop').classList.remove('is-hidden');
+    const backdrop = qs('delete-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeDeleteModal() {
+    const backdrop = qs('delete-modal-backdrop');
+    if (!backdrop) return;
+    backdrop.classList.add('is-hidden');
+    backdrop.setAttribute('aria-hidden', 'true');
   }
 
   async function confirmDeleteRemoteSessions() {
@@ -5506,7 +5517,7 @@
         }
       });
       ids.forEach((id) => state.sessions.selectedUids.delete(`remote:${id}`));
-      qs('delete-modal-backdrop').classList.add('is-hidden');
+      closeDeleteModal();
       showToast(`已删除 ${ids.length} 个云端会话`, 'success');
       loadUnifiedSessions();
     } catch (err) {
@@ -5680,11 +5691,42 @@
       footerEl.innerHTML = '';
       footerEl.classList.add('is-hidden');
     }
-    qs('drawer-backdrop').classList.remove('is-hidden');
+    const backdrop = qs('drawer-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
   }
 
   function closeDrawer() {
-    qs('drawer-backdrop').classList.add('is-hidden');
+    const backdrop = qs('drawer-backdrop');
+    if (!backdrop) return;
+    backdrop.classList.add('is-hidden');
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+
+  function isOverlayOpen(backdropId) {
+    const el = qs(backdropId);
+    return Boolean(el && !el.classList.contains('is-hidden'));
+  }
+
+  function closeTopmostOverlay() {
+    const stack = [
+      ['confirm-modal-backdrop', closeConfirmModal],
+      ['template-save-modal-backdrop', closeTemplateSaveModal],
+      ['engine-install-modal-backdrop', closeEngineInstallModal],
+      ['delete-modal-backdrop', closeDeleteModal],
+      ['share-modal-backdrop', closeShareModal],
+      ['onboarding-backdrop', () => closeOnboardingModal(true)],
+      ['drawer-backdrop', closeDrawer],
+    ];
+    for (const [id, closeFn] of stack) {
+      if (isOverlayOpen(id)) {
+        closeFn();
+        return true;
+      }
+    }
+    return false;
   }
 
   // =========================================================
@@ -6505,8 +6547,8 @@
     });
 
     // Delete Modal
-    qs('delete-modal-close-btn')?.addEventListener('click', () => qs('delete-modal-backdrop').classList.add('is-hidden'));
-    qs('delete-modal-cancel-btn')?.addEventListener('click', () => qs('delete-modal-backdrop').classList.add('is-hidden'));
+    qs('delete-modal-close-btn')?.addEventListener('click', closeDeleteModal);
+    qs('delete-modal-cancel-btn')?.addEventListener('click', closeDeleteModal);
     qs('delete-modal-confirm-btn')?.addEventListener('click', () => confirmDeleteRemoteSessions());
 
     // Privacy Tab (inside Settings, auto-saves on change)
@@ -6696,9 +6738,6 @@
     qs('ov-setup-wizard-btn')?.addEventListener('click', openOnboardingModal);
 
     qs('ob-close-btn')?.addEventListener('click', () => closeOnboardingModal(true));
-    qs('onboarding-backdrop')?.addEventListener('click', (ev) => {
-      if (ev.target === qs('onboarding-backdrop')) closeOnboardingModal(true);
-    });
     qs('ob-server-url-input')?.addEventListener('input', () => {
       state.serverConfig.obDirty = true;
     });
@@ -6759,10 +6798,29 @@
       toggleAutostart(ev.target.checked, ev.target);
     });
 
-    // Drawer close
+    // Drawer & unified backdrop / Escape dismissal
     qs('drawer-close-btn')?.addEventListener('click', closeDrawer);
-    qs('drawer-backdrop')?.addEventListener('click', (ev) => {
-      if (ev.target === qs('drawer-backdrop')) closeDrawer();
+    [
+      ['drawer-backdrop', closeDrawer],
+      ['share-modal-backdrop', closeShareModal],
+      ['delete-modal-backdrop', closeDeleteModal],
+      ['template-save-modal-backdrop', closeTemplateSaveModal],
+      ['confirm-modal-backdrop', closeConfirmModal],
+      ['onboarding-backdrop', () => closeOnboardingModal(true)],
+      ['engine-install-modal-backdrop', closeEngineInstallModal],
+    ].forEach(([backdropId, closeFn]) => {
+      const el = qs(backdropId);
+      el?.addEventListener('click', (ev) => {
+        if (ev.target === el) closeFn();
+      });
+    });
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !ev.isComposing) {
+        if (closeTopmostOverlay()) {
+          ev.preventDefault();
+        }
+      }
     });
 
     qs('set-check-update-btn')?.addEventListener('click', () => checkAppUpdate(true));
@@ -7968,16 +8026,6 @@
 
     qs('engine-install-close-btn')?.addEventListener('click', closeEngineInstallModal);
     qs('engine-install-cancel-btn')?.addEventListener('click', closeEngineInstallModal);
-    qs('engine-install-modal-backdrop')?.addEventListener('click', (ev) => {
-      if (ev.target === qs('engine-install-modal-backdrop')) {
-        closeEngineInstallModal();
-      }
-    });
-    document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && state.assistant.installModal.open) {
-        closeEngineInstallModal();
-      }
-    });
     qs('engine-install-tabs')?.addEventListener('click', (ev) => {
       const tabBtn = ev.target.closest('[data-install-engine-tab]');
       if (!tabBtn) return;
