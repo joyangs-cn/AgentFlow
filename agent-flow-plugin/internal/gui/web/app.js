@@ -198,6 +198,7 @@
       defaultDailyPrompt: '',
       defaultWeeklyPrompt: '',
       selectedEngine: '',
+      userPickedEngine: false,
       permissionMode: 'read-only',
       chats: [],
       activeChat: null,
@@ -1067,6 +1068,9 @@
       if (state.activeTab === 'relay') loadRelayTab();
       else if (state.activeTab === 'sessions') loadUnifiedSessions();
       else if (state.activeTab === 'overview') loadOverviewAnalytics();
+      if (state.activeTab !== 'sessions') {
+        loadUnifiedSessions({ quiet: true }).catch(() => {});
+      }
     });
   }
 
@@ -1623,6 +1627,22 @@
     if (!state.update.checkedOnce && st.version) {
       state.update.checkedOnce = true;
       checkAppUpdate(false);
+    }
+
+    const acctBtn = qs('sidebar-account-btn');
+    const acctDot = qs('sidebar-account-dot');
+    const acctLabel = qs('sidebar-account-label');
+    if (acctBtn && acctDot && acctLabel) {
+      const loggedIn = isAccountLoggedIn(st);
+      const authErr = !loggedIn && st.auth_error ? String(st.auth_error) : '';
+      const displayName = st.employee?.name || st.org || '已登录';
+      acctDot.className = `sidebar-account-dot ${loggedIn ? 'is-online' : authErr ? 'is-error' : 'is-offline'}`;
+      acctLabel.textContent = loggedIn ? displayName : authErr ? '连接异常' : '点击登录';
+      acctBtn.title = loggedIn
+        ? `${displayName}${st.org && st.employee?.name ? ` · ${st.org}` : ''}（点击查看账号设置）`
+        : authErr
+          ? `连接异常：${authErr}`
+          : '点击登录团队账号';
     }
 
     // Sidebar badges on Overview item
@@ -2355,7 +2375,7 @@
     hintEl.classList.add('is-hidden');
   }
 
-  async function loadUnifiedSessions() {
+  async function loadUnifiedSessions({ quiet = false } = {}) {
     const refreshBtn = qs('sessions-refresh-btn');
     if (refreshBtn) refreshBtn.disabled = true;
     state.sessions.loading = true;
@@ -2433,7 +2453,9 @@
       if (listEl) {
         listEl.innerHTML = `<div class="empty-state">加载会话失败：${escapeHtml(err.message)}</div>`;
       }
-      showToast(`加载会话失败: ${err.message}`, 'error');
+      if (!quiet) {
+        showToast(`加载会话失败: ${err.message}`, 'error');
+      }
     } finally {
       state.sessions.loading = false;
       if (refreshBtn) refreshBtn.disabled = false;
@@ -4346,7 +4368,7 @@
       updateRelayBadges();
       const listEl = qs('relay-list');
       if (listEl) {
-        listEl.innerHTML = '<div class="empty-state">请先登录团队账号，即可查看待接力任务、我发起的接力及只读外链。</div>';
+        listEl.innerHTML = relayLoggedOutEmptyHtml();
       }
       return;
     }
@@ -4428,11 +4450,22 @@
     }
   }
 
+  function relayLoggedOutEmptyHtml() {
+    return `
+      <div class="empty-state">
+        <div>请先登录团队账号，即可查看待接力任务、我发起的接力及只读外链。</div>
+        <div class="empty-state-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="login">立即登录账号</button>
+        </div>
+      </div>
+    `;
+  }
+
   function renderRelayList() {
     const listEl = qs('relay-list');
     if (!listEl) return;
     if (!isAccountLoggedIn()) {
-      listEl.innerHTML = '<div class="empty-state">请先登录团队账号，即可查看待接力任务、我发起的接力及只读外链。</div>';
+      listEl.innerHTML = relayLoggedOutEmptyHtml();
       return;
     }
 
@@ -4456,12 +4489,25 @@
       }
       if (shares.length === 0) {
         const emptyHints = {
-          pending: '暂无待接力的协作任务，点击右上角「+ 发起接力」可发起新接力。',
+          pending: '暂无待接力的协作任务，你可以从本地会话发起新接力。',
           acknowledged: '暂无已接力的协作任务。',
           handed_off: '暂无已向下游移交的协作任务。',
           ignored: '暂无已忽略的协作任务。',
         };
-        listEl.innerHTML = `<div class="empty-state">${emptyHints[statusTab] || emptyHints.pending}</div>`;
+        const showCta = !stageFilter && !needle && statusTab === 'pending';
+        listEl.innerHTML = `
+          <div class="empty-state">
+            <div>${emptyHints[statusTab] || emptyHints.pending}</div>
+            ${
+              showCta
+                ? `<div class="empty-state-actions">
+                     <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">查看我的会话</button>
+                     <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">+ 发起首次接力</button>
+                   </div>`
+                : ''
+            }
+          </div>
+        `;
         return;
       }
 
@@ -4549,7 +4595,20 @@
         });
       }
       if (sent.length === 0) {
-        listEl.innerHTML = '<div class="empty-state">暂无我发起的团队接力，点击「+ 发起接力」快速创建。</div>';
+        const showCta = !stageFilter && !needle;
+        listEl.innerHTML = `
+          <div class="empty-state">
+            <div>${showCta ? '暂无我发起的团队接力，从会话或右上角即可快速创建。' : '当前筛选条件下没有我发起的团队接力。'}</div>
+            ${
+              showCta
+                ? `<div class="empty-state-actions">
+                     <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">查看我的会话</button>
+                     <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">+ 发起首次接力</button>
+                   </div>`
+                : ''
+            }
+          </div>
+        `;
         return;
       }
 
@@ -4637,7 +4696,20 @@
       });
     }
     if (links.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">暂无只读分享外链，可通过「+ 发起接力 → 只读外链」生成。</div>';
+      const showCta = !needle;
+      listEl.innerHTML = `
+        <div class="empty-state">
+          <div>${showCta ? '暂无只读分享外链，可通过「+ 发起接力 → 只读外链」生成。' : '当前筛选条件下没有匹配的分享外链。'}</div>
+          ${
+            showCta
+              ? `<div class="empty-state-actions">
+                   <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">查看我的会话</button>
+                   <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">+ 发起接力</button>
+                 </div>`
+              : ''
+          }
+        </div>
+      `;
       return;
     }
 
@@ -6071,6 +6143,13 @@
     document.querySelectorAll('.nav-item').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
+    qs('sidebar-account-btn')?.addEventListener('click', () => {
+      if (isAccountLoggedIn(state.status)) {
+        switchTab('settings');
+      } else {
+        openOnboardingModal();
+      }
+    });
 
     qs('paused-resume-btn')?.addEventListener('click', async () => {
       await apiFetch('/api/local/policy/resume', { method: 'POST', body: {} });
@@ -6247,6 +6326,14 @@
     });
 
     qs('relay-list')?.addEventListener('click', async (ev) => {
+      const emptyAct = ev.target.closest('[data-relay-empty-action]');
+      if (emptyAct) {
+        const act = emptyAct.dataset.relayEmptyAction;
+        if (act === 'login') openOnboardingModal();
+        else if (act === 'sessions') switchTab('sessions');
+        else if (act === 'share') qs('relay-new-share-btn')?.click();
+        return;
+      }
       const copyMcpBtn = ev.target.closest('[data-relay-copy-mcp]');
       if (copyMcpBtn) {
         const sh = (state.relay.receivedShares || []).find((x) => x.id === copyMcpBtn.dataset.relayCopyMcp);
@@ -7660,8 +7747,11 @@
       state.assistant.defaultDailyPrompt = data.default_daily_prompt || '';
       state.assistant.defaultWeeklyPrompt = data.default_weekly_prompt || '';
 
-      if (!state.assistant.selectedEngine) {
-        state.assistant.selectedEngine = data.config?.default_engine || state.assistant.engines[0]?.id || '';
+      if (!state.assistant.selectedEngine || !state.assistant.userPickedEngine) {
+        state.assistant.selectedEngine = pickPreferredAssistantEngine(
+          state.assistant.engines,
+          state.assistant.selectedEngine || data.config?.default_engine || ''
+        );
       }
       if (data.config?.default_permission) {
         state.assistant.permissionMode = data.config.default_permission;
@@ -7716,12 +7806,28 @@
     }
   }
 
+  function pickPreferredAssistantEngine(engines, preferredId = '') {
+    const list = Array.isArray(engines) ? engines : [];
+    const pref = String(preferredId || '').trim();
+    if (pref) {
+      const exact = list.find((e) => e.id === pref);
+      if (exact && exact.available) return exact.id;
+    }
+    const connected = list.find((e) => e.available && e.hook_installed);
+    if (connected) return connected.id;
+    const anyAvail = list.find((e) => e.available);
+    if (anyAvail) return anyAvail.id;
+    if (pref && list.some((e) => e.id === pref)) return pref;
+    return list[0]?.id || '';
+  }
+
   function renderAssistantEngineSelectors() {
     const engines = state.assistant.engines || [];
+    const defaultEng = getSelectedAssistantEngine();
     const buildOptions = (selectedVal, allowEmptyAuto = false) => {
       const opts = [];
       if (allowEmptyAuto) {
-        opts.push(`<option value="">跟随默认引擎</option>`);
+        opts.push(`<option value="">跟随默认引擎${defaultEng ? `（${escapeHtml(defaultEng.name)}）` : ''}</option>`);
       }
       for (const eng of engines) {
         const statusTag = eng.available
@@ -8396,7 +8502,7 @@
     saveAssistantConfigPatch(nextCfg, '');
   }
 
-  async function saveAssistantSchedule() {
+  async function saveAssistantSchedule(toastMessage = '定时日/周报配置已保存') {
     const cur = state.assistant.config || {};
     const payload = {
       ...cur,
@@ -8417,7 +8523,7 @@
         prompt: qs('asst-weekly-prompt')?.value || '',
       },
     };
-    await saveAssistantConfigPatch(payload, '定时日/周报配置已保存');
+    await saveAssistantConfigPatch(payload, typeof toastMessage === 'string' ? toastMessage : '定时日/周报配置已保存');
     renderAssistantScheduleForm();
   }
 
@@ -8560,6 +8666,7 @@
 
     qs('asst-engine-select')?.addEventListener('change', (ev) => {
       state.assistant.selectedEngine = ev.target.value;
+      state.assistant.userPickedEngine = true;
       renderAssistantEngineSelectors();
       persistAssistantPreferences();
     });
@@ -8769,7 +8876,13 @@
     qs('asst-weekly-reset-btn')?.addEventListener('click', () => {
       if (qs('asst-weekly-prompt')) qs('asst-weekly-prompt').value = state.assistant.defaultWeeklyPrompt || '';
     });
-    qs('asst-save-schedule-btn')?.addEventListener('click', saveAssistantSchedule);
+    qs('asst-daily-enabled')?.addEventListener('change', (ev) => {
+      saveAssistantSchedule(ev.target.checked ? '定时日报已开启' : '定时日报已关闭');
+    });
+    qs('asst-weekly-enabled')?.addEventListener('change', (ev) => {
+      saveAssistantSchedule(ev.target.checked ? '定时周报已开启' : '定时周报已关闭');
+    });
+    qs('asst-save-schedule-btn')?.addEventListener('click', () => saveAssistantSchedule());
     qs('asst-daily-run-btn')?.addEventListener('click', () => triggerReportGenerate('daily'));
     qs('asst-weekly-run-btn')?.addEventListener('click', () => triggerReportGenerate('weekly'));
     qs('asst-reports-refresh-btn')?.addEventListener('click', () => loadAssistantReports());

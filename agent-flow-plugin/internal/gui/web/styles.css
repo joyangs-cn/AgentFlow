@@ -568,6 +568,58 @@ body.mode-consent {
   min-height: 24px;
 }
 
+.sidebar-account-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  margin-bottom: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.sidebar-account-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.sidebar-account-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--amber);
+}
+
+.sidebar-account-dot.is-online {
+  background: var(--green);
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.16);
+}
+
+.sidebar-account-dot.is-offline {
+  background: var(--amber);
+}
+
+.sidebar-account-dot.is-error {
+  background: var(--rose);
+}
+
+.sidebar-account-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nav-item {
   position: relative;
   width: 100%;
@@ -1642,6 +1694,15 @@ body.mode-consent {
   background: var(--surface);
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-md);
+}
+
+.empty-state-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
 }
 
 .toast-container {
@@ -2838,6 +2899,16 @@ body.mode-consent {
     height: 18px;
   }
   .nav-label {
+    display: none;
+  }
+  .sidebar-account-btn {
+    width: 44px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+  .sidebar-account-label {
     display: none;
   }
   .nav-badges {
