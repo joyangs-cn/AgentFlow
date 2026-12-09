@@ -37,7 +37,7 @@ test('REST API endpoints, auth enforcement, ingestion, and static serving', asyn
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
     assert.equal(health.status, 'ok');
-    assert.equal(health.version, '0.2.17');
+    assert.equal(health.version, '0.2.18');
     assert.equal(health.db_events, 0);
     assert.equal(health.auth_required, true);
     assert.equal(health.ingest_auth_required, true);
@@ -295,7 +295,7 @@ test('GET /downloads/:filename serves binaries safely and guards path traversal'
     const manifestRes = await fetch(`${instance.url}/downloads/manifest.json`);
     assert.equal(manifestRes.status, 200);
     const manifest = await manifestRes.json();
-    assert.equal(manifest.version, '0.2.17');
+    assert.equal(manifest.version, '0.2.18');
     assert.equal(manifest.binaries['linux-amd64'].filename, 'agent-flow-linux-amd64');
     assert.equal(manifest.binaries['linux-amd64'].size, linuxBytes.length);
     assert.match(manifest.binaries['linux-amd64'].sha256, /^[a-f0-9]{64}$/);
