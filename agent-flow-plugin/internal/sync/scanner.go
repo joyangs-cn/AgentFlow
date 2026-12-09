@@ -18,17 +18,18 @@ import (
 
 // ScanOptions configures scanning local agent transcripts across agents and date windows.
 type ScanOptions struct {
-	HomeDir     string
-	UserHome    string
-	Config      config.Config
-	Days        int
-	StartDate   string
-	EndDate     string
-	TzOffsetMin int
-	Targets     []installer.Target
-	Query       string
-	Project     string
-	Now         func() time.Time
+	HomeDir       string
+	UserHome      string
+	Config        config.Config
+	Days          int
+	StartDate     string
+	EndDate       string
+	TzOffsetMin   int
+	Targets       []installer.Target
+	SkipLocalScan bool
+	Query         string
+	Project       string
+	Now           func() time.Time
 }
 
 // LocalSessionItem summarizes one discovered local agent session with sync and policy state.
@@ -320,6 +321,9 @@ func scanAllLocalSessions(opts ScanOptions) (scanWindow, []scannedSession, error
 	}
 
 	targets := opts.Targets
+	if opts.SkipLocalScan {
+		return win, nil, nil
+	}
 	if len(targets) == 0 {
 		targets = installer.AllTargets()
 	}

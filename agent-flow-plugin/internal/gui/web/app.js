@@ -1310,6 +1310,14 @@
     }
   }
 
+  function onAgentConnectionsChanged() {
+    state.sessions.loaded = false;
+    loadOverview7dStats();
+    if (state.activeTab === 'sessions') {
+      loadUnifiedSessions();
+    }
+  }
+
   async function toggleHookTarget(target, enabled, checkboxEl) {
     if (!target) return;
     const info = getHookTargetInfo(target);
@@ -1334,6 +1342,7 @@
         'success'
       );
       await refreshStatusAndPending();
+      onAgentConnectionsChanged();
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled;
       showToast(`${enabled ? '连接' : '断开'} ${agentLabel(target)} 失败: ${err.message}`, 'error');
@@ -1380,6 +1389,7 @@
       });
       showToast(`已恢复 ${agentLabel(target)} 默认自动检测`, 'success');
       await refreshStatusAndPending();
+      onAgentConnectionsChanged();
     } catch (err) {
       showToast(`恢复默认位置失败: ${err.message}`, 'error');
     }
@@ -5883,6 +5893,9 @@
     const osMap = { darwin: 'macOS (菜单栏常驻)', windows: 'Windows (系统托盘常驻)', linux: 'Linux (后台/浏览器模式)' };
     qs('set-os-label').textContent = osMap[st.os] || st.os || '-';
     qs('set-autostart-toggle').checked = Boolean(st.autostart ?? state.policy?.auto_start ?? true);
+    if (qs('set-notifications-toggle')) {
+      qs('set-notifications-toggle').checked = state.policy?.notifications_enabled !== false;
+    }
     renderSettingsUpdateCard();
 
     const targets = Array.isArray(st.hook_targets) ? st.hook_targets : [];
@@ -7055,6 +7068,13 @@
 
     qs('set-autostart-toggle')?.addEventListener('change', (ev) => {
       toggleAutostart(ev.target.checked, ev.target);
+    });
+    qs('set-notifications-toggle')?.addEventListener('change', (ev) => {
+      const enabled = Boolean(ev.target.checked);
+      savePolicyPatch(
+        { notifications_enabled: enabled },
+        enabled ? '已开启系统桌面通知' : '已关闭系统桌面通知'
+      );
     });
 
     qs('set-quit-app-btn')?.addEventListener('click', async () => {

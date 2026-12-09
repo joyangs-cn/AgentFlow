@@ -111,6 +111,7 @@ type hookTargetDTO struct {
 	CustomAppPath    string           `json:"custom_app_path,omitempty"`
 	CustomConfigPath string           `json:"custom_config_path,omitempty"`
 	Installed        bool             `json:"installed"`
+	Disabled         bool             `json:"disabled,omitempty"`
 	Detail           string           `json:"detail"`
 	Warning          string           `json:"warning,omitempty"`
 }
@@ -452,6 +453,9 @@ func (s *Server) hasNativeNotifyClient() bool {
 }
 
 func (s *Server) sendDesktopNotification(title, subtitle, body, tab string, extra map[string]string) {
+	if pol, err := policy.LoadFrom(s.homeDir); err == nil && !pol.NotificationsEnabled {
+		return
+	}
 	payload := map[string]any{
 		"title":    title,
 		"subtitle": subtitle,
@@ -868,7 +872,14 @@ func (s *Server) doctorDTOs() []hookTargetDTO {
 	if err != nil {
 		return []hookTargetDTO{}
 	}
-	return doctorItemsToDTOs(items)
+	out := doctorItemsToDTOs(items)
+	pol, _ := policy.LoadFrom(s.homeDir)
+	for i := range out {
+		if pol.IsAgentDisabled(string(out[i].Target)) {
+			out[i].Disabled = true
+		}
+	}
+	return out
 }
 
 func (s *Server) handlePing(w http.ResponseWriter, r *http.Request) {
@@ -1004,9 +1015,20 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req policy.Policy
-		if err := decodeJSONBody(r, &req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid JSON body")
-			return
+		var rawMap map[string]json.RawMessage
+		if r.Body != nil {
+			rawBytes, readErr := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes))
+			if readErr != nil {
+				writeError(w, http.StatusBadRequest, "invalid JSON body")
+				return
+			}
+			if len(strings.TrimSpace(string(rawBytes))) > 0 {
+				if err := json.Unmarshal(rawBytes, &req); err != nil {
+					writeError(w, http.StatusBadRequest, "invalid JSON body")
+					return
+				}
+				_ = json.Unmarshal(rawBytes, &rawMap)
+			}
 		}
 		if req.UploadMode != "" {
 			switch req.UploadMode {
@@ -1018,7 +1040,12 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cur.FrontendEnabled = true
-		cur.DefaultAllowProjectBox = req.DefaultAllowProjectBox
+		if _, hasBox := rawMap["default_allow_project_box"]; hasBox {
+			cur.DefaultAllowProjectBox = req.DefaultAllowProjectBox
+		}
+		if _, hasNotify := rawMap["notifications_enabled"]; hasNotify {
+			cur.NotificationsEnabled = req.NotificationsEnabled
+		}
 		if req.OnboardingCompleted {
 			cur.OnboardingCompleted = true
 		}
@@ -1335,6 +1362,8 @@ func (s *Server) handleSyncScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var parsedTargets []installer.Target
+	skipLocalScan := false
+	pol, _ := policy.LoadFrom(s.homeDir)
 	if len(body.Targets) > 0 {
 		var err error
 		parsedTargets, err = installer.ParseTargets(strings.Join(body.Targets, ","))
@@ -1342,21 +1371,41 @@ func (s *Server) handleSyncScan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+	} else {
+		if items, docErr := installer.Doctor(s.installerOptions(installer.AllTargets())); docErr == nil {
+			var installedTargets []installer.Target
+			disabledCount := 0
+			for _, it := range items {
+				if pol.IsAgentDisabled(string(it.Target)) {
+					disabledCount++
+					continue
+				}
+				if it.Installed {
+					installedTargets = append(installedTargets, it.Target)
+				}
+			}
+			if len(installedTargets) > 0 {
+				parsedTargets = installedTargets
+			} else if disabledCount > 0 {
+				skipLocalScan = true
+			}
+		}
 	}
 
 	cfg, _ := config.LoadFrom(s.homeDir)
 	res, err := syncer.ScanLocalSessions(syncer.ScanOptions{
-		HomeDir:     s.homeDir,
-		UserHome:    s.userHome,
-		Config:      cfg,
-		Days:        body.Days,
-		StartDate:   body.StartDate,
-		EndDate:     body.EndDate,
-		TzOffsetMin: tzOffsetMin,
-		Targets:     parsedTargets,
-		Query:       body.Query,
-		Project:     body.Project,
-		Now:         s.now,
+		HomeDir:       s.homeDir,
+		UserHome:      s.userHome,
+		Config:        cfg,
+		Days:          body.Days,
+		StartDate:     body.StartDate,
+		EndDate:       body.EndDate,
+		TzOffsetMin:   tzOffsetMin,
+		Targets:       parsedTargets,
+		SkipLocalScan: skipLocalScan,
+		Query:         body.Query,
+		Project:       body.Project,
+		Now:           s.now,
 	})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -2535,13 +2584,14 @@ func (s *Server) handleAuthLoginStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.invalidateAuthCache()
-		healAndSyncHooks(s.userHome, s.homeDir, false)
+		connectedAgents := s.autoConnectDetectedAgents()
 		s.Broadcast("auth_login_done", map[string]any{
-			"success":         true,
-			"server_url":      res.Config.ServerURL,
-			"org":             res.Config.Org,
-			"enterprise_name": res.EnterpriseName,
-			"employee":        res.Config.Employee,
+			"success":          true,
+			"server_url":       res.Config.ServerURL,
+			"org":              res.Config.Org,
+			"enterprise_name":  res.EnterpriseName,
+			"employee":         res.Config.Employee,
+			"connected_agents": connectedAgents,
 		})
 		s.notifyStateChanged()
 	}()
@@ -2792,6 +2842,70 @@ func healAndSyncHooksWithSource(userHome, mrHome, cliBin string, autoInstallIfNo
 	}
 }
 
+func (s *Server) updateAgentDisabledState(targets []installer.Target, disabled bool) {
+	if len(targets) == 0 {
+		return
+	}
+	pol, err := policy.LoadFrom(s.homeDir)
+	if err != nil {
+		return
+	}
+	for _, t := range targets {
+		policy.SetAgentDisabled(&pol, string(t), disabled)
+	}
+	_ = policy.Save(s.homeDir, pol)
+}
+
+func (s *Server) autoConnectDetectedAgents() []string {
+	healAndSyncHooks(s.userHome, s.homeDir, false)
+
+	pol, _ := policy.LoadFrom(s.homeDir)
+	items, err := installer.Doctor(s.installerOptions(installer.AllTargets()))
+	if err != nil {
+		return nil
+	}
+
+	var connected []string
+	var toInstall []installer.Target
+	seen := make(map[installer.Target]bool)
+	for _, it := range items {
+		if pol.IsAgentDisabled(string(it.Target)) {
+			continue
+		}
+		if it.Installed {
+			connected = append(connected, string(it.Target))
+			seen[it.Target] = true
+			continue
+		}
+		if it.Detected {
+			toInstall = append(toInstall, it.Target)
+		}
+	}
+
+	if len(toInstall) > 0 {
+		binPath, bErr := resolveCLIBinaryPath()
+		if bErr == nil && strings.TrimSpace(binPath) != "" {
+			if !isGoTestBinary(binPath) {
+				if stable, sErr := installer.EnsureStableBinary(s.userHome, s.homeDir, binPath); sErr == nil && stable != "" {
+					binPath = stable
+				}
+			}
+			instOpts := s.installerOptions(toInstall)
+			instOpts.BinaryPath = binPath
+			instOpts.RequireDetected = true
+			if results, iErr := installer.Install(instOpts); iErr == nil {
+				for _, r := range results {
+					if (r.Status == "installed" || r.Status == "already_installed") && !seen[r.Target] {
+						connected = append(connected, string(r.Target))
+						seen[r.Target] = true
+					}
+				}
+			}
+		}
+	}
+	return connected
+}
+
 func (s *Server) handleHooksInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -2836,6 +2950,7 @@ func (s *Server) handleHooksInstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.updateAgentDisabledState(targets, false)
 	healAndSyncHooks(s.userHome, s.homeDir, false)
 	dtos := make([]hookResultDTO, len(results))
 	for i, res := range results {
@@ -2881,6 +2996,7 @@ func (s *Server) handleHooksUninstall(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.updateAgentDisabledState(targets, true)
 	dtos := make([]hookResultDTO, len(results))
 	for i, res := range results {
 		dtos[i] = hookResultDTO{
@@ -3011,6 +3127,9 @@ func (s *Server) handleAgentsConfig(w http.ResponseWriter, r *http.Request) {
 			ConfigPath: resolved.ConfigPath,
 			AutoScan:   false,
 		})
+		if body.Connect {
+			policy.SetAgentDisabled(&pol, string(target), false)
+		}
 	}
 
 	if err := policy.Save(s.homeDir, pol); err != nil {

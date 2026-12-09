@@ -261,6 +261,7 @@ func TestCLIHookPolicyGovernanceAndSelectiveSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pol.UploadMode = policy.ModeAsk
 	pol.CustomRedactTerms = []string{"corp-secret-codename"}
 	deniedDir := filepath.Join(userHome, "private-repo")
 	allowedDir := filepath.Join(userHome, "public-repo")

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -79,6 +80,7 @@ type Policy struct {
 	FrontendEnabled        bool                       `json:"frontend_enabled"`
 	UploadMode             UploadMode                 `json:"upload_mode"`
 	DefaultAllowProjectBox bool                       `json:"default_allow_project_box"`
+	NotificationsEnabled   bool                       `json:"notifications_enabled"`
 	PausedUntil            string                     `json:"paused_until,omitempty"`
 	AutoStart              bool                       `json:"auto_start"`
 	AutoStartConfigured    bool                       `json:"auto_start_configured,omitempty"`
@@ -87,6 +89,51 @@ type Policy struct {
 	ProjectRules           []ProjectRule              `json:"project_rules,omitempty"`
 	SessionDecisions       map[string]SessionDecision `json:"session_decisions,omitempty"`
 	AgentOverrides         map[string]AgentOverride   `json:"agent_overrides,omitempty"`
+	DisabledAgents         []string                   `json:"disabled_agents,omitempty"`
+}
+
+// IsAgentDisabled reports whether the user manually turned off automatic connection and scanning for target.
+func (p Policy) IsAgentDisabled(target string) bool {
+	needle := strings.ToLower(strings.TrimSpace(target))
+	if needle == "" || len(p.DisabledAgents) == 0 {
+		return false
+	}
+	for _, item := range p.DisabledAgents {
+		if strings.ToLower(strings.TrimSpace(item)) == needle {
+			return true
+		}
+	}
+	return false
+}
+
+// SetAgentDisabled marks or clears a target in Policy.DisabledAgents.
+func SetAgentDisabled(p *Policy, target string, disabled bool) {
+	if p == nil {
+		return
+	}
+	needle := strings.ToLower(strings.TrimSpace(target))
+	if needle == "" {
+		return
+	}
+	seen := make(map[string]bool)
+	next := make([]string, 0, len(p.DisabledAgents)+1)
+	for _, item := range p.DisabledAgents {
+		norm := strings.ToLower(strings.TrimSpace(item))
+		if norm == "" || norm == needle || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		next = append(next, norm)
+	}
+	if disabled && !seen[needle] {
+		next = append(next, needle)
+	}
+	sort.Strings(next)
+	if len(next) == 0 {
+		p.DisabledAgents = nil
+		return
+	}
+	p.DisabledAgents = next
 }
 
 func resolveHomeDir(homeDir string) (string, error) {
@@ -132,6 +179,7 @@ func defaultPolicy() Policy {
 		FrontendEnabled:        false,
 		UploadMode:             ModeAuto,
 		DefaultAllowProjectBox: true,
+		NotificationsEnabled:   true,
 		SessionDecisions:       make(map[string]SessionDecision),
 	}
 }
@@ -172,12 +220,11 @@ func loadPolicyInternal(homeDir string) (Policy, bool, error) {
 	if _, hasBox := rawFields["default_allow_project_box"]; !hasBox {
 		p.DefaultAllowProjectBox = true
 	}
+	if _, hasNotify := rawFields["notifications_enabled"]; !hasNotify {
+		p.NotificationsEnabled = true
+	}
 	if p.UploadMode == "" {
-		if p.FrontendEnabled {
-			p.UploadMode = ModeAsk
-		} else {
-			p.UploadMode = ModeAuto
-		}
+		p.UploadMode = ModeAuto
 	}
 	if p.SessionDecisions == nil {
 		p.SessionDecisions = make(map[string]SessionDecision)
@@ -209,11 +256,7 @@ func Save(homeDir string, p Policy) error {
 		return err
 	}
 	if p.UploadMode == "" {
-		if p.FrontendEnabled {
-			p.UploadMode = ModeAsk
-		} else {
-			p.UploadMode = ModeAuto
-		}
+		p.UploadMode = ModeAuto
 	}
 	if p.SessionDecisions == nil {
 		p.SessionDecisions = make(map[string]SessionDecision)
@@ -242,7 +285,7 @@ func Save(homeDir string, p Policy) error {
 	return nil
 }
 
-// EnsureFrontendInitialized enables frontend governance with ModeAsk if policy.json
+// EnsureFrontendInitialized enables frontend governance with ModeAuto if policy.json
 // is missing or currently has FrontendEnabled=false. Existing enabled policies are preserved.
 func EnsureFrontendInitialized(homeDir string) (Policy, error) {
 	path, err := PolicyPath(homeDir)
@@ -258,8 +301,9 @@ func EnsureFrontendInitialized(homeDir string) (Policy, error) {
 	}
 	if missing || !p.FrontendEnabled {
 		p.FrontendEnabled = true
-		p.UploadMode = ModeAsk
+		p.UploadMode = ModeAuto
 		p.DefaultAllowProjectBox = true
+		p.NotificationsEnabled = true
 		if !p.AutoStartConfigured {
 			p.AutoStart = true
 		}
@@ -355,7 +399,45 @@ func SanitizePolicy(p *Policy) bool {
 	if cleanAgentOverrides(p) {
 		changed = true
 	}
+	if cleanDisabledAgents(p) {
+		changed = true
+	}
 	return changed
+}
+
+func cleanDisabledAgents(p *Policy) bool {
+	if p == nil || len(p.DisabledAgents) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(p.DisabledAgents))
+	normed := make([]string, 0, len(p.DisabledAgents))
+	for _, raw := range p.DisabledAgents {
+		k := strings.ToLower(strings.TrimSpace(raw))
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		normed = append(normed, k)
+	}
+	sort.Strings(normed)
+	if len(normed) == len(p.DisabledAgents) {
+		same := true
+		for i := range normed {
+			if normed[i] != p.DisabledAgents[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return false
+		}
+	}
+	if len(normed) == 0 {
+		p.DisabledAgents = nil
+	} else {
+		p.DisabledAgents = normed
+	}
+	return true
 }
 
 func cleanAgentOverrides(p *Policy) bool {

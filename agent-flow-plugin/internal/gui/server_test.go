@@ -218,7 +218,9 @@ func TestPolicyPendingSSEAndResolveFlow(t *testing.T) {
 		scanner := bufio.NewScanner(sseResp.Body)
 		for scanner.Scan() {
 			line := scanner.Text()
-			if strings.HasPrefix(line, "event: ") {
+			if line == ": connected" {
+				eventsCh <- "connected"
+			} else if strings.HasPrefix(line, "event: ") {
 				eventsCh <- strings.TrimPrefix(line, "event: ")
 			}
 		}
@@ -778,7 +780,9 @@ func TestPendingDismissWindowOpenLatestPromptAndHookBinarySync(t *testing.T) {
 		scanner := bufio.NewScanner(sseResp.Body)
 		for scanner.Scan() {
 			line := scanner.Text()
-			if strings.HasPrefix(line, "event: ") {
+			if line == ": connected" {
+				eventsCh <- "connected"
+			} else if strings.HasPrefix(line, "event: ") {
 				eventsCh <- strings.TrimPrefix(line, "event: ")
 			}
 		}
@@ -2149,5 +2153,217 @@ func TestHandleAuthLogoutClearsCredentialsPreservesServerURL(t *testing.T) {
 	_ = json.NewDecoder(stResp.Body).Decode(&st)
 	if st["connected"] != false {
 		t.Fatalf("expected status connected=false after logout, got %v", st["connected"])
+	}
+}
+
+func TestPolicyNotificationsToggleAndSuppression(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	initPol, err := policy.EnsureFrontendInitialized(homeDir)
+	if err != nil {
+		t.Fatalf("EnsureFrontendInitialized failed: %v", err)
+	}
+	if initPol.UploadMode != policy.ModeAuto || !initPol.NotificationsEnabled {
+		t.Fatalf("expected default ModeAuto and NotificationsEnabled=true, got %+v", initPol)
+	}
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	putPolicy := func(payload string) policy.Policy {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/local/policy", strings.NewReader(payload))
+		req.Header.Set("X-Local-Token", srv.Token())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("PUT /api/local/policy status=%d", resp.StatusCode)
+		}
+		var out struct {
+			Policy policy.Policy `json:"policy"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Policy
+	}
+
+	// Disable notifications via partial PUT -> DefaultAllowProjectBox stays true
+	p1 := putPolicy(`{"notifications_enabled":false}`)
+	if p1.NotificationsEnabled || !p1.DefaultAllowProjectBox {
+		t.Fatalf("expected notifications_enabled=false and default_allow_project_box=true preserved, got %+v", p1)
+	}
+
+	// Partial PUT omitting notifications_enabled preserves false
+	p2 := putPolicy(`{"upload_mode":"ask"}`)
+	if p2.NotificationsEnabled || p2.UploadMode != policy.ModeAsk || !p2.DefaultAllowProjectBox {
+		t.Fatalf("expected notifications_enabled=false preserved across partial PUT, got %+v", p2)
+	}
+
+	// Subscribe SSE with native_notify=1 to observe desktop_notification suppression without triggering OS commands
+	sseCtx, cancelSSE := context.WithCancel(context.Background())
+	defer cancelSSE()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/local/events?native_notify=1&token="+srv.Token(), nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	eventsCh := make(chan string, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if line == ": connected" {
+				eventsCh <- "connected"
+			} else if strings.HasPrefix(line, "event: ") {
+				eventsCh <- strings.TrimPrefix(line, "event: ")
+			}
+		}
+	}()
+
+	// Consume initial connected event
+	select {
+	case <-eventsCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for SSE connected")
+	}
+
+	// Notifications disabled -> sendDesktopNotification should NOT emit desktop_notification
+	srv.sendDesktopNotification("Test", "Sub", "Suppressed body", "relay", nil)
+	select {
+	case ev := <-eventsCh:
+		if ev == "desktop_notification" {
+			t.Fatalf("expected desktop_notification to be suppressed when disabled")
+		}
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Re-enable notifications -> desktop_notification is delivered
+	p3 := putPolicy(`{"notifications_enabled":true}`)
+	if !p3.NotificationsEnabled {
+		t.Fatalf("expected notifications_enabled=true, got %+v", p3)
+	}
+	srv.sendDesktopNotification("Test", "Sub", "Allowed body", "relay", nil)
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case ev := <-eventsCh:
+			if ev == "desktop_notification" {
+				return
+			}
+		case <-deadline:
+			t.Fatalf("expected desktop_notification after re-enabling notifications")
+		}
+	}
+}
+
+func TestAutoConnectAndDisabledAgentSyncScanFilter(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	if _, err := policy.EnsureFrontendInitialized(homeDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed Claude Code and Codex transcripts + marker directories
+	claudePath := filepath.Join(userHome, ".claude", "projects", "demo", "claude-s1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(claudePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claudeTx := `{"type":"user","sessionId":"claude-s1","cwd":"/tmp/demo","timestamp":"2026-12-04T09:00:00Z","message":{"content":"hello claude"}}` + "\n" +
+		`{"type":"assistant","timestamp":"2026-12-04T09:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"hi"}]}}` + "\n"
+	if err := os.WriteFile(claudePath, []byte(claudeTx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	codexPath := filepath.Join(userHome, ".codex", "sessions", "2026", "12", "04", "rollout-2026-12-04T09-00-00-codex-s1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(codexPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexTx := strings.Join([]string{
+		`{"timestamp":"2026-12-04T09:00:00Z","type":"session_meta","payload":{"id":"codex-s1","cwd":"/tmp/demo"}}`,
+		`{"timestamp":"2026-12-04T09:00:01Z","type":"event_msg","payload":{"type":"user_message","message":"hello codex"}}`,
+		`{"timestamp":"2026-12-04T09:01:00Z","type":"event_msg","payload":{"type":"agent_message","message":"done"}}`,
+		`{"timestamp":"2026-12-04T09:01:01Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30}}}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(codexPath, []byte(codexTx), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	// 1. Auto-connect detected agents installs both Claude and Codex hooks
+	connected := srv.autoConnectDetectedAgents()
+	if len(connected) < 2 {
+		t.Fatalf("expected at least 2 auto-connected agents, got %v", connected)
+	}
+
+	postJSON := func(path, payload string) map[string]any {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, strings.NewReader(payload))
+		req.Header.Set("X-Local-Token", srv.Token())
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			raw, _ := io.ReadAll(resp.Body)
+			t.Fatalf("POST %s status=%d: %s", path, resp.StatusCode, string(raw))
+		}
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+
+	scanAgents := func() []string {
+		out := postJSON("/api/local/sync/scan", `{"days":7}`)
+		rawList, _ := out["sessions"].([]any)
+		var agents []string
+		for _, item := range rawList {
+			if m, ok := item.(map[string]any); ok {
+				if at, _ := m["agent_type"].(string); at != "" {
+					agents = append(agents, at)
+				}
+			}
+		}
+		return agents
+	}
+
+	// Both claude-code and codex sessions appear initially
+	initialAgents := strings.Join(scanAgents(), ",")
+	if !strings.Contains(initialAgents, "claude-code") || !strings.Contains(initialAgents, "codex") {
+		t.Fatalf("expected both claude-code and codex in scan, got %q", initialAgents)
+	}
+
+	// 2. Manual uninstall of codex marks disabled=true and excludes codex from subsequent local scans
+	postJSON("/api/local/hooks/uninstall", `{"targets":["codex"]}`)
+	polAfterDisable, _ := policy.LoadFrom(homeDir)
+	if !polAfterDisable.IsAgentDisabled("codex") || polAfterDisable.IsAgentDisabled("claude-code") {
+		t.Fatalf("expected codex disabled and claude-code enabled, got %+v", polAfterDisable.DisabledAgents)
+	}
+
+	afterDisableAgents := strings.Join(scanAgents(), ",")
+	if !strings.Contains(afterDisableAgents, "claude-code") || strings.Contains(afterDisableAgents, "codex") {
+		t.Fatalf("expected codex excluded after uninstall, got %q", afterDisableAgents)
+	}
+
+	// autoConnectDetectedAgents respects user's manual opt-out
+	_ = srv.autoConnectDetectedAgents()
+	afterReauto := strings.Join(scanAgents(), ",")
+	if strings.Contains(afterReauto, "codex") {
+		t.Fatalf("expected codex to remain disabled during autoConnect, got %q", afterReauto)
+	}
+
+	// 3. Re-installing codex clears disabled and restores local sessions
+	postJSON("/api/local/hooks/install", `{"targets":["codex"]}`)
+	afterEnableAgents := strings.Join(scanAgents(), ",")
+	if !strings.Contains(afterEnableAgents, "claude-code") || !strings.Contains(afterEnableAgents, "codex") {
+		t.Fatalf("expected both claude-code and codex restored after install, got %q", afterEnableAgents)
 	}
 }

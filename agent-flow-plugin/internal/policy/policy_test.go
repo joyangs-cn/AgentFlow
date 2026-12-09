@@ -27,6 +27,9 @@ func TestLoadFromMissingAndSave(t *testing.T) {
 	if !p.DefaultAllowProjectBox {
 		t.Fatalf("expected DefaultAllowProjectBox=true")
 	}
+	if !p.NotificationsEnabled {
+		t.Fatalf("expected NotificationsEnabled=true")
+	}
 	if p.SessionDecisions == nil {
 		t.Fatalf("expected non-nil SessionDecisions map")
 	}
@@ -59,7 +62,7 @@ func TestLoadFromMissingAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !partial.DefaultAllowProjectBox || partial.UploadMode != ModeManual || partial.SessionDecisions == nil {
+	if !partial.DefaultAllowProjectBox || !partial.NotificationsEnabled || partial.UploadMode != ModeManual || partial.SessionDecisions == nil {
 		t.Fatalf("unexpected partial load: %+v", partial)
 	}
 }
@@ -67,18 +70,19 @@ func TestLoadFromMissingAndSave(t *testing.T) {
 func TestEnsureFrontendInitialized(t *testing.T) {
 	homeDir := t.TempDir()
 
-	// Missing policy -> initializes with FrontendEnabled=true, ModeAsk, DefaultAllowProjectBox=true, AutoStart=true.
+	// Missing policy -> initializes with FrontendEnabled=true, ModeAuto, DefaultAllowProjectBox=true, NotificationsEnabled=true, AutoStart=true.
 	p, err := EnsureFrontendInitialized(homeDir)
 	if err != nil {
 		t.Fatalf("EnsureFrontendInitialized failed: %v", err)
 	}
-	if !p.FrontendEnabled || p.UploadMode != ModeAsk || !p.DefaultAllowProjectBox || !p.AutoStart {
+	if !p.FrontendEnabled || p.UploadMode != ModeAuto || !p.DefaultAllowProjectBox || !p.NotificationsEnabled || !p.AutoStart {
 		t.Fatalf("unexpected initialized policy: %+v", p)
 	}
 
-	// User switches to ModeAuto and explicitly disables AutoStart -> subsequent EnsureFrontendInitialized preserves it.
-	p.UploadMode = ModeAuto
+	// User switches to ModeAsk, disables NotificationsEnabled and AutoStart -> subsequent EnsureFrontendInitialized preserves it.
+	p.UploadMode = ModeAsk
 	p.DefaultAllowProjectBox = false
+	p.NotificationsEnabled = false
 	p.AutoStart = false
 	p.AutoStartConfigured = true
 	if err := Save(homeDir, p); err != nil {
@@ -88,11 +92,11 @@ func TestEnsureFrontendInitialized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p2.UploadMode != ModeAuto || p2.DefaultAllowProjectBox || p2.AutoStart || !p2.AutoStartConfigured {
+	if p2.UploadMode != ModeAsk || p2.DefaultAllowProjectBox || p2.NotificationsEnabled || p2.AutoStart || !p2.AutoStartConfigured {
 		t.Fatalf("expected existing enabled policy preserved, got %+v", p2)
 	}
 
-	// Disabled policy -> re-enables with ModeAsk.
+	// Disabled policy -> re-enables with ModeAuto and NotificationsEnabled=true.
 	p2.FrontendEnabled = false
 	if err := Save(homeDir, p2); err != nil {
 		t.Fatal(err)
@@ -101,8 +105,18 @@ func TestEnsureFrontendInitialized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !p3.FrontendEnabled || p3.UploadMode != ModeAsk || !p3.DefaultAllowProjectBox {
-		t.Fatalf("expected disabled policy reset to frontend ask defaults, got %+v", p3)
+	if !p3.FrontendEnabled || p3.UploadMode != ModeAuto || !p3.DefaultAllowProjectBox || !p3.NotificationsEnabled {
+		t.Fatalf("expected disabled policy reset to frontend auto defaults, got %+v", p3)
+	}
+
+	// SetAgentDisabled / IsAgentDisabled normalizes case and clears cleanly.
+	SetAgentDisabled(&p3, "Antigravity", true)
+	if !p3.IsAgentDisabled("antigravity") || p3.IsAgentDisabled("claude-code") {
+		t.Fatalf("unexpected IsAgentDisabled results on %+v", p3.DisabledAgents)
+	}
+	SetAgentDisabled(&p3, "antigravity", false)
+	if p3.IsAgentDisabled("antigravity") || p3.DisabledAgents != nil {
+		t.Fatalf("expected DisabledAgents cleared, got %+v", p3.DisabledAgents)
 	}
 }
 
