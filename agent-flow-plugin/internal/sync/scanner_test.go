@@ -591,3 +591,105 @@ func TestPreviewLocalSessionClearsPlaceholdersAndFallsBackToSubagentTurns(t *tes
 		t.Fatalf("expected fallback to non-empty subagent turn, got %+v", prevSubOnly.Turns)
 	}
 }
+
+func TestScanLocalSessionsIgnoresDeniedAndDeletedStaleState(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	// 1. Legacy state with TurnCount=1 & SyncedTurns=nil, but session is marked DecisionDeny
+	wbDenyPath := filepath.Join(userHome, ".workbuddy", "projects", "Users-dev-WorkBuddy-2026-12-09-10-00-00", "wb-deny-legacy.jsonl")
+	writeFile(t, wbDenyPath, strings.Join([]string{
+		`{"type":"user","sessionId":"wb-deny-legacy","cwd":"/Users/dev/WorkBuddy/2026-12-09-10-00-00","timestamp":"2026-12-09T10:00:00Z","message":{"content":"hi"}}`,
+		`{"type":"assistant","timestamp":"2026-12-09T10:00:05Z","message":{"model":"hy4-flash","usage":{"input_tokens":100,"output_tokens":20},"content":"hello"}}`,
+	}, "\n")+"\n")
+
+	// 2. Legacy state under a project rule with DecisionDeny
+	clRuleDenyPath := filepath.Join(userHome, ".claude", "projects", "secret-dir", "cl-rule-deny.jsonl")
+	writeFile(t, clRuleDenyPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-rule-deny","cwd":"/work/secret-dir","timestamp":"2026-12-09T10:10:00Z","message":{"content":"secret prompt"}}`,
+		`{"type":"assistant","timestamp":"2026-12-09T10:10:05Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":10},"content":"secret reply"}}`,
+	}, "\n")+"\n")
+
+	// 3. Explicit SyncedTurns=0 with TurnCount=2 (held pending or denied after turn 2 parsed)
+	clZeroSyncedPath := filepath.Join(userHome, ".claude", "projects", "pending-dir", "cl-zero-synced.jsonl")
+	writeFile(t, clZeroSyncedPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-zero-synced","cwd":"/work/pending-dir","timestamp":"2026-12-09T10:20:00Z","message":{"content":"turn 1"}}`,
+		`{"type":"assistant","timestamp":"2026-12-09T10:20:05Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":10},"content":"reply 1"}}`,
+		`{"type":"user","sessionId":"cl-zero-synced","cwd":"/work/pending-dir","timestamp":"2026-12-09T10:21:00Z","message":{"content":"turn 2"}}`,
+		`{"type":"assistant","timestamp":"2026-12-09T10:21:05Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":10},"content":"reply 2"}}`,
+	}, "\n")+"\n")
+
+	// 4. Explicit SyncedTurns=1 with TurnCount=2 (partial upload, 2nd turn denied later)
+	clPartialSyncedPath := filepath.Join(userHome, ".claude", "projects", "partial-dir", "cl-partial-synced.jsonl")
+	writeFile(t, clPartialSyncedPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-partial-synced","cwd":"/work/partial-dir","timestamp":"2026-12-09T10:30:00Z","message":{"content":"t1"}}`,
+		`{"type":"assistant","timestamp":"2026-12-09T10:30:05Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":10},"content":"r1"}}`,
+		`{"type":"user","sessionId":"cl-partial-synced","cwd":"/work/partial-dir","timestamp":"2026-12-09T10:31:00Z","message":{"content":"t2"}}`,
+		`{"type":"assistant","timestamp":"2026-12-09T10:31:05Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":10},"content":"r2"}}`,
+	}, "\n")+"\n")
+
+	stStore, err := state.NewStore(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stStore.Save(model.AgentWorkBuddy, "wb-deny-legacy", state.SessionState{TurnCount: 1, TranscriptOffset: 100, TranscriptPath: wbDenyPath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stStore.Save(model.AgentClaude, "cl-rule-deny", state.SessionState{TurnCount: 1, TranscriptOffset: 100, TranscriptPath: clRuleDenyPath}); err != nil {
+		t.Fatal(err)
+	}
+	stZero := state.SessionState{TurnCount: 2, TranscriptOffset: 200, TranscriptPath: clZeroSyncedPath}
+	stZero.SetSyncedTurns(0)
+	if err := stStore.Save(model.AgentClaude, "cl-zero-synced", stZero); err != nil {
+		t.Fatal(err)
+	}
+	stPartial := state.SessionState{TurnCount: 2, TranscriptOffset: 200, TranscriptPath: clPartialSyncedPath}
+	stPartial.SetSyncedTurns(1)
+	if err := stStore.Save(model.AgentClaude, "cl-partial-synced", stPartial); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := policy.Policy{
+		FrontendEnabled: true,
+		UploadMode:      policy.ModeAsk,
+		ProjectRules: []policy.ProjectRule{
+			{Path: "/work/secret-dir", ProjectKey: "secret-dir", Decision: policy.DecisionDeny},
+		},
+		SessionDecisions: map[string]policy.SessionDecision{
+			"workbuddy:wb-deny-legacy": {SessionKey: "workbuddy:wb-deny-legacy", Decision: policy.DecisionDeny},
+		},
+	}
+	if err := policy.Save(homeDir, pol); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ScanLocalSessions(ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   config.Config{Employee: model.Employee{ID: "emp-1"}},
+		Days:     7,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("ScanLocalSessions failed: %v", err)
+	}
+
+	byKey := make(map[string]LocalSessionItem)
+	for _, s := range res.Sessions {
+		byKey[s.SessionKey] = s
+	}
+
+	if s := byKey["workbuddy:wb-deny-legacy"]; s.SyncStatus != "unsynced" || s.SyncedTurns != 0 || s.PolicyDecision != "deny" {
+		t.Fatalf("expected denied legacy workbuddy unsynced/0/deny, got %+v", s)
+	}
+	if s := byKey["claude-code:cl-rule-deny"]; s.SyncStatus != "unsynced" || s.SyncedTurns != 0 || s.PolicyDecision != "deny" {
+		t.Fatalf("expected project-denied legacy claude unsynced/0/deny, got %+v", s)
+	}
+	if s := byKey["claude-code:cl-zero-synced"]; s.SyncStatus != "unsynced" || s.SyncedTurns != 0 {
+		t.Fatalf("expected explicit SyncedTurns=0 session unsynced/0, got %+v", s)
+	}
+	if s := byKey["claude-code:cl-partial-synced"]; s.SyncStatus != "partial" || s.SyncedTurns != 1 || s.TurnCount != 2 {
+		t.Fatalf("expected explicit SyncedTurns=1 session partial 1/2, got %+v", s)
+	}
+}

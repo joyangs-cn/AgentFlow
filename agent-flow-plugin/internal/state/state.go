@@ -20,6 +20,19 @@ type SessionState struct {
 	LastCodexTotal   *model.TokenUsage `json:"last_codex_total,omitempty"`
 	LastPromptUnixMs int64             `json:"last_prompt_unix_ms,omitempty"`
 	TurnCount        int               `json:"turn_count,omitempty"`
+	SyncedTurns      *int              `json:"synced_turns,omitempty"`
+}
+
+// SetSyncedTurns records an authoritative enqueued/synced turn count, clamping negatives to zero.
+func (s *SessionState) SetSyncedTurns(n int) {
+	if s == nil {
+		return
+	}
+	if n < 0 {
+		n = 0
+	}
+	v := n
+	s.SyncedTurns = &v
 }
 
 // Store persists SessionState files in a state directory.

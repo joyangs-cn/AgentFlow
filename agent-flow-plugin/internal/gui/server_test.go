@@ -23,6 +23,7 @@ import (
 	"modelreporter/agent-flow/internal/model"
 	"modelreporter/agent-flow/internal/policy"
 	"modelreporter/agent-flow/internal/queue"
+	"modelreporter/agent-flow/internal/state"
 	"modelreporter/agent-flow/internal/tray"
 	"modelreporter/agent-flow/internal/updater"
 )
@@ -2598,5 +2599,103 @@ func TestHandleUpdateCheckAttachesReleaseNotesAndFailsOpen(t *testing.T) {
 	}
 	if _, exists := out2["release_notes"]; exists {
 		t.Fatalf("expected release_notes omitted when server returns 404, got %v", out2["release_notes"])
+	}
+}
+
+func TestExecuteHookDoesNotMarkDeniedOrPendingAsSynced(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+
+	pol := policy.Policy{
+		FrontendEnabled: true,
+		UploadMode:      policy.ModeAsk,
+		ProjectRules: []policy.ProjectRule{
+			{Path: "/work/deny-proj", ProjectKey: "deny-proj", Decision: policy.DecisionDeny},
+		},
+	}
+	if err := policy.Save(homeDir, pol); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := CLIDeps{
+		HomeDir:       homeDir,
+		UserHome:      userHome,
+		NotifyConsent: func(homeDir, sessionKey, title, projectPath string) error { return nil },
+		Now:           func() time.Time { return now },
+	}
+
+	// 1. WorkBuddy pending session in Ask mode: TurnCount=1, SyncedTurns=0
+	var outPending, errPending bytes.Buffer
+	code := ExecuteHookCommand(
+		[]string{"--agent", "workbuddy", "--event", "UserPromptSubmit"},
+		strings.NewReader(`{"session_id":"wb-pending-1","cwd":"/work/WorkBuddy/2026-12-09-14-00-00","prompt":"hi"}`),
+		&outPending,
+		&errPending,
+		deps,
+	)
+	if code != 0 {
+		t.Fatalf("ExecuteHookCommand pending exit=%d stderr=%s", code, errPending.String())
+	}
+
+	stStore, err := state.NewStore(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stPend, err := stStore.Load(model.AgentWorkBuddy, "wb-pending-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stPend.TurnCount != 1 || stPend.SyncedTurns == nil || *stPend.SyncedTurns != 0 {
+		t.Fatalf("expected pending session TurnCount=1 and *SyncedTurns=0, got %+v (ptr=%v)", stPend, stPend.SyncedTurns)
+	}
+
+	// 2. Denied project session: TurnCount=1, SyncedTurns=0
+	var outDeny, errDeny bytes.Buffer
+	code = ExecuteHookCommand(
+		[]string{"--agent", "claude-code", "--event", "UserPromptSubmit"},
+		strings.NewReader(`{"session_id":"cl-deny-1","cwd":"/work/deny-proj","prompt":"secret"}`),
+		&outDeny,
+		&errDeny,
+		deps,
+	)
+	if code != 0 {
+		t.Fatalf("ExecuteHookCommand deny exit=%d stderr=%s", code, errDeny.String())
+	}
+	stDeny, err := stStore.Load(model.AgentClaude, "cl-deny-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stDeny.TurnCount != 1 || stDeny.SyncedTurns == nil || *stDeny.SyncedTurns != 0 {
+		t.Fatalf("expected denied session TurnCount=1 and *SyncedTurns=0, got %+v", stDeny)
+	}
+
+	// 3. Resolving pending as allow updates *SyncedTurns=1, then remote delete resets *SyncedTurns=0
+	q, err := queue.New(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.ResolvePendingSession(homeDir, "workbuddy:wb-pending-1", true, "", q, now); err != nil {
+		t.Fatalf("ResolvePendingSession failed: %v", err)
+	}
+	stAllowed, err := stStore.Load(model.AgentWorkBuddy, "wb-pending-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stAllowed.SyncedTurns == nil || *stAllowed.SyncedTurns != 1 {
+		t.Fatalf("expected allowed pending session *SyncedTurns=1, got %+v", stAllowed)
+	}
+
+	srv, err := NewServer(Options{HomeDir: homeDir, Version: "0.2.20"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.markRemoteSessionsDeleted([]string{"workbuddy:wb-pending-1"})
+	stDeleted, err := stStore.Load(model.AgentWorkBuddy, "wb-pending-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stDeleted.SyncedTurns == nil || *stDeleted.SyncedTurns != 0 {
+		t.Fatalf("expected remotely deleted session *SyncedTurns reset to 0, got %+v", stDeleted)
 	}
 }

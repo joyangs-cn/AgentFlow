@@ -324,12 +324,15 @@
     return `<span class="agent-badge agent-${safe}">${escapeHtml(agentLabel(agentType))}</span>`;
   }
 
-  function syncStatusBadgeHtml(status) {
+  function syncStatusBadgeHtml(status, policyDecision = '') {
     if (status === 'synced') {
       return '<span class="badge badge-success">已同步</span>';
     }
     if (status === 'partial') {
       return '<span class="badge badge-warn">有更新</span>';
+    }
+    if (policyDecision === 'deny') {
+      return '<span class="badge badge-danger" title="该会话已被忽略或受目录忽略规则保护，不会自动上传；仍可手动同步">已忽略</span>';
     }
     return '<span class="badge badge-muted">未同步</span>';
   }
@@ -2208,14 +2211,34 @@
   function buildUnifiedSessionObject(local, remote) {
     const hasLocal = Boolean(local);
     const hasRemote = Boolean(remote);
+    const localTurnCount = Number(local?.turn_count || 0);
+    const remoteTurnCount = Number(remote?.total_events || 0);
     let syncStatus = 'unsynced';
     if (hasLocal && hasRemote) {
-      syncStatus = local.sync_status === 'partial' ? 'partial' : 'synced';
+      if (
+        local.sync_status === 'partial' ||
+        (local.sync_status === 'unsynced' && remoteTurnCount > 0 && localTurnCount > remoteTurnCount)
+      ) {
+        syncStatus = 'partial';
+      } else {
+        syncStatus = 'synced';
+      }
     } else if (!hasLocal && hasRemote) {
       syncStatus = 'synced';
     } else if (hasLocal && !hasRemote) {
       syncStatus = local.sync_status || 'unsynced';
     }
+
+    const resolvedSyncedTurns =
+      hasLocal && hasRemote
+        ? Math.min(
+            localTurnCount || remoteTurnCount,
+            Math.max(
+              Number(local?.synced_turns || 0),
+              remoteTurnCount || (syncStatus === 'synced' ? localTurnCount : 0)
+            )
+          )
+        : Number(local?.synced_turns ?? (hasRemote ? remoteTurnCount : 0));
 
     const localAct = String(local?.last_activity_at || '');
     const remoteAct = String(remote?.last_activity_at || '');
@@ -2268,7 +2291,7 @@
           : [],
       subagent_count: Number(local?.subagent_count ?? remote?.subagent_count ?? 0),
       turn_count: Number(local?.turn_count ?? remote?.total_events ?? 0),
-      synced_turns: Number(local?.synced_turns ?? (hasRemote ? (remote?.total_events ?? 0) : 0)),
+      synced_turns: resolvedSyncedTurns,
       active_share_count: Number(remote?.active_share_count || 0),
       active_link_count: Number(remote?.active_link_count || 0),
       employee_name: remote?.employee_name || '',
@@ -2548,7 +2571,7 @@
         <input type="checkbox" class="session-checkbox tree-leaf-cb" data-id="${safeUid}" ${checked ? 'checked' : ''} />
         <div class="session-main">
           <div class="session-top">
-            ${syncStatusBadgeHtml(s.sync_status)}
+            ${syncStatusBadgeHtml(s.sync_status, s.policy_decision)}
             <span class="session-title" title="${title}">${title}</span>
             ${shareCount > 0 ? `<span class="badge badge-primary">已接力 ${shareCount}</span>` : ''}
             ${linkCount > 0 ? `<span class="badge badge-info">外链 ${linkCount}</span>` : ''}
@@ -2819,7 +2842,7 @@
     return false;
   }
 
-  function resolveProjectPolicyDecision(workspacePath, projectKey, fallbackDecision) {
+  function resolveProjectPolicyDecision(workspacePath, projectKey) {
     const rules = Array.isArray(state.policy?.project_rules) ? state.policy.project_rules : [];
     const pk = String(projectKey || '').trim();
     const pkLower = pk.toLowerCase();
@@ -2848,7 +2871,7 @@
       );
       if (matched && matched.decision) return matched.decision;
     }
-    return fallbackDecision || '';
+    return '';
   }
 
   function isGenericProjectName(name) {
@@ -2930,9 +2953,7 @@
           projPath,
           workspacePath: rawWs,
           rawProjectKey: rawKey,
-          policyDecision: isSyncMode
-            ? resolveProjectPolicyDecision(rawWs, rawKey, s.policy_decision)
-            : '',
+          policyDecision: isSyncMode ? resolveProjectPolicyDecision(rawWs, rawKey) : '',
           sessions: [],
           unsyncedCount: 0,
           totalTokens: 0,
@@ -2951,13 +2972,16 @@
           projGroup.workspacePath = rawWs;
           projGroup.projPath = rawWs;
           if (isSyncMode) {
-            projGroup.policyDecision = resolveProjectPolicyDecision(rawWs, rawKey, s.policy_decision);
+            projGroup.policyDecision = resolveProjectPolicyDecision(rawWs, rawKey);
           }
         }
       }
 
       const tokens = Number(s.tokens?.total_tokens ?? s.total_tokens ?? 0);
-      const isUnsynced = isSyncMode && s.sync_status !== 'synced';
+      const isUnsynced =
+        isSyncMode &&
+        s.sync_status !== 'synced' &&
+        !(s.sync_status === 'unsynced' && s.policy_decision === 'deny');
       const lastAct = String(s.last_activity_at || '');
 
       projGroup.sessions.push(s);
@@ -3035,9 +3059,9 @@
             let policyBadge = '';
             if (isSyncMode) {
               if (pg.policyDecision === 'allow') {
-                policyBadge = '<span class="badge badge-success">允许自动同步</span>';
+                policyBadge = '<span class="badge badge-success" title="项目目录规则：允许自动同步">允许自动同步</span>';
               } else if (pg.policyDecision === 'deny') {
-                policyBadge = '<span class="badge badge-danger">一律忽略</span>';
+                policyBadge = '<span class="badge badge-danger" title="项目目录规则：一律忽略">一律忽略</span>';
               }
             }
 
@@ -3642,7 +3666,7 @@
           <div class="card" style="padding:12px;">
             <div class="row-gap" style="margin-bottom:6px;">
               ${agentBadgeHtml(sess.agent_type || s.agent_type)}
-              ${syncStatusBadgeHtml(resolvedStatus)}
+              ${syncStatusBadgeHtml(resolvedStatus, s.policy_decision)}
               ${sess.model || s.model ? `<span class="model-chip">${escapeHtml(sess.model || s.model)}</span>` : ''}
               ${s.active_share_count > 0 ? `<span class="badge badge-primary">已接力 ${s.active_share_count}</span>` : ''}
               ${s.active_link_count > 0 ? `<span class="badge badge-info">外链 ${s.active_link_count}</span>` : ''}

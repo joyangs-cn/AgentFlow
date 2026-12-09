@@ -135,6 +135,7 @@ func parseCursor(opts Options, rawEvent string, payload map[string]any, now time
 		turnID = fmt.Sprintf("turn-%d", st.TurnCount)
 	}
 	saveState(opts.StateStore, model.AgentCursor, key, st)
+	res.StateKey = key
 
 	rawMeta := map[string]any{
 		"raw_event":       rawEvent,

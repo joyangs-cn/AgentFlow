@@ -1689,6 +1689,24 @@ func (s *Server) markRemoteSessionsDeleted(sessionKeys []string) {
 	}
 	policy.MarkSessionsDeletedRemote(&pol, sessionKeys, s.now())
 	_ = policy.Save(s.homeDir, pol)
+
+	if stStore, err := state.NewStore(s.homeDir); err == nil && stStore != nil {
+		for _, sk := range sessionKeys {
+			ag, sid, ok := strings.Cut(strings.TrimSpace(sk), ":")
+			if !ok || strings.TrimSpace(ag) == "" || strings.TrimSpace(sid) == "" {
+				continue
+			}
+			agent := model.AgentType(strings.TrimSpace(ag))
+			st, loadErr := stStore.Load(agent, strings.TrimSpace(sid))
+			if loadErr != nil {
+				continue
+			}
+			if st.TurnCount > 0 || st.TranscriptOffset > 0 || st.SyncedTurns != nil {
+				st.SetSyncedTurns(0)
+				_ = stStore.Save(agent, strings.TrimSpace(sid), st)
+			}
+		}
+	}
 }
 
 func parseQueryTzOffset(q url.Values) *int {
@@ -4027,6 +4045,7 @@ func ExecuteHookCommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 			}
 		}
 
+		enqueuedAllowed := false
 		switch policy.EvaluateHookWithParent(pol, res.Event.AgentType, res.Event.SessionID, parentID, res.Event.Project.WorkspacePath, res.Event.Project.Key, now) {
 		case policy.ActionDeny:
 			// Explicitly ignored, paused, manual-only, or deleted remotely: skip upload fast.
@@ -4042,16 +4061,45 @@ func ExecuteHookCommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 		case policy.ActionAllow:
 			if q, qErr := queue.New(deps.HomeDir); qErr == nil {
 				if _, enqErr := q.Enqueue(*res.Event); enqErr == nil {
+					enqueuedAllowed = true
 					if deps.SpawnFlush != nil {
 						_ = deps.SpawnFlush("")
 					}
 				}
 			}
 		}
+		stKey := strings.TrimSpace(res.StateKey)
+		if stKey == "" {
+			stKey = parser.StateKey(res.Event.SessionID, "")
+		}
+		recordHookSyncedTurns(stStore, res.Event.AgentType, stKey, enqueuedAllowed)
 	}
 
 	fmt.Fprintln(stdout, outJSON)
 	return 0
+}
+
+func recordHookSyncedTurns(stStore *state.Store, agent model.AgentType, stateKey string, enqueued bool) {
+	if stStore == nil || strings.TrimSpace(stateKey) == "" {
+		return
+	}
+	st, err := stStore.Load(agent, stateKey)
+	if err != nil {
+		return
+	}
+	if enqueued {
+		synced := st.TurnCount
+		if synced < 1 {
+			synced = 1
+		}
+		st.SetSyncedTurns(synced)
+		_ = stStore.Save(agent, stateKey, st)
+		return
+	}
+	if st.SyncedTurns == nil {
+		st.SetSyncedTurns(0)
+		_ = stStore.Save(agent, stateKey, st)
+	}
 }
 
 // ExecuteFlushCommand runs the `flush` subcommand.

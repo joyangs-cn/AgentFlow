@@ -50,6 +50,7 @@ type ParseResult struct {
 	Event      *model.Event
 	Emit       bool
 	StdoutJSON string
+	StateKey   string
 }
 
 // StripBOM removes a leading UTF-8 byte order mark if present.

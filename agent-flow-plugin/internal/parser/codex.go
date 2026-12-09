@@ -191,6 +191,7 @@ func parseCodex(opts Options, rawEvent string, payload map[string]any, now time.
 		turnID = fmt.Sprintf("turn-%d", st.TurnCount)
 	}
 	saveState(opts.StateStore, model.AgentCodex, key, st)
+	res.StateKey = key
 
 	rawMeta := map[string]any{
 		"raw_event":       rawEvent,

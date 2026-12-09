@@ -18,6 +18,7 @@ import (
 	"modelreporter/agent-flow/internal/model"
 	"modelreporter/agent-flow/internal/queue"
 	"modelreporter/agent-flow/internal/redact"
+	"modelreporter/agent-flow/internal/state"
 )
 
 const (
@@ -450,6 +451,34 @@ func ResolvePendingSession(homeDir, sessionKey string, allowSession bool, projec
 
 	if err := os.RemoveAll(sessDir); err != nil {
 		return enqueued, err
+	}
+
+	if sid := strings.TrimSpace(ps.SessionID); sid != "" {
+		if stStore, stErr := state.NewStore(homeDir); stErr == nil && stStore != nil {
+			st, loadErr := stStore.Load(ps.AgentType, sid)
+			if loadErr == nil {
+				if allowSession && enqueued > 0 {
+					turnCompletes := 0
+					for _, ev := range events {
+						if ev.HookEvent == model.EventTurnComplete {
+							turnCompletes++
+						}
+					}
+					synced := st.TurnCount
+					if turnCompletes > synced {
+						synced = turnCompletes
+					}
+					if synced < 1 {
+						synced = 1
+					}
+					st.SetSyncedTurns(synced)
+					_ = stStore.Save(ps.AgentType, sid, st)
+				} else if !allowSession && st.SyncedTurns == nil {
+					st.SetSyncedTurns(0)
+					_ = stStore.Save(ps.AgentType, sid, st)
+				}
+			}
+		}
 	}
 	return enqueued, nil
 }

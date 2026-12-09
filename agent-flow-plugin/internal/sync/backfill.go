@@ -209,6 +209,7 @@ func advanceSessionState(stStore *state.Store, agent model.AgentType, sessionID,
 	if turnCount > existing.TurnCount {
 		existing.TurnCount = turnCount
 	}
+	existing.SetSyncedTurns(existing.TurnCount)
 	if lastCodexTotal != nil {
 		existing.LastCodexTotal = lastCodexTotal
 	}

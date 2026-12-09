@@ -731,7 +731,22 @@ func (w *codexWatcher) emitTurnComplete(
 	ev := w.buildEvent(tf, model.EventTurnComplete, turnTokens, cfg, pol, codexMeta, now)
 	action := policy.EvaluateHookWithParent(pol, ev.AgentType, ev.SessionID, tf.parentThreadID, ev.Project.WorkspacePath, ev.Project.Key, now)
 
-	// Keep incremental parser state in sync so backfill/hooks never duplicate this turn.
+	enqueued := false
+	switch action {
+	case policy.ActionHoldPending:
+		if ps, shouldPrompt, err := policy.StagePendingEvent(w.srv.homeDir, ev, now); err == nil && shouldPrompt {
+			_ = policy.MarkPendingPrompted(w.srv.homeDir, ps.SessionKey, now)
+			w.srv.triggerLocalConsent(ps.SessionKey, ps.Title, ps.WorkspacePath)
+		}
+	case policy.ActionAllow:
+		if q != nil {
+			if _, err := q.Enqueue(ev); err == nil {
+				enqueued = true
+			}
+		}
+	}
+
+	// Keep incremental parser state and synced turns aligned with policy action.
 	if stStore != nil {
 		stateKey := parser.StateKey(tf.sessionID, tf.path)
 		st, _ := stStore.Load(model.AgentCodex, stateKey)
@@ -746,22 +761,16 @@ func (w *codexWatcher) emitTurnComplete(
 			copied := *tf.latestTotal
 			st.LastCodexTotal = &copied
 		}
+		if enqueued {
+			synced := st.TurnCount
+			if synced < 1 {
+				synced = 1
+			}
+			st.SetSyncedTurns(synced)
+		} else if st.SyncedTurns == nil {
+			st.SetSyncedTurns(0)
+		}
 		_ = stStore.Save(model.AgentCodex, stateKey, st)
 	}
-
-	switch action {
-	case policy.ActionHoldPending:
-		if ps, shouldPrompt, err := policy.StagePendingEvent(w.srv.homeDir, ev, now); err == nil && shouldPrompt {
-			_ = policy.MarkPendingPrompted(w.srv.homeDir, ps.SessionKey, now)
-			w.srv.triggerLocalConsent(ps.SessionKey, ps.Title, ps.WorkspacePath)
-		}
-		return false
-	case policy.ActionAllow:
-		if q != nil {
-			if _, err := q.Enqueue(ev); err == nil {
-				return true
-			}
-		}
-	}
-	return false
+	return enqueued
 }

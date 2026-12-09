@@ -475,15 +475,25 @@ func computeSourceSyncedTurns(
 	transcriptPath string,
 	fileSize int64,
 	turnCount int,
-) int {
+) (int, bool) {
 	if stStore == nil || turnCount <= 0 {
-		return 0
+		return 0, false
 	}
 	sk := parser.StateKey(rawSessionID, transcriptPath)
 	if sk == "" {
-		return 0
+		return 0, false
 	}
 	st, _ := stStore.Load(agent, sk)
+	if st.SyncedTurns != nil {
+		synced := *st.SyncedTurns
+		if synced < 0 {
+			synced = 0
+		}
+		if synced > turnCount {
+			synced = turnCount
+		}
+		return synced, true
+	}
 	synced := 0
 	if st.TurnCount > 0 {
 		synced = st.TurnCount
@@ -493,7 +503,7 @@ func computeSourceSyncedTurns(
 	if synced > turnCount {
 		synced = turnCount
 	}
-	return synced
+	return synced, false
 }
 
 func parseEventTimestamp(ev model.Event) time.Time {
@@ -519,6 +529,7 @@ func mergeSessionGroup(
 	seenEventUIDs := make(map[string]bool)
 	var mergedEvents []model.Event
 	var totalSyncedTurns int
+	var anyExplicitSynced bool
 	var primaryTranscriptPath string
 	var primaryFileSize int64
 	var lastCodexTotal *model.TokenUsage
@@ -535,8 +546,11 @@ func mergeSessionGroup(
 			primaryFileSize = raw.FileSize
 		}
 
-		synced := computeSourceSyncedTurns(stStore, agent, raw.RawSessionID, raw.TranscriptPath, raw.FileSize, len(raw.Events))
+		synced, explicit := computeSourceSyncedTurns(stStore, agent, raw.RawSessionID, raw.TranscriptPath, raw.FileSize, len(raw.Events))
 		totalSyncedTurns += synced
+		if explicit {
+			anyExplicitSynced = true
+		}
 
 		sources = append(sources, sessionSource{
 			RawSessionID:   raw.RawSessionID,
@@ -587,6 +601,7 @@ func mergeSessionGroup(
 		mergedEvents,
 		primaryTranscriptPath,
 		totalSyncedTurns,
+		anyExplicitSynced,
 		len(seenChildIDs),
 		pol,
 	)
@@ -607,6 +622,7 @@ func buildLocalSessionItem(
 	events []model.Event,
 	transcriptPath string,
 	syncedTurns int,
+	explicitSynced bool,
 	subagentCount int,
 	pol policy.Policy,
 ) LocalSessionItem {
@@ -729,6 +745,21 @@ func buildLocalSessionItem(
 	}
 
 	turnCount := len(events)
+	policyDecision := resolvePolicyDecision(pol, key, proj)
+	var (
+		sd    policy.SessionDecision
+		hasSD bool
+	)
+	if pol.SessionDecisions != nil {
+		sd, hasSD = pol.SessionDecisions[key]
+	}
+	if hasSD && sd.DeletedRemote {
+		syncedTurns = 0
+	} else if !explicitSynced && ((hasSD && sd.Decision == policy.DecisionDeny) || policyDecision == string(policy.DecisionDeny)) {
+		// Guard legacy state files where hook parser recorded TurnCount before policy deny took effect.
+		syncedTurns = 0
+	}
+
 	if syncedTurns > turnCount {
 		syncedTurns = turnCount
 	}
@@ -742,8 +773,6 @@ func buildLocalSessionItem(
 	} else if turnCount > 0 && syncedTurns >= turnCount {
 		syncStatus = "synced"
 	}
-
-	policyDecision := resolvePolicyDecision(pol, key, proj)
 
 	return LocalSessionItem{
 		SessionKey:      key,

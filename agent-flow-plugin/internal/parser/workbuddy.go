@@ -204,6 +204,7 @@ func parseWorkBuddy(opts Options, rawEvent string, payload map[string]any, now t
 		turnID = fmt.Sprintf("turn-%d", st.TurnCount)
 	}
 	saveState(opts.StateStore, model.AgentWorkBuddy, key, st)
+	res.StateKey = key
 
 	rawMeta := map[string]any{
 		"raw_event":       rawEvent,
