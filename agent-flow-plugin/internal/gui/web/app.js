@@ -170,8 +170,9 @@
       dismissed: false,
       autoPrompted: false,
       autoCompletedSent: false,
-      mode: 'ask',
-      autostartDirty: false,
+      showServerEdit: false,
+      showExchange: false,
+      exchanging: false,
     },
     serverConfig: {
       setDirty: false,
@@ -541,15 +542,10 @@
       if (obHint) obHint.classList.add('is-hidden');
       if (payload.success === false) {
         showToast(payload.error || '浏览器授权登录失败', 'error');
+        refreshStatusAndPending({ refresh: true });
       } else {
-        showToast('服务端账号授权成功', 'success');
+        handleAuthCompleted(payload.connected_agents);
       }
-      refreshStatusAndPending({ refresh: true }).then(() => {
-        if (payload.success !== false) {
-          if (state.activeTab === 'relay') loadRelayTab();
-          else if (state.activeTab === 'sessions') loadUnifiedSessions();
-        }
-      });
     });
 
     es.addEventListener('open_window', (ev) => {
@@ -958,7 +954,7 @@
     renderOverviewSetupBanner();
     syncOnboardingModalState();
     maybeAutoOpenOnboarding();
-    if (isAccountLoggedIn(st) && getInstalledHooksCount(st) > 0 && !state.policy?.onboarding_completed) {
+    if (isAccountLoggedIn(st) && !state.policy?.onboarding_completed) {
       markOnboardingCompleted();
     }
     refreshRelayUnreadBadge();
@@ -988,7 +984,7 @@
   }
 
   function isSetupNeeded(st = state.status) {
-    return !isAccountLoggedIn(st) || getInstalledHooksCount(st) === 0;
+    return !isAccountLoggedIn(st);
   }
 
   async function markOnboardingCompleted() {
@@ -1015,19 +1011,13 @@
   function renderOverviewSetupBanner() {
     const banner = qs('ov-setup-banner');
     if (!banner || !state.status) return;
-    const loggedIn = isAccountLoggedIn();
-    const hooksCount = getInstalledHooksCount();
-    const needsSetup = !loggedIn || hooksCount === 0;
+    const needsSetup = !isAccountLoggedIn();
     banner.classList.toggle('is-hidden', !needsSetup);
     if (!needsSetup) return;
 
-    const missing = [];
-    if (!loggedIn) missing.push('登录团队账号');
-    if (hooksCount === 0) missing.push('连接至少一个 AI 工具');
-
-    qs('ov-setup-banner-title').textContent = `还需完成：${missing.join(' + ')}`;
+    qs('ov-setup-banner-title').textContent = '尚未完成团队账号登录';
     qs('ov-setup-banner-desc').textContent =
-      '完成连接配置后即可自动/按需同步多端 AI 对话；关闭窗口时程序会常驻顶部状态栏 / 右下角托盘。';
+      '登录后将自动扫描连接本机已安装的 AI 工具，并默认开启本地脱敏自动同步。';
   }
 
   function getHookTargetInfo(target) {
@@ -1052,19 +1042,53 @@
     }
   }
 
+  function handleAuthCompleted(connectedAgents, { alreadyAuthenticated = false } = {}) {
+    const list = Array.isArray(connectedAgents) ? connectedAgents.filter(Boolean) : [];
+    const backdrop = qs('onboarding-backdrop');
+    if (backdrop && !backdrop.classList.contains('is-hidden')) {
+      closeOnboardingModal(true);
+    }
+    if (qs('ob-exchange-code-input')) qs('ob-exchange-code-input').value = '';
+    setServerUrlHint(qs('ob-exchange-error'), '', '');
+    qs('ob-login-pending-hint')?.classList.add('is-hidden');
+    qs('set-login-pending-banner')?.classList.add('is-hidden');
+
+    if (alreadyAuthenticated) {
+      showToast('已确认授权并完成登录', 'success');
+    } else if (list.length > 0) {
+      showToast(`授权成功，已自动连接 ${list.length} 个 AI 工具`, 'success');
+    } else {
+      showToast('团队账号授权成功', 'success');
+    }
+
+    refreshStatusAndPending({ refresh: true }).then(() => {
+      state.sessions.loaded = false;
+      loadOverview7dStats();
+      if (state.activeTab === 'relay') loadRelayTab();
+      else if (state.activeTab === 'sessions') loadUnifiedSessions();
+      else if (state.activeTab === 'overview') loadOverviewAnalytics();
+    });
+  }
+
   function syncOnboardingModalState() {
     const st = state.status;
     if (!st) return;
 
     const loggedIn = isAccountLoggedIn(st);
-    const hooks = Array.isArray(st.hook_targets) ? st.hook_targets : [];
-    const totalHooks = hooks.length || AGENTS.length;
-    const installedCount = hooks.filter((h) => h.installed).length;
+    const serverDisplay = qs('ob-server-url-display');
+    if (serverDisplay) {
+      serverDisplay.textContent = st.server_url || st.default_server_url || 'https://agent-reporter.modelpk.cn';
+    }
 
     const s1Badge = qs('ob-step1-badge');
     if (s1Badge) {
       s1Badge.className = `badge ${loggedIn ? 'badge-success' : 'badge-warn'}`;
       s1Badge.textContent = loggedIn ? '✓ 已授权' : '待授权';
+    }
+
+    const loginBtn = qs('ob-browser-login-btn');
+    if (loginBtn) {
+      loginBtn.textContent = loggedIn ? '重新通过浏览器授权 / 切换账号' : '打开浏览器一键授权登录';
     }
 
     const summaryEl = qs('ob-login-account-summary');
@@ -1073,7 +1097,7 @@
         qs('ob-login-pending-hint')?.classList.add('is-hidden');
         const empName = st.employee?.name || st.auth_me?.user?.display_name || '';
         const orgName = st.org || st.auth_me?.user?.enterprise_id || '';
-        summaryEl.textContent = `已授权：${empName || '团队账号'}${orgName ? ` (${orgName})` : ''} · ${st.server_url || ''}`;
+        summaryEl.textContent = `当前已授权：${empName || '团队账号'}${orgName ? ` (${orgName})` : ''}`;
         summaryEl.classList.remove('is-hidden');
       } else {
         summaryEl.textContent = '';
@@ -1081,65 +1105,18 @@
       }
     }
 
-    const s2Badge = qs('ob-step2-badge');
-    if (s2Badge) {
-      s2Badge.className = `badge ${installedCount > 0 ? 'badge-success' : 'badge-muted'}`;
-      s2Badge.textContent = `${installedCount} / ${totalHooks} 已连接`;
-    }
-
-    const hooksById = new Map(hooks.map((h) => [h.target, h]));
-    const checklistEl = qs('ob-hooks-checklist');
-    if (checklistEl) {
-      checklistEl.innerHTML = AGENTS.map((agent) => {
-        const info = hooksById.get(agent.id) || {};
-        const installed = Boolean(info.installed);
-        const detected = Boolean(info.detected || installed);
-        const statusClass = installed ? 'badge-success' : detected ? 'badge-primary' : 'badge-muted';
-        const statusText = installed ? '已连接' : detected ? '已检测' : '未检测';
-        return `
-          <div class="ob-hook-item">
-            <span class="ob-hook-item-left" style="flex-wrap:wrap;">
-              <span>${escapeHtml(agent.label)}</span>
-              ${info.variant ? `<span class="chip-muted" style="font-size:10.5px;padding:1px 6px;border-radius:999px;">${escapeHtml(info.variant)}</span>` : ''}
-              <span class="badge ${statusClass}">${statusText}</span>
-            </span>
-            <div class="row-gap" style="gap:6px;flex-shrink:0;">
-              <button type="button" class="btn btn-ghost btn-xs" data-config-agent-path="${escapeHtml(agent.id)}" title="指定应用或配置位置">${detected ? '位置' : '指定位置'}</button>
-              <label class="ui-switch" aria-label="切换 ${escapeHtml(agent.label)} 连接">
-                <input type="checkbox" data-ob-hook-switch="${escapeHtml(agent.id)}" ${installed ? 'checked' : ''} />
-                <span class="ui-switch-slider"></span>
-              </label>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    const ind1 = qs('ob-ind-1');
-    const ind2 = qs('ob-ind-2');
-    const ind3 = qs('ob-ind-3');
-    if (ind1 && ind2 && ind3) {
-      ind1.className = `ob-step-pill ${loggedIn ? 'is-done' : 'is-active'}`;
-      ind2.className = `ob-step-pill ${installedCount > 0 ? 'is-done' : loggedIn ? 'is-active' : ''}`;
-      ind3.className = `ob-step-pill ${loggedIn && installedCount > 0 ? 'is-active' : ''}`;
-    }
-
-    document.querySelectorAll('.ob-mode-btn').forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset.obMode === state.onboarding.mode);
-    });
-
-    const autostartToggle = qs('ob-autostart-toggle');
-    if (autostartToggle && !state.onboarding.autostartDirty) {
-      autostartToggle.checked = Boolean(st.autostart ?? state.policy?.auto_start ?? true);
-    }
+    qs('ob-server-edit-row')?.classList.toggle('is-hidden', !state.onboarding.showServerEdit);
+    qs('ob-exchange-wrap')?.classList.toggle('is-hidden', !state.onboarding.showExchange);
 
     syncServerUrlInputs(st, false);
   }
 
   function openOnboardingModal() {
-    state.onboarding.mode = state.policy?.upload_mode || 'ask';
-    state.onboarding.autostartDirty = false;
     state.serverConfig.obDirty = false;
+    state.onboarding.showServerEdit = false;
+    state.onboarding.showExchange = false;
+    state.onboarding.exchanging = false;
+    setServerUrlHint(qs('ob-exchange-error'), '', '');
     syncOnboardingModalState();
     syncServerUrlInputs(state.status, true);
     const backdrop = qs('onboarding-backdrop');
@@ -1158,6 +1135,48 @@
     if (backdrop) {
       backdrop.classList.add('is-hidden');
       backdrop.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  async function submitOnboardingExchangeCode() {
+    if (state.onboarding.exchanging) return;
+    const inputEl = qs('ob-exchange-code-input');
+    const errEl = qs('ob-exchange-error');
+    const btnEl = qs('ob-exchange-code-btn');
+    const rawCode = String(inputEl?.value || '').trim();
+    if (!rawCode) {
+      setServerUrlHint(errEl, '请输入网页授权成功后显示的授权码', 'error');
+      inputEl?.focus();
+      return;
+    }
+
+    state.onboarding.exchanging = true;
+    setServerUrlHint(errEl, '', '');
+    const origText = btnEl ? btnEl.textContent : '确认授权';
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '验证中...';
+    }
+    try {
+      const serverUrl = qs('ob-server-url-input')?.value?.trim() || '';
+      const res = await apiFetch('/api/local/auth/exchange', {
+        method: 'POST',
+        body: {
+          exchange_code: rawCode,
+          ...(serverUrl ? { server_url: serverUrl } : {}),
+        },
+      });
+      handleAuthCompleted(res?.connected_agents, {
+        alreadyAuthenticated: Boolean(res?.already_authenticated),
+      });
+    } catch (err) {
+      setServerUrlHint(errEl, err.message || '授权码验证失败，请核对后重试', 'error');
+    } finally {
+      state.onboarding.exchanging = false;
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = origText;
+      }
     }
   }
 
@@ -1252,6 +1271,11 @@
       const savedUrl = String(res?.config?.server_url || '');
       if (qs('set-server-url-input')) qs('set-server-url-input').value = savedUrl;
       if (qs('ob-server-url-input')) qs('ob-server-url-input').value = savedUrl;
+      if (qs('ob-server-url-display')) qs('ob-server-url-display').textContent = savedUrl || 'https://agent-reporter.modelpk.cn';
+      if (state.onboarding.showServerEdit) {
+        state.onboarding.showServerEdit = false;
+        qs('ob-server-edit-row')?.classList.add('is-hidden');
+      }
 
       const verSuffix = res?.server_version ? ` (v${res.server_version})` : '';
       if (res?.server_reachable) {
@@ -7098,6 +7122,17 @@
     qs('ov-setup-wizard-btn')?.addEventListener('click', openOnboardingModal);
 
     qs('ob-close-btn')?.addEventListener('click', () => closeOnboardingModal(true));
+    qs('ob-edit-server-btn')?.addEventListener('click', () => {
+      state.onboarding.showServerEdit = !state.onboarding.showServerEdit;
+      syncOnboardingModalState();
+      if (state.onboarding.showServerEdit) {
+        qs('ob-server-url-input')?.focus();
+      }
+    });
+    qs('ob-cancel-server-btn')?.addEventListener('click', () => {
+      state.onboarding.showServerEdit = false;
+      syncOnboardingModalState();
+    });
     qs('ob-server-url-input')?.addEventListener('input', () => {
       state.serverConfig.obDirty = true;
     });
@@ -7127,35 +7162,26 @@
       });
     });
     qs('ob-browser-login-btn')?.addEventListener('click', () => {
+      state.onboarding.showExchange = true;
+      qs('ob-exchange-wrap')?.classList.remove('is-hidden');
       triggerBrowserLogin(
         qs('ob-login-pending-hint'),
         qs('ob-server-url-input')?.value?.trim() || ''
       );
     });
-    qs('ob-scan-agents-btn')?.addEventListener('click', (ev) => {
-      runAgentScan(true, ev.currentTarget);
+    qs('ob-toggle-exchange-btn')?.addEventListener('click', () => {
+      state.onboarding.showExchange = !state.onboarding.showExchange;
+      qs('ob-exchange-wrap')?.classList.toggle('is-hidden', !state.onboarding.showExchange);
+      if (state.onboarding.showExchange) {
+        qs('ob-exchange-code-input')?.focus();
+      }
     });
-    qs('ob-hooks-checklist')?.addEventListener('change', (ev) => {
-      const sw = ev.target.closest('[data-ob-hook-switch]');
-      if (!sw) return;
-      toggleHookTarget(sw.dataset.obHookSwitch, sw.checked, sw);
-    });
-    qs('ob-hooks-checklist')?.addEventListener('click', (ev) => {
-      const cfgBtn = ev.target.closest('[data-config-agent-path]');
-      if (!cfgBtn) return;
-      ev.preventDefault();
-      openAgentPathDrawer(cfgBtn.dataset.configAgentPath);
-    });
-    document.querySelectorAll('.ob-mode-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.onboarding.mode = btn.dataset.obMode || 'ask';
-        syncOnboardingModalState();
-        savePolicyPatch({ upload_mode: state.onboarding.mode }, '默认同步策略已更新');
-      });
-    });
-    qs('ob-autostart-toggle')?.addEventListener('change', (ev) => {
-      state.onboarding.autostartDirty = true;
-      toggleAutostart(ev.target.checked, ev.target);
+    qs('ob-exchange-code-btn')?.addEventListener('click', submitOnboardingExchangeCode);
+    qs('ob-exchange-code-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submitOnboardingExchangeCode();
+      }
     });
 
     // Drawer & unified backdrop / Escape dismissal

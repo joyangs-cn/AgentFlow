@@ -239,14 +239,14 @@
 
         <div id="ov-setup-banner" class="setup-banner is-hidden">
           <div class="setup-banner-main">
-            <div class="setup-banner-badge">新手引导</div>
+            <div class="setup-banner-badge">快捷登录</div>
             <div>
-              <h2 id="ov-setup-banner-title" class="setup-banner-title">尚未完成团队账号与 AI 工具接入</h2>
-              <p id="ov-setup-banner-desc" class="setup-banner-desc">请先登录团队账号并连接至少一个 AI 编程助手，之后即可无感追踪与一键分享。</p>
+              <h2 id="ov-setup-banner-title" class="setup-banner-title">尚未完成团队账号登录</h2>
+              <p id="ov-setup-banner-desc" class="setup-banner-desc">登录后将自动扫描连接本机已安装的 AI 工具，并默认开启本地脱敏自动同步。</p>
             </div>
           </div>
           <div class="setup-banner-actions">
-            <button type="button" id="ov-setup-wizard-btn" class="btn btn-primary btn-sm">打开接入向导</button>
+            <button type="button" id="ov-setup-wizard-btn" class="btn btn-primary btn-sm">立即登录授权</button>
           </div>
         </div>
 
@@ -1094,12 +1094,12 @@
     </div>
   </div>
 
-  <!-- Guided Onboarding Wizard Modal -->
+  <!-- Compact 1-Step Onboarding & Browser Auth Modal -->
   <div id="onboarding-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
-    <div class="modal-panel onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+    <div class="modal-panel onboarding-modal onboarding-modal-compact" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
       <header class="onboarding-hero">
         <div class="onboarding-brand">
-          <svg class="brand-logo onboarding-logo" width="44" height="44" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+          <svg class="brand-logo onboarding-logo" width="40" height="40" viewBox="0 0 36 36" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="pcBgOnboard" x1="0" y1="0" x2="36" y2="36" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stop-color="#3B82F6"/>
@@ -1112,102 +1112,59 @@
           </svg>
           <div>
             <h2 id="onboarding-title" class="onboarding-title">欢迎使用 AgentFlow</h2>
-            <p class="onboarding-subtitle">两步完成团队账号登录与 AI 工具连接 · 关闭窗口后将常驻顶部状态栏 / 右下角托盘</p>
+            <p class="onboarding-subtitle">一步完成团队账号登录 · 自动连接本机 AI 工具并开启本地脱敏自动同步</p>
           </div>
         </div>
-        <button type="button" id="ob-close-btn" class="btn btn-ghost btn-sm" aria-label="关闭接入向导">✕</button>
+        <button type="button" id="ob-close-btn" class="btn btn-ghost btn-sm" aria-label="关闭登录引导">✕</button>
       </header>
 
-      <div class="ob-steps-indicator" aria-label="配置步骤">
-        <div id="ob-ind-1" class="ob-step-pill is-active">
-          <span class="ob-step-num">1</span>
-          <span>登录团队账号</span>
-        </div>
-        <div class="ob-step-sep"></div>
-        <div id="ob-ind-2" class="ob-step-pill">
-          <span class="ob-step-num">2</span>
-          <span>连接 AI 工具</span>
-        </div>
-        <div class="ob-step-sep"></div>
-        <div id="ob-ind-3" class="ob-step-pill">
-          <span class="ob-step-num">3</span>
-          <span>同步策略</span>
-        </div>
-      </div>
-
       <div class="modal-body onboarding-body">
-        <!-- Step 1: Browser Auth Only -->
         <section class="ob-step-card">
-          <div class="ob-step-head">
-            <div>
-              <h3 class="ob-step-title">第 1 步 · 登录团队账号</h3>
-              <p class="ob-step-desc">通过默认浏览器一键完成身份授权，凭证安全保存至本地。</p>
+          <div class="ob-compact-server-bar">
+            <div class="ob-compact-server-meta">
+              <span class="muted-text">服务端：</span>
+              <strong id="ob-server-url-display" class="mono">https://agent-reporter.modelpk.cn</strong>
             </div>
-            <span id="ob-step1-badge" class="badge badge-warn">待授权</span>
+            <div class="row-gap">
+              <span id="ob-step1-badge" class="badge badge-warn">待授权</span>
+              <button type="button" id="ob-edit-server-btn" class="btn btn-ghost btn-xs">修改</button>
+            </div>
           </div>
-          <div class="ob-server-row">
-            <label class="field-label" for="ob-server-url-input">远端服务地址（私有部署可修改）</label>
+
+          <div id="ob-server-edit-row" class="ob-server-edit-row is-hidden">
             <div class="ob-server-input-group">
               <input type="url" id="ob-server-url-input" class="input input-sm mono flex-1" placeholder="https://agent-reporter.modelpk.cn" aria-label="远端服务地址" />
               <button type="button" id="ob-save-server-btn" class="btn btn-secondary btn-sm">保存并测试</button>
-              <button type="button" id="ob-reset-server-btn" class="btn btn-ghost btn-sm">恢复默认</button>
+              <button type="button" id="ob-reset-server-btn" class="btn btn-ghost btn-sm">默认</button>
+              <button type="button" id="ob-cancel-server-btn" class="btn btn-ghost btn-sm">收起</button>
             </div>
-            <div id="ob-server-url-hint" class="server-url-hint is-hidden"></div>
           </div>
-          <div class="ob-login-row">
-            <button type="button" id="ob-browser-login-btn" class="btn btn-primary btn-sm">打开浏览器一键授权</button>
-            <span class="muted-text">将在默认浏览器打开团队登录页面</span>
-          </div>
-          <div id="ob-login-pending-hint" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;">
-            <span>浏览器授权页面已打开，请在网页中确认登录后等待自动完成...</span>
-          </div>
+          <div id="ob-server-url-hint" class="server-url-hint is-hidden"></div>
+
           <div id="ob-login-account-summary" class="ob-account-summary is-hidden"></div>
-        </section>
 
-        <!-- Step 2: Agent Connections -->
-        <section class="ob-step-card">
-          <div class="ob-step-head">
-            <div>
-              <h3 class="ob-step-title">第 2 步 · 检测并连接本地 AI 工具</h3>
-              <p class="ob-step-desc">已自动检测本机安装的 AI 工具，开启开关即可连接；若使用国际版或自定义目录，可全盘扫描或手动指定位置。</p>
-            </div>
-            <div class="row-gap">
-              <button type="button" id="ob-scan-agents-btn" class="btn btn-ghost btn-xs">全盘扫描</button>
-              <span id="ob-step2-badge" class="badge badge-muted">0 / 5 已连接</span>
-            </div>
+          <div class="ob-primary-login-wrap">
+            <button type="button" id="ob-browser-login-btn" class="btn btn-primary" style="width:100%;">打开浏览器一键授权登录</button>
           </div>
-          <div id="ob-hooks-checklist" class="ob-hooks-grid"></div>
-        </section>
 
-        <!-- Step 3: Policy & Autostart (instant save) -->
-        <section class="ob-step-card">
-          <div class="ob-step-head">
-            <div>
-              <h3 class="ob-step-title">第 3 步 · 默认同步策略与后台驻留</h3>
-              <p class="ob-step-desc">点击策略卡片或开关立即生效，随时可在「设置」中调整。</p>
+          <div id="ob-login-pending-hint" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;">
+            <span>浏览器授权页面已打开，请在网页完成登录；授权后将自动跳回并关闭本窗口，若未自动跳转可将网页授权码粘贴下方：</span>
+          </div>
+
+          <div class="ob-exchange-box">
+            <div class="ob-exchange-toggle-row">
+              <button type="button" id="ob-toggle-exchange-btn" class="btn btn-ghost btn-xs">已有网页授权码？手动输入</button>
+            </div>
+            <div id="ob-exchange-wrap" class="ob-exchange-wrap is-hidden">
+              <div class="ob-exchange-input-row">
+                <input type="text" id="ob-exchange-code-input" class="input input-sm mono flex-1" placeholder="粘贴网页授权码，例如 AF-XXXX-XXXX" autocomplete="off" spellcheck="false" aria-label="网页一次性授权码" />
+                <button type="button" id="ob-exchange-code-btn" class="btn btn-primary btn-sm">确认授权</button>
+              </div>
+              <div id="ob-exchange-error" class="server-url-hint is-error is-hidden"></div>
             </div>
           </div>
-          <div class="ob-mode-grid" role="group" aria-label="向导默认上传策略">
-            <button type="button" class="ob-mode-btn is-active" data-ob-mode="ask">
-              <strong>每次询问（推荐）</strong>
-              <span>新项目首条会话弹窗确认，勾选信任后自动同步</span>
-            </button>
-            <button type="button" class="ob-mode-btn" data-ob-mode="auto">
-              <strong>自动同步</strong>
-              <span>除显式忽略的项目外，对话结束自动脱敏上报</span>
-            </button>
-            <button type="button" class="ob-mode-btn" data-ob-mode="manual">
-              <strong>仅手动</strong>
-              <span>不自动弹窗或上报，仅通过历史扫描手动选择</span>
-            </button>
-          </div>
-          <div class="row-between ob-autostart-row">
-            <span>开机自动启动并在顶部状态栏 / 右下角托盘静默驻留</span>
-            <label class="ui-switch" aria-label="开机自动启动并在后台驻留">
-              <input type="checkbox" id="ob-autostart-toggle" checked />
-              <span class="ui-switch-slider"></span>
-            </label>
-          </div>
+
+          <p class="ob-quiet-note">默认启用本地敏感词脱敏、自动同步与后台托盘驻留，随时可在「设置」调整或忽略单个项目。</p>
         </section>
       </div>
     </div>

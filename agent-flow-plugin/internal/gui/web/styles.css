@@ -1737,6 +1737,65 @@ body.mode-consent {
   border-radius: var(--radius-lg);
 }
 
+.onboarding-modal-compact {
+  width: min(520px, 100%);
+}
+
+.ob-compact-server-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.ob-compact-server-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-server-edit-row {
+  margin-top: 8px;
+}
+
+.ob-primary-login-wrap {
+  margin-top: 12px;
+}
+
+.ob-exchange-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.ob-exchange-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ob-exchange-wrap {
+  margin-top: 8px;
+}
+
+.ob-exchange-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ob-quiet-note {
+  margin: 12px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 .onboarding-hero {
   display: flex;
   align-items: flex-start;

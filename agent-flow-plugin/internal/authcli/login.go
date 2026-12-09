@@ -36,6 +36,9 @@ type Result struct {
 	UserCode       string
 }
 
+// ErrAuthCodeConsumed indicates a short-lived exchange code was already consumed.
+var ErrAuthCodeConsumed = errors.New("该授权码已被使用")
+
 type startResponse struct {
 	RequestID      string `json:"request_id"`
 	PollSecret     string `json:"poll_secret"`
@@ -160,38 +163,7 @@ func Login(ctx context.Context, opts Options) (Result, error) {
 			case "pending":
 				continue
 			case "approved":
-				if pr.Config == nil || strings.TrimSpace(pr.Config.APIKey) == "" {
-					return Result{}, errors.New("server approved login without an api_key")
-				}
-				merged := opts.ExistingCfg
-				merged.ServerURL = strings.TrimRight(strings.TrimSpace(pr.Config.ServerURL), "/")
-				if merged.ServerURL == "" {
-					merged.ServerURL = serverURL
-				}
-				merged.APIKey = strings.TrimSpace(pr.Config.APIKey)
-				if strings.TrimSpace(pr.Config.Org) != "" {
-					merged.Org = strings.TrimSpace(pr.Config.Org)
-				}
-				if strings.TrimSpace(pr.Config.Employee.ID) != "" {
-					merged.Employee.ID = strings.TrimSpace(pr.Config.Employee.ID)
-				}
-				if strings.TrimSpace(pr.Config.Employee.Name) != "" {
-					merged.Employee.Name = strings.TrimSpace(pr.Config.Employee.Name)
-				}
-				if strings.TrimSpace(pr.Config.Employee.Email) != "" {
-					merged.Employee.Email = strings.TrimSpace(pr.Config.Employee.Email)
-				}
-				if strings.TrimSpace(pr.Config.Employee.Department) != "" {
-					merged.Employee.Department = strings.TrimSpace(pr.Config.Employee.Department)
-				}
-				if merged.Org != "" && merged.Employee.Org == "" {
-					merged.Employee.Org = merged.Org
-				}
-				return Result{
-					Config:         merged,
-					EnterpriseName: pr.Config.EnterpriseName,
-					UserCode:       started.UserCode,
-				}, nil
+				return mergeAuthConfig(opts.ExistingCfg, serverURL, &pr, started.UserCode)
 			case "expired":
 				return Result{}, errors.New("login request expired; please run 'agent-flow login' again")
 			case "consumed":
@@ -204,6 +176,95 @@ func Login(ctx context.Context, opts Options) (Result, error) {
 			}
 		}
 	}
+}
+
+func mergeAuthConfig(existing config.Config, fallbackServerURL string, pr *pollResponse, userCode string) (Result, error) {
+	if pr == nil || pr.Config == nil || strings.TrimSpace(pr.Config.APIKey) == "" {
+		return Result{}, errors.New("server approved login without an api_key")
+	}
+	merged := existing
+	merged.ServerURL = strings.TrimRight(strings.TrimSpace(pr.Config.ServerURL), "/")
+	if merged.ServerURL == "" {
+		merged.ServerURL = fallbackServerURL
+	}
+	merged.APIKey = strings.TrimSpace(pr.Config.APIKey)
+	if strings.TrimSpace(pr.Config.Org) != "" {
+		merged.Org = strings.TrimSpace(pr.Config.Org)
+	}
+	if strings.TrimSpace(pr.Config.Employee.ID) != "" {
+		merged.Employee.ID = strings.TrimSpace(pr.Config.Employee.ID)
+	}
+	if strings.TrimSpace(pr.Config.Employee.Name) != "" {
+		merged.Employee.Name = strings.TrimSpace(pr.Config.Employee.Name)
+	}
+	if strings.TrimSpace(pr.Config.Employee.Email) != "" {
+		merged.Employee.Email = strings.TrimSpace(pr.Config.Employee.Email)
+	}
+	if strings.TrimSpace(pr.Config.Employee.Department) != "" {
+		merged.Employee.Department = strings.TrimSpace(pr.Config.Employee.Department)
+	}
+	if merged.Org != "" && merged.Employee.Org == "" {
+		merged.Employee.Org = merged.Org
+	}
+	return Result{
+		Config:         merged,
+		EnterpriseName: pr.Config.EnterpriseName,
+		UserCode:       userCode,
+	}, nil
+}
+
+// ExchangeCode redeems a one-time browser authorization code via POST /api/auth/cli/exchange.
+func ExchangeCode(ctx context.Context, serverURL string, existing config.Config, code string, httpClient *http.Client) (Result, error) {
+	resolvedURL := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	if resolvedURL == "" {
+		resolvedURL = strings.TrimRight(strings.TrimSpace(existing.ServerURL), "/")
+	}
+	if resolvedURL == "" {
+		resolvedURL = config.DefaultServerURL
+	}
+	cleanCode := strings.TrimSpace(code)
+	if cleanCode == "" {
+		return Result{}, errors.New("请输入网页授权码")
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 15 * time.Second}
+	}
+
+	reqBody, err := json.Marshal(map[string]string{"exchange_code": cleanCode})
+	if err != nil {
+		return Result{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, resolvedURL+"/api/auth/cli/exchange", bytes.NewReader(reqBody))
+	if err != nil {
+		return Result{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return Result{}, fmt.Errorf("连接服务端失败 (%s): %w", resolvedURL, err)
+	}
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+
+	var pr pollResponse
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		_ = json.Unmarshal(rawBody, &pr)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && pr.Status == "approved" {
+		return mergeAuthConfig(existing, resolvedURL, &pr, "")
+	}
+	if pr.Status == "consumed" || resp.StatusCode == http.StatusConflict {
+		msg := strings.TrimSpace(pr.Error)
+		if msg == "" {
+			msg = "该授权码已被使用"
+		}
+		return Result{}, fmt.Errorf("%w: %s", ErrAuthCodeConsumed, msg)
+	}
+	if msg := strings.TrimSpace(pr.Error); msg != "" {
+		return Result{}, errors.New(msg)
+	}
+	return Result{}, fmt.Errorf("授权码验证失败 (%d)", resp.StatusCode)
 }
 
 func pollOnce(ctx context.Context, client *http.Client, serverURL string, payload []byte) (pollResponse, error) {

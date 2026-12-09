@@ -180,6 +180,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private var state = TrayStatusState()
     private var pollTimer: Timer?
     private let stagingLock = NSLock()
+    private var pendingDeepLinkURLs: [URL] = []
     private var launchSilent: Bool = false
     private var launchTab: String = ""
     private var didHandleInitialLaunch: Bool = false
@@ -217,6 +218,39 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         openMainWindow(tab: "")
         return true
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            handleDeepLinkURL(url)
+        }
+    }
+
+    private func handleDeepLinkURL(_ url: URL) {
+        guard url.scheme?.caseInsensitiveCompare("agentflow") == .orderedSame else {
+            return
+        }
+        if state.connected && !localURL.isEmpty {
+            openMainWindow(tab: "")
+            forwardDeepLinkToBackend(url.absoluteString)
+        } else {
+            pendingDeepLinkURLs.append(url)
+        }
+    }
+
+    private func forwardDeepLinkToBackend(_ urlString: String) {
+        apiRequest(method: "POST", path: "/api/local/deeplink", body: ["url": urlString]) { [weak self] data, _ in
+            var navTab = ""
+            if let data = data,
+               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let tab = obj["tab"] as? String {
+                navTab = tab
+            }
+            DispatchQueue.main.async {
+                self?.refreshStatus()
+                self?.openMainWindow(tab: navTab)
+            }
+        }
     }
 
     // MARK: - Hidden Main Menu (enables Cmd+C/V/X/A/Z in WKWebView)
@@ -634,6 +668,15 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
         refreshStatus()
 
+        if !pendingDeepLinkURLs.isEmpty {
+            let queued = pendingDeepLinkURLs
+            pendingDeepLinkURLs.removeAll()
+            openMainWindow(tab: "")
+            for url in queued {
+                forwardDeepLinkToBackend(url.absoluteString)
+            }
+        }
+
         sseClient?.stop()
         let client = SSEClient(baseURL: localURL, token: localToken) { [weak self] eventName, payload in
             self?.handleSSEEvent(eventName: eventName, payload: payload)
@@ -653,8 +696,14 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let jsonObj = (payload.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }) as? [String: Any]
 
         switch eventName {
-        case "state_changed", "auth_login_done":
+        case "state_changed":
             refreshStatus()
+
+        case "auth_login_done":
+            refreshStatus()
+            if (jsonObj?["success"] as? Bool) != false {
+                openMainWindow(tab: "")
+            }
 
         case "consent_requested":
             let sessionKey = (jsonObj?["session_key"] as? String) ?? ""

@@ -2367,3 +2367,132 @@ func TestAutoConnectAndDisabledAgentSyncScanFilter(t *testing.T) {
 		t.Fatalf("expected both claude-code and codex restored after install, got %q", afterEnableAgents)
 	}
 }
+
+func TestHandleAuthExchangeDeepLinkAndIdempotency(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(userHome, ".claude", "projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.EnsureFrontendInitialized(homeDir); err != nil {
+		t.Fatal(err)
+	}
+
+	var consumed atomic.Bool
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/cli/exchange":
+			var body struct {
+				ExchangeCode string `json:"exchange_code"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.ExchangeCode == "AF-GOOD-2026" {
+				if consumed.CompareAndSwap(false, true) {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"status": "approved",
+						"config": map[string]any{
+							"api_key":         "mr_pat_dl_secret",
+							"org":             "geekcloud",
+							"enterprise_name": "极客云",
+							"employee": map[string]any{
+								"id":   "emp-88",
+								"name": "李明",
+							},
+						},
+					})
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "consumed",
+					"error":  "该授权码已被使用",
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "not_found", "error": "授权码无效或已失效"})
+		case "/api/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"authenticated":  true,
+				"login_required": true,
+				"user": map[string]any{
+					"display_name": "李明",
+					"enterprise_id": "ent-gc",
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{ServerURL: remoteSrv.URL})
+	mockTr := &mockTray{}
+	srv, ts := newTestServer(t, homeDir, userHome, mockTr)
+
+	postReq := func(path string, body map[string]any) (int, map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Local-Token", srv.Token())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. DeepLink agentflow://auth/callback?exchange_code=AF-GOOD-2026 imports credentials, sets OnboardingCompleted, connects detected Claude, and opens main window
+	code, dlOut := postReq("/api/local/deeplink", map[string]any{
+		"url": "agentflow://auth/callback?exchange_code=AF-GOOD-2026",
+	})
+	if code != http.StatusOK || dlOut["connected"] != true || dlOut["action"] != "auth" {
+		t.Fatalf("deeplink callback failed: code=%d out=%v", code, dlOut)
+	}
+	cfgAfter, _ := config.LoadFrom(homeDir)
+	if cfgAfter.APIKey != "mr_pat_dl_secret" || cfgAfter.Employee.ID != "emp-88" {
+		t.Fatalf("unexpected saved config: %+v", cfgAfter)
+	}
+	polAfter, _ := policy.LoadFrom(homeDir)
+	if !polAfter.OnboardingCompleted {
+		t.Fatalf("expected OnboardingCompleted=true after deeplink exchange")
+	}
+	dtos := srv.doctorDTOs()
+	claudeInstalled := false
+	for _, d := range dtos {
+		if d.Target == installer.TargetClaude && d.Installed {
+			claudeInstalled = true
+		}
+	}
+	if !claudeInstalled {
+		t.Fatalf("expected detected claude-code auto-connected on auth completion, got %+v", dtos)
+	}
+
+	// 2. Subsequent manual /api/local/auth/exchange with the same consumed code is handled idempotently when already authenticated within 60s
+	code2, exOut := postReq("/api/local/auth/exchange", map[string]any{
+		"exchange_code": "AF-GOOD-2026",
+	})
+	if code2 != http.StatusOK || exOut["already_authenticated"] != true || exOut["connected"] != true {
+		t.Fatalf("expected idempotent 200 already_authenticated, got code=%d out=%v", code2, exOut)
+	}
+
+	// 3. Invalid code still returns 400 error
+	codeBad, _ := postReq("/api/local/auth/exchange", map[string]any{
+		"exchange_code": "AF-0000-0000",
+	})
+	if codeBad != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid code, got %d", codeBad)
+	}
+
+	// 4. Tab deep link brings window to tab
+	codeTab, tabOut := postReq("/api/local/deeplink", map[string]any{
+		"url": "agentflow://open?tab=sessions",
+	})
+	if codeTab != http.StatusOK || tabOut["tab"] != "sessions" {
+		t.Fatalf("unexpected tab deeplink output: code=%d out=%v", codeTab, tabOut)
+	}
+}

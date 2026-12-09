@@ -140,11 +140,15 @@ type Server struct {
 	skipPersist      bool
 
 	mu        sync.Mutex
-	listener  net.Listener
-	httpSrv   *http.Server
-	port      int
-	baseURL   string
-	loginBusy bool
+	listener          net.Listener
+	httpSrv           *http.Server
+	port              int
+	baseURL           string
+	loginBusy         bool
+	loginSeq          int64
+	loginCancel       context.CancelFunc
+	lastAuthSuccessAt time.Time
+	lastAuthServerURL string
 
 	sseMu      sync.Mutex
 	sseNextID  int64
@@ -537,6 +541,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/remote/share-links/artifacts/from-path", s.handleRemoteShareLinkArtifactFromPath)
 	mux.HandleFunc("/api/local/sessions/artifacts", s.handleLocalSessionArtifacts)
 	mux.HandleFunc("/api/local/auth/login/start", s.handleAuthLoginStart)
+	mux.HandleFunc("/api/local/auth/exchange", s.handleAuthExchange)
+	mux.HandleFunc("/api/local/deeplink", s.handleDeepLink)
 	mux.HandleFunc("/api/local/auth/config", s.handleAuthConfig)
 	mux.HandleFunc("/api/local/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("/api/local/hooks/install", s.handleHooksInstall)
@@ -2550,18 +2556,24 @@ func (s *Server) handleAuthLoginStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "已有授权登录正在进行中，请在浏览器完成授权")
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	s.loginBusy = true
+	s.loginSeq++
+	mySeq := s.loginSeq
+	s.loginCancel = cancel
 	openBrowserFn := s.openBrowser
 	s.mu.Unlock()
 
 	go func() {
 		defer func() {
+			cancel()
 			s.mu.Lock()
-			s.loginBusy = false
+			if s.loginSeq == mySeq {
+				s.loginBusy = false
+				s.loginCancel = nil
+			}
 			s.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
 
 		res, err := authcli.Login(ctx, authcli.Options{
 			ServerURL:   serverURL,
@@ -2570,36 +2582,217 @@ func (s *Server) handleAuthLoginStart(w http.ResponseWriter, r *http.Request) {
 			Out:         io.Discard,
 		})
 		if err != nil {
+			if errors.Is(err, context.Canceled) {
+				return
+			}
 			s.Broadcast("auth_login_done", map[string]any{
 				"success": false,
 				"error":   err.Error(),
 			})
 			return
 		}
-		if err := config.Save(s.homeDir, res.Config); err != nil {
+		if _, err := s.completeAuthConfig(res); err != nil {
 			s.Broadcast("auth_login_done", map[string]any{
 				"success": false,
 				"error":   err.Error(),
 			})
 			return
 		}
-		s.invalidateAuthCache()
-		connectedAgents := s.autoConnectDetectedAgents()
-		s.Broadcast("auth_login_done", map[string]any{
-			"success":          true,
-			"server_url":       res.Config.ServerURL,
-			"org":              res.Config.Org,
-			"enterprise_name":  res.EnterpriseName,
-			"employee":         res.Config.Employee,
-			"connected_agents": connectedAgents,
-		})
-		s.notifyStateChanged()
 	}()
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"started":    true,
 		"server_url": serverURL,
 	})
+}
+
+func (s *Server) cancelPendingLogin() {
+	s.mu.Lock()
+	cancel := s.loginCancel
+	s.loginCancel = nil
+	s.loginBusy = false
+	s.loginSeq++
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Server) wasRecentlyAuthenticated(serverURL string, within time.Duration) bool {
+	cfg, _ := config.LoadFrom(s.homeDir)
+	if strings.TrimSpace(cfg.APIKey) == "" {
+		return false
+	}
+	target := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	cur := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	if target != "" && cur != "" && target != cur {
+		return false
+	}
+	s.mu.Lock()
+	at := s.lastAuthSuccessAt
+	lastURL := strings.TrimRight(strings.TrimSpace(s.lastAuthServerURL), "/")
+	s.mu.Unlock()
+	if at.IsZero() {
+		return false
+	}
+	if target != "" && lastURL != "" && target != lastURL {
+		return false
+	}
+	return s.now().Sub(at) <= within
+}
+
+func (s *Server) completeAuthConfig(res authcli.Result) ([]string, error) {
+	s.cancelPendingLogin()
+	if err := config.Save(s.homeDir, res.Config); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.lastAuthSuccessAt = s.now()
+	s.lastAuthServerURL = strings.TrimRight(strings.TrimSpace(res.Config.ServerURL), "/")
+	s.mu.Unlock()
+
+	s.invalidateAuthCache()
+	if pol, err := policy.LoadFrom(s.homeDir); err == nil && !pol.OnboardingCompleted {
+		pol.OnboardingCompleted = true
+		_ = policy.Save(s.homeDir, pol)
+	}
+	connectedAgents := s.autoConnectDetectedAgents()
+	s.Broadcast("auth_login_done", map[string]any{
+		"success":          true,
+		"server_url":       res.Config.ServerURL,
+		"org":              res.Config.Org,
+		"enterprise_name":  res.EnterpriseName,
+		"employee":         res.Config.Employee,
+		"connected_agents": connectedAgents,
+	})
+	s.notifyStateChanged()
+	s.bringMainWindowToFront("")
+	return connectedAgents, nil
+}
+
+func (s *Server) redeemAuthCode(ctx context.Context, rawCode, rawServerURL string) (map[string]any, int, error) {
+	code := strings.TrimSpace(rawCode)
+	if code == "" {
+		return nil, http.StatusBadRequest, errors.New("请输入网页授权码")
+	}
+	existing, _ := config.LoadFrom(s.homeDir)
+	serverURL := strings.TrimRight(strings.TrimSpace(existing.ServerURL), "/")
+	if strings.TrimSpace(rawServerURL) != "" {
+		normalized, err := normalizeServerURL(rawServerURL)
+		if err != nil {
+			return nil, http.StatusBadRequest, err
+		}
+		serverURL = normalized
+	}
+	if serverURL == "" {
+		serverURL = config.DefaultServerURL
+	}
+
+	res, err := authcli.ExchangeCode(ctx, serverURL, existing, code, nil)
+	if err != nil {
+		if errors.Is(err, authcli.ErrAuthCodeConsumed) && s.wasRecentlyAuthenticated(serverURL, 60*time.Second) {
+			curCfg, _ := config.LoadFrom(s.homeDir)
+			s.bringMainWindowToFront("")
+			return map[string]any{
+				"ok":                    true,
+				"connected":             true,
+				"already_authenticated": true,
+				"server_url":            curCfg.ServerURL,
+				"org":                   curCfg.Org,
+				"employee":              curCfg.Employee,
+			}, http.StatusOK, nil
+		}
+		status := http.StatusBadRequest
+		if errors.Is(err, authcli.ErrAuthCodeConsumed) {
+			status = http.StatusConflict
+		}
+		return nil, status, err
+	}
+
+	connectedAgents, saveErr := s.completeAuthConfig(res)
+	if saveErr != nil {
+		return nil, http.StatusInternalServerError, saveErr
+	}
+	return map[string]any{
+		"ok":               true,
+		"connected":        true,
+		"server_url":       res.Config.ServerURL,
+		"org":              res.Config.Org,
+		"enterprise_name":  res.EnterpriseName,
+		"employee":         res.Config.Employee,
+		"connected_agents": connectedAgents,
+	}, http.StatusOK, nil
+}
+
+func (s *Server) handleAuthExchange(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		ExchangeCode string `json:"exchange_code"`
+		Code         string `json:"code"`
+		ServerURL    string `json:"server_url"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	code := strings.TrimSpace(body.ExchangeCode)
+	if code == "" {
+		code = strings.TrimSpace(body.Code)
+	}
+	payload, status, err := s.redeemAuthCode(r.Context(), code, body.ServerURL)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, status, payload)
+}
+
+func (s *Server) processDeepLink(ctx context.Context, rawURL string) (map[string]any, int, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || !strings.EqualFold(strings.TrimSpace(u.Scheme), "agentflow") {
+		return nil, http.StatusBadRequest, errors.New("invalid agentflow deep link")
+	}
+	q := u.Query()
+	host := strings.ToLower(strings.TrimSpace(u.Host))
+	path := strings.ToLower(strings.TrimSpace(u.Path))
+	if exchangeCode := strings.TrimSpace(q.Get("exchange_code")); exchangeCode != "" || (host == "auth" && strings.HasPrefix(path, "/callback")) {
+		payload, status, exErr := s.redeemAuthCode(ctx, exchangeCode, q.Get("server_url"))
+		if exErr == nil && payload != nil {
+			payload["action"] = "auth"
+		}
+		return payload, status, exErr
+	}
+	tab := strings.TrimSpace(q.Get("tab"))
+	s.bringMainWindowToFront(tab)
+	return map[string]any{
+		"ok":     true,
+		"action": "open",
+		"tab":    tab,
+	}, http.StatusOK, nil
+}
+
+func (s *Server) handleDeepLink(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	payload, status, err := s.processDeepLink(r.Context(), body.URL)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, status, payload)
 }
 
 func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
@@ -3362,6 +3555,21 @@ func (s *Server) handlePendingDismiss(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) bringMainWindowToFront(tab string) {
+	cleanTab := strings.TrimPrefix(strings.TrimSpace(tab), "#")
+	s.Broadcast("open_window", map[string]any{
+		"tab": cleanTab,
+	})
+	s.mu.Lock()
+	t := s.tray
+	s.mu.Unlock()
+	if t != nil {
+		go func() {
+			_ = t.OpenAppWindow(s.AppURL(cleanTab), 1120, 760, false)
+		}()
+	}
+}
+
 func (s *Server) handleWindowOpen(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -3374,18 +3582,7 @@ func (s *Server) handleWindowOpen(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	tab := strings.TrimSpace(body.Tab)
-	s.Broadcast("open_window", map[string]any{
-		"tab": tab,
-	})
-	s.mu.Lock()
-	t := s.tray
-	s.mu.Unlock()
-	if t != nil {
-		go func() {
-			_ = t.OpenAppWindow(s.AppURL(tab), 1120, 760, false)
-		}()
-	}
+	s.bringMainWindowToFront(body.Tab)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -3435,16 +3632,17 @@ func (s *Server) notifyStateChanged() {
 
 // RunDesktopOptions configures the desktop GUI daemon and optional system tray controller.
 type RunDesktopOptions struct {
-	HomeDir     string
-	UserHome    string
-	Port        int
-	Headless    bool
-	Silent      bool
-	Open        bool
-	Tab         string
-	Version     string
-	OpenBrowser func(string) error
-	Out         io.Writer
+	HomeDir         string
+	UserHome        string
+	Port            int
+	Headless        bool
+	Silent          bool
+	Open            bool
+	Tab             string
+	Version         string
+	InitialDeepLink string
+	OpenBrowser     func(string) error
+	Out             io.Writer
 }
 
 // RunDesktop initializes frontend policy, starts the local HTTP/SSE server, and runs
@@ -3467,6 +3665,11 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 	if existing, err := LoadGUIConfig(opts.HomeDir); err == nil && existing.URL != "" && existing.Token != "" {
 		if alive, runningVer := probeLocalDaemon(existing.URL, existing.Token); alive {
 			if desiredVersion == "" || runningVer == desiredVersion {
+				if strings.TrimSpace(opts.InitialDeepLink) != "" {
+					if requestLocalDaemonDeepLink(existing.URL, existing.Token, opts.InitialDeepLink) {
+						return nil
+					}
+				}
 				if opts.Open || !opts.Silent {
 					if !requestLocalDaemonOpenWindow(existing.URL, existing.Token, opts.Tab) {
 						ctrl := tray.New(existing.URL, existing.Token, tray.Callbacks{})
@@ -3514,10 +3717,18 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 
 	if exe, exeErr := os.Executable(); exeErr == nil && !isGoTestBinary(exe) {
 		srv.ensureDefaultAutoStart()
+		launchCmd, _ := srv.resolveAutoStartCommand()
+		_ = registerDeepLinkProtocol(launchCmd)
 	}
 
 	if err := srv.Start(runCtx); err != nil {
 		return err
+	}
+	if strings.TrimSpace(opts.InitialDeepLink) != "" {
+		dlURL := strings.TrimSpace(opts.InitialDeepLink)
+		go func() {
+			_, _, _ = srv.processDeepLink(runCtx, dlURL)
+		}()
 	}
 
 	if opts.Out != nil {
@@ -3654,25 +3865,49 @@ func probeLocalDaemon(baseURL, token string) (bool, string) {
 	return false, ""
 }
 
-func requestLocalDaemonOpenWindow(baseURL, token, tab string) bool {
+// ForwardDeepLink forwards an agentflow:// deep link URL to an already-running local GUI daemon.
+func ForwardDeepLink(homeDir, rawURL string) bool {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return false
+	}
+	existing, err := LoadGUIConfig(homeDir)
+	if err != nil || strings.TrimSpace(existing.URL) == "" || strings.TrimSpace(existing.Token) == "" {
+		return false
+	}
+	if alive, _ := probeLocalDaemon(existing.URL, existing.Token); !alive {
+		return false
+	}
+	return requestLocalDaemonDeepLink(existing.URL, existing.Token, trimmed)
+}
+
+func postLocalDaemonJSON(baseURL, token, path string, body map[string]string, timeout time.Duration) bool {
 	base := strings.TrimRight(baseURL, "/")
-	payload, err := json.Marshal(map[string]string{"tab": strings.TrimSpace(tab)})
+	payload, err := json.Marshal(body)
 	if err != nil {
 		return false
 	}
-	req, err := http.NewRequest(http.MethodPost, base+"/api/local/window/open", strings.NewReader(string(payload)))
+	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(string(payload)))
 	if err != nil {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Local-Token", token)
-	client := &http.Client{Timeout: time.Second}
+	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func requestLocalDaemonDeepLink(baseURL, token, rawURL string) bool {
+	return postLocalDaemonJSON(baseURL, token, "/api/local/deeplink", map[string]string{"url": strings.TrimSpace(rawURL)}, 5*time.Second)
+}
+
+func requestLocalDaemonOpenWindow(baseURL, token, tab string) bool {
+	return postLocalDaemonJSON(baseURL, token, "/api/local/window/open", map[string]string{"tab": strings.TrimSpace(tab)}, time.Second)
 }
 
 func requestLocalDaemonQuit(baseURL, token string) error {

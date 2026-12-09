@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"modelreporter/agent-flow/internal/gui"
@@ -62,6 +63,7 @@ Commands:
 	headless := fs.Bool("headless", false, "run HTTP/SSE server without native tray UI")
 	silent := fs.Bool("silent", false, "start minimized in system tray without opening the Control Center window")
 	openFlag := fs.Bool("open", false, "open Control Center window on startup")
+	openURL := fs.String("open-url", "", "handle agentflow:// deep link URL")
 	tab := fs.String("tab", "", "initial tab when opening Control Center")
 	showVersion := fs.Bool("version", false, "print version and exit")
 	_ = fs.Parse(os.Args[1:])
@@ -71,14 +73,28 @@ Commands:
 		return
 	}
 
-	shouldOpen := *openFlag || (!*silent && !*headless)
+	deepLink := strings.TrimSpace(*openURL)
+	if deepLink == "" {
+		for _, arg := range fs.Args() {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(arg)), "agentflow://") {
+				deepLink = strings.TrimSpace(arg)
+				break
+			}
+		}
+	}
+	if deepLink != "" && gui.ForwardDeepLink("", deepLink) {
+		return
+	}
+
+	shouldOpen := *openFlag || deepLink != "" || (!*silent && !*headless)
 	if err := gui.RunDesktop(context.Background(), gui.RunDesktopOptions{
-		Port:     *port,
-		Headless: *headless,
-		Silent:   *silent,
-		Open:     shouldOpen,
-		Tab:      *tab,
-		Version:  Version,
+		Port:            *port,
+		Headless:        *headless,
+		Silent:          *silent,
+		Open:            shouldOpen,
+		Tab:             *tab,
+		Version:         Version,
+		InitialDeepLink: deepLink,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "agent-flow-gui error: %v\n", err)
 		os.Exit(1)
