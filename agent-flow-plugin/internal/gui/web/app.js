@@ -5731,15 +5731,33 @@
   // =========================================================
   // Tab 4: Settings (Auth, Hooks, Autostart & Privacy Policy)
   // =========================================================
+  function resolveSafeHttpUrl(rawUrl, fallback = 'https://agent-reporter.modelpk.cn') {
+    try {
+      const parsed = new URL(String(rawUrl || '').trim() || fallback);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return fallback;
+  }
+
   function renderSettingsTab() {
     const st = state.status || {};
     const loggedIn = isAccountLoggedIn(st);
 
     const authBadge = qs('set-authorized-badge');
     const loginBtn = qs('set-browser-login-btn');
+    const logoutBtn = qs('set-logout-btn');
+    const webConsoleBtn = qs('set-open-web-console-btn');
     const pendingBanner = qs('set-login-pending-banner');
     if (authBadge) authBadge.classList.toggle('is-hidden', !loggedIn);
     if (loginBtn) loginBtn.classList.toggle('is-hidden', loggedIn);
+    if (logoutBtn) logoutBtn.classList.toggle('is-hidden', !loggedIn);
+    if (webConsoleBtn) {
+      webConsoleBtn.href = resolveSafeHttpUrl(st.server_url || st.default_server_url);
+    }
     if (loggedIn && pendingBanner) pendingBanner.classList.add('is-hidden');
 
     const osMap = { darwin: 'macOS (菜单栏常驻)', windows: 'Windows (系统托盘常驻)', linux: 'Linux (后台/浏览器模式)' };
@@ -6861,6 +6879,22 @@
         qs('set-login-pending-banner'),
         qs('set-server-url-input')?.value?.trim() || ''
       );
+    });
+
+    qs('set-logout-btn')?.addEventListener('click', () => {
+      openConfirmModal({
+        title: '确认退出登录',
+        desc: '确定要退出当前团队账号并清除本地授权凭证吗？',
+        warning: '退出后将暂停云端会话同步与协作接力；配置的服务端地址与本地项目规则会保留，随时可重新登录或切换账号。',
+        confirmText: '确认退出',
+        confirmDanger: true,
+        onConfirm: async () => {
+          await apiFetch('/api/local/auth/logout', { method: 'POST', body: {} });
+          resetRemoteViewsAfterServerSwitch();
+          showToast('已退出登录，可重新授权或切换其他账号', 'success');
+          await refreshStatusAndPending();
+        },
+      });
     });
 
     qs('set-scan-agents-btn')?.addEventListener('click', (ev) => {

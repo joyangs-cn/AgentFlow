@@ -534,6 +534,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/sessions/artifacts", s.handleLocalSessionArtifacts)
 	mux.HandleFunc("/api/local/auth/login/start", s.handleAuthLoginStart)
 	mux.HandleFunc("/api/local/auth/config", s.handleAuthConfig)
+	mux.HandleFunc("/api/local/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("/api/local/hooks/install", s.handleHooksInstall)
 	mux.HandleFunc("/api/local/hooks/uninstall", s.handleHooksUninstall)
 	mux.HandleFunc("/api/local/agents/detect", s.handleAgentsDetect)
@@ -2652,6 +2653,36 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		"server_version":   serverVersion,
 		"health_error":     healthErrStr,
 		"config":           cfg,
+	})
+}
+
+func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	cfg, _ := config.LoadFrom(s.homeDir)
+	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	if cfg.ServerURL == "" {
+		cfg.ServerURL = config.DefaultServerURL
+	}
+	cfg.APIKey = ""
+	cfg.Org = ""
+	cfg.Employee = model.Employee{}
+	cfg.InitialSyncAt = ""
+
+	if err := config.Save(s.homeDir, cfg); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.invalidateAuthCache()
+	healAndSyncHooks(s.userHome, s.homeDir, false)
+	s.notifyStateChanged()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"connected":  false,
+		"server_url": cfg.ServerURL,
 	})
 }
 

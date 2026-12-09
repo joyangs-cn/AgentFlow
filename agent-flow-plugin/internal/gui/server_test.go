@@ -2091,3 +2091,63 @@ func TestHandleAuthConfigAndLoginStartServerURL(t *testing.T) {
 		t.Fatalf("expected DefaultServerURL and cleared APIKey after reset, got %+v", cfgReset)
 	}
 }
+
+func TestHandleAuthLogoutClearsCredentialsPreservesServerURL(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	customServer := "http://127.0.0.1:19876"
+	if err := config.Save(homeDir, config.Config{
+		ServerURL:     customServer,
+		APIKey:        "mr_pat_secret",
+		Org:           "future-ai",
+		InitialSyncAt: "2026-12-01T00:00:00Z",
+		Employee:      model.Employee{ID: "emp-9", Name: "Alice", Email: "alice@example.com"},
+	}); err != nil {
+		t.Fatalf("Save initial config: %v", err)
+	}
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/local/auth/logout", bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Local-Token", srv.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/local/auth/logout: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("logout status=%d, want 200", resp.StatusCode)
+	}
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if out["ok"] != true || out["connected"] != false || out["server_url"] != customServer {
+		t.Fatalf("unexpected logout payload: %v", out)
+	}
+
+	after, err := config.LoadFrom(homeDir)
+	if err != nil {
+		t.Fatalf("LoadFrom after logout: %v", err)
+	}
+	if after.ServerURL != customServer || after.APIKey != "" || after.Org != "" || after.Employee.ID != "" || after.InitialSyncAt != "" {
+		t.Fatalf("expected credentials cleared and ServerURL preserved, got %+v", after)
+	}
+
+	stReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/status", nil)
+	stReq.Header.Set("X-Local-Token", srv.Token())
+	stResp, err := http.DefaultClient.Do(stReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stResp.Body.Close()
+	var st map[string]any
+	_ = json.NewDecoder(stResp.Body).Decode(&st)
+	if st["connected"] != false {
+		t.Fatalf("expected status connected=false after logout, got %v", st["connected"])
+	}
+}
