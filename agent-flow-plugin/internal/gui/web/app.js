@@ -224,6 +224,11 @@
       checkedOnce: false,
     },
     sse: null,
+    sseState: {
+      disconnected: false,
+      timer: null,
+      unloading: false,
+    },
   };
 
   // =========================================================
@@ -431,7 +436,19 @@
   // =========================================================
   // SSE Real-time Event Stream
   // =========================================================
+  function setSSEBannerVisible(visible) {
+    state.sseState.disconnected = Boolean(visible);
+    const banner = qs('sse-status-banner');
+    if (banner) {
+      banner.classList.toggle('is-hidden', !visible);
+    }
+  }
+
   function connectSSE() {
+    if (state.sseState.timer) {
+      clearTimeout(state.sseState.timer);
+      state.sseState.timer = null;
+    }
     if (state.sse) {
       try {
         state.sse.close();
@@ -444,6 +461,30 @@
       : '/api/local/events';
     const es = new EventSource(sseUrl);
     state.sse = es;
+
+    es.onopen = () => {
+      if (state.sseState.timer) {
+        clearTimeout(state.sseState.timer);
+        state.sseState.timer = null;
+      }
+      const wasDisconnected = state.sseState.disconnected;
+      setSSEBannerVisible(false);
+      if (wasDisconnected && state.mode === 'control') {
+        refreshStatusAndPending();
+      }
+    };
+
+    es.onerror = () => {
+      if (state.mode !== 'control' || state.sseState.unloading) return;
+      if (!state.sseState.timer && !state.sseState.disconnected) {
+        state.sseState.timer = setTimeout(() => {
+          state.sseState.timer = null;
+          if (!state.sseState.unloading && state.sse === es && es.readyState !== EventSource.OPEN) {
+            setSSEBannerVisible(true);
+          }
+        }, 1500);
+      }
+    };
 
     es.addEventListener('state_changed', () => {
       if (state.mode === 'control') {
@@ -5895,8 +5936,8 @@
     return Boolean(el && !el.classList.contains('is-hidden'));
   }
 
-  function closeTopmostOverlay() {
-    const stack = [
+  function getOverlayStack() {
+    return [
       ['confirm-modal-backdrop', closeConfirmModal],
       ['template-save-modal-backdrop', closeTemplateSaveModal],
       ['engine-install-modal-backdrop', closeEngineInstallModal],
@@ -5905,7 +5946,14 @@
       ['onboarding-backdrop', () => closeOnboardingModal(true)],
       ['drawer-backdrop', closeDrawer],
     ];
-    for (const [id, closeFn] of stack) {
+  }
+
+  function hasAnyOpenOverlay() {
+    return getOverlayStack().some(([id]) => isOverlayOpen(id));
+  }
+
+  function closeTopmostOverlay() {
+    for (const [id, closeFn] of getOverlayStack()) {
       if (isOverlayOpen(id)) {
         closeFn();
         return true;
@@ -7067,10 +7115,62 @@
       });
     });
 
+    window.addEventListener('beforeunload', () => {
+      state.sseState.unloading = true;
+    });
+
+    qs('sse-reconnect-btn')?.addEventListener('click', () => {
+      if (state.sseState.timer) {
+        clearTimeout(state.sseState.timer);
+        state.sseState.timer = null;
+      }
+      setSSEBannerVisible(false);
+      connectSSE();
+      refreshStatusAndPending();
+    });
+
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && !ev.isComposing) {
+      if (ev.isComposing) return;
+      if (ev.key === 'Escape') {
         if (closeTopmostOverlay()) {
           ev.preventDefault();
+        }
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey) {
+        if (hasAnyOpenOverlay()) return;
+        const shortcutTabs = {
+          '1': 'relay',
+          '2': 'sessions',
+          '3': 'overview',
+          '4': 'assistant',
+          '5': 'settings',
+        };
+        if (shortcutTabs[ev.key]) {
+          ev.preventDefault();
+          switchTab(shortcutTabs[ev.key]);
+          return;
+        }
+        if (ev.key.toLowerCase() === 'k') {
+          ev.preventDefault();
+          if (state.activeTab === 'relay') {
+            const el = qs('relay-search-input');
+            el?.focus();
+            el?.select?.();
+          } else if (state.activeTab === 'sessions') {
+            const el = qs('sessions-search-input');
+            el?.focus();
+            el?.select?.();
+          } else if (state.activeTab === 'assistant' && state.assistant.subTab === 'chat') {
+            qs('asst-chat-input')?.focus();
+          } else {
+            switchTab('sessions');
+            requestAnimationFrame(() => {
+              const el = qs('sessions-search-input');
+              el?.focus();
+              el?.select?.();
+            });
+          }
         }
       }
     });

@@ -134,18 +134,18 @@
       </div>
 
       <nav class="sidebar-nav" role="tablist">
-        <button type="button" class="nav-item is-active" data-tab="relay" role="tab" aria-selected="true" title="接力" aria-label="接力">
+        <button type="button" class="nav-item is-active" data-tab="relay" role="tab" aria-selected="true" title="接力 (⌘1)" aria-label="接力">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="m22 2-7 20-4-9-9-4Z"></path></svg>
           <span class="nav-label">接力</span>
           <span class="nav-badges">
             <span id="nav-relay-badge" class="nav-badge nav-badge-info is-hidden">0</span>
           </span>
         </button>
-        <button type="button" class="nav-item" data-tab="sessions" role="tab" aria-selected="false" title="会话" aria-label="会话">
+        <button type="button" class="nav-item" data-tab="sessions" role="tab" aria-selected="false" title="会话 (⌘2)" aria-label="会话">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
           <span class="nav-label">会话</span>
         </button>
-        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false" title="概览" aria-label="概览">
+        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false" title="概览 (⌘3)" aria-label="概览">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
           <span class="nav-label">概览</span>
           <span class="nav-badges">
@@ -153,7 +153,7 @@
             <span id="nav-queue-badge" class="nav-badge nav-badge-info is-hidden" title="待发送队列: 0">0</span>
           </span>
         </button>
-        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false" title="AI 助手" aria-label="AI 助手">
+        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false" title="AI 助手 (⌘4)" aria-label="AI 助手">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path></svg>
           <span class="nav-label">AI 助手</span>
           <span class="nav-badges">
@@ -161,7 +161,7 @@
           </span>
         </button>
         <div class="sidebar-spacer" aria-hidden="true"></div>
-        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" title="设置" aria-label="设置">
+        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" title="设置 (⌘5)" aria-label="设置">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span id="nav-settings-label" class="nav-label">设置</span>
           <span class="nav-badges">
@@ -172,6 +172,11 @@
     </aside>
 
     <main class="main-area">
+      <div id="sse-status-banner" class="sse-status-banner is-hidden" role="status" aria-live="polite">
+        <span id="sse-status-text">与本地后台实时连接已断开，正在尝试自动重连...</span>
+        <button type="button" id="sse-reconnect-btn" class="btn btn-secondary btn-xs">立即重连</button>
+      </div>
+
       <!-- Tab 1: Relay Hero Page -->
       <section id="tab-relay" class="tab-panel">
         <div class="relay-header-bar">
