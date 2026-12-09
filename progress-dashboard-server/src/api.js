@@ -780,6 +780,7 @@ function serveDownloadFile(req, res, pathname, config) {
 export function createApiHandler({ config, repo }) {
   const mcp = createMcpHandler(repo);
   const loginRateLimiter = createLoginRateLimiter();
+  const cliExchangeRateLimiter = createLoginRateLimiter({ maxAttempts: 15, windowMs: 5 * 60_000 });
 
   if (config.authEnabled && typeof repo.ensureDefaultAdmin === 'function') {
     repo.ensureDefaultAdmin({
@@ -1095,12 +1096,52 @@ export function createApiHandler({ config, repo }) {
           const status = outcome.status === 'not_found' ? 404 : 400;
           return sendJson(res, status, { error: outcome.error, status: outcome.status });
         }
+        const deeplinkUrl = `agentflow://auth/callback?exchange_code=${encodeURIComponent(outcome.exchange_code || '')}`;
         return sendJson(res, 200, {
           ok: true,
           user_code: outcome.user_code,
+          exchange_code: outcome.exchange_code,
+          deeplink_url: deeplinkUrl,
           org: orgSlug,
           enterprise_name: enterpriseName,
           employee: payload.employee
+        });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/cli/exchange') {
+        const ipKey = `cli-exchange:${getClientIp(req)}`;
+        const rate = cliExchangeRateLimiter.check(ipKey);
+        if (!rate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { status: 'rate_limited', error: `尝试次数过多，请在 ${rate.retryAfterSec} 秒后重试` },
+            { 'Retry-After': String(rate.retryAfterSec) }
+          );
+        }
+
+        const body = await readJsonBody(req, 32 * 1024);
+        const exchangeCode = String(body?.exchange_code ?? body?.code ?? '').trim();
+        if (!exchangeCode) {
+          return sendJson(res, 400, { status: 'invalid', error: '请输入授权码' });
+        }
+
+        const outcome = repo.exchangeCliAuthCode(exchangeCode);
+        if (outcome.status === 'approved') {
+          cliExchangeRateLimiter.reset(ipKey);
+          return sendJson(res, 200, outcome);
+        }
+        if (outcome.status === 'consumed') {
+          return sendJson(res, 409, { status: 'consumed', error: '该授权码已被使用' });
+        }
+        if (outcome.status === 'expired') {
+          return sendJson(res, 410, { status: 'expired', error: '授权码已过期，请在客户端重新发起授权' });
+        }
+        cliExchangeRateLimiter.recordFailure(ipKey);
+        const statusCode = outcome.status === 'invalid' ? 400 : 404;
+        return sendJson(res, statusCode, {
+          status: outcome.status,
+          error: outcome.status === 'invalid' ? '授权码格式无效，请核对后重试' : '授权码无效或已失效'
         });
       }
 

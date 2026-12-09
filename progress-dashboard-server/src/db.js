@@ -158,6 +158,7 @@ CREATE INDEX IF NOT EXISTS idx_events_ent_ts ON events(enterprise_id, timestamp 
 CREATE INDEX IF NOT EXISTS idx_events_ent_proj_ts ON events(enterprise_id, project_key, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_events_ent_dept_ts ON events(enterprise_id, department_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_events_ent_emp_ts ON events(enterprise_id, employee_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_cli_auth_requests_exchange ON cli_auth_requests(exchange_code_hash);
 
 CREATE TABLE IF NOT EXISTS project_aliases (
   enterprise_id TEXT NOT NULL DEFAULT 'ent-default',
@@ -842,6 +843,7 @@ function runMigrations(db) {
 
   ensureColumn(db, 'events', 'enterprise_id', "TEXT NOT NULL DEFAULT 'ent-default'");
   ensureColumn(db, 'events', 'department_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'cli_auth_requests', 'exchange_code_hash', 'TEXT DEFAULT NULL');
 
   db.exec("UPDATE admin_users SET role = 'super_admin' WHERE role = 'admin';");
   db.exec("UPDATE admin_sessions SET role = 'super_admin' WHERE role = 'admin';");
@@ -3051,6 +3053,27 @@ export function openDatabase(dbPath, options = {}) {
     return `MR-${suffix.slice(0, 4)}`;
   }
 
+  function normalizeExchangeCode(raw) {
+    const compact = String(raw ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    if (compact.startsWith('AF') && compact.length > 2) {
+      return compact;
+    }
+    return compact.length === 8 ? `AF${compact}` : compact;
+  }
+
+  function generateExchangeCode() {
+    const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+    const bytes = crypto.randomBytes(8);
+    let body = '';
+    for (let i = 0; i < 8; i += 1) {
+      body += alphabet[bytes[i] % alphabet.length];
+    }
+    return `AF-${body.slice(0, 4)}-${body.slice(4, 8)}`;
+  }
+
   function createCliAuthRequest({ ttlSec = 600 } = {}) {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
@@ -3131,15 +3154,23 @@ export function openDatabase(dbPath, options = {}) {
       return { ok: false, status: 'code_mismatch', error: '确认码不匹配，请核对终端显示的确认码' };
     }
 
+    const exchangeCode = generateExchangeCode();
+    const exchangeCodeHash = hashSessionToken(normalizeExchangeCode(exchangeCode));
+
     const res = db
       .prepare(
-        "UPDATE cli_auth_requests SET status = 'approved', approved_payload_json = ? WHERE request_id = ? AND status = 'pending'"
+        "UPDATE cli_auth_requests SET status = 'approved', approved_payload_json = ?, exchange_code_hash = ? WHERE request_id = ? AND status = 'pending'"
       )
-      .run(JSON.stringify(payload), id);
+      .run(JSON.stringify(payload), exchangeCodeHash, id);
     if (Number(res.changes) === 0) {
       return { ok: false, status: 'conflict', error: '授权状态已变更，请重试' };
     }
-    return { ok: true, status: 'approved', user_code: row.user_code };
+    return {
+      ok: true,
+      status: 'approved',
+      user_code: row.user_code,
+      exchange_code: exchangeCode
+    };
   }
 
   function consumeCliAuthRequest(requestId, pollSecret) {
@@ -3179,6 +3210,44 @@ export function openDatabase(dbPath, options = {}) {
       return { status: 'consumed' };
     }
     return { status: row.status };
+  }
+
+  function exchangeCliAuthCode(rawCode) {
+    const normalized = normalizeExchangeCode(rawCode);
+    if (!normalized || normalized.length < 8) {
+      return { status: 'invalid' };
+    }
+    const codeHash = hashSessionToken(normalized);
+    const row = db
+      .prepare(
+        'SELECT request_id, status, approved_payload_json, expires_at FROM cli_auth_requests WHERE exchange_code_hash = ? LIMIT 1'
+      )
+      .get(codeHash);
+    if (!row) {
+      return { status: 'not_found' };
+    }
+    if (row.expires_at <= new Date().toISOString()) {
+      db.prepare("UPDATE cli_auth_requests SET status = 'expired', approved_payload_json = NULL WHERE request_id = ? AND status != 'consumed'").run(
+        row.request_id
+      );
+      return { status: row.status === 'consumed' ? 'consumed' : 'expired' };
+    }
+    if (row.status === 'consumed') {
+      return { status: 'consumed' };
+    }
+    if (row.status !== 'approved') {
+      return { status: row.status };
+    }
+    const payload = safeJsonParse(row.approved_payload_json, null);
+    const res = db
+      .prepare(
+        "UPDATE cli_auth_requests SET status = 'consumed', approved_payload_json = NULL WHERE request_id = ? AND status = 'approved'"
+      )
+      .run(row.request_id);
+    if (Number(res.changes) > 0 && payload) {
+      return { status: 'approved', config: payload };
+    }
+    return { status: 'consumed' };
   }
 
   function rotateUserApiToken(userId) {
@@ -7714,6 +7783,7 @@ export function openDatabase(dbPath, options = {}) {
     getCliAuthRequestMeta,
     approveCliAuthRequest,
     consumeCliAuthRequest,
+    exchangeCliAuthCode,
     listEnterprisesForUser,
     getEnterpriseById,
     getEnterpriseBySlug,

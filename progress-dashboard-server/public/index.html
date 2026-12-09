@@ -1488,7 +1488,7 @@
 
     <div class="modal-body">
       <div id="cli-login-notice" class="cli-login-notice is-hidden">
-        正在为 <code>AgentFlow 客户端</code> 授权（确认码：<strong id="cli-login-notice-code">--</strong>），请先登录您的账号。
+        正在为 <code>AgentFlow 客户端</code> 授权（确认码：<strong id="cli-login-notice-code">--</strong>），登录后将自动完成授权。
       </div>
       <div id="login-error" class="login-error is-hidden" role="alert"></div>
 
@@ -1627,9 +1627,17 @@
       </div>
       <div id="cli-auth-success" class="cli-auth-success is-hidden">
         <div class="cli-success-badge">授权成功</div>
-        <p class="cli-auth-hint">已签发个人 API Key 并推送至 AgentFlow 客户端！您现在可以回到客户端查看工具开关状态与协作分享结果，或进入团队空间。</p>
-        <div class="auth-actions">
-          <button type="button" id="btn-cli-done" class="btn btn-primary">进入团队空间</button>
+        <p class="cli-auth-hint">已签发个人 API Key 并尝试自动跳回 AgentFlow 客户端。若未自动拉起应用，可点击下方按钮或复制授权码粘贴回客户端引导页。</p>
+        <div id="cli-exchange-code-box" class="cli-exchange-card is-hidden">
+          <span class="cli-code-label">一次性客户端授权码（5 分钟有效）</span>
+          <div class="cli-exchange-row">
+            <strong id="cli-exchange-code-value" class="cli-exchange-value">AF-XXXX-XXXX</strong>
+            <button type="button" id="btn-cli-copy-exchange" class="btn btn-secondary btn-sm">复制授权码</button>
+          </div>
+        </div>
+        <div class="auth-actions" style="justify-content:center; gap:8px; flex-wrap:wrap; margin-top:14px;">
+          <button type="button" id="btn-cli-open-app" class="btn btn-primary is-hidden">重新打开 AgentFlow 客户端</button>
+          <button type="button" id="btn-cli-done" class="btn btn-secondary">进入团队空间</button>
         </div>
       </div>
     </div>

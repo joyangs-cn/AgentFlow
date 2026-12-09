@@ -257,7 +257,7 @@ test('CLI browser login flow issues personal mr_pat_ API key and binds ingested 
     });
     assert.equal(badCodeRes.status, 400);
 
-    // 6. Approve with matching code
+    // 6. Approve with matching code returns short-lived exchange_code and deeplink_url
     const approveRes = await fetch(`${base}/api/auth/cli/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -267,8 +267,10 @@ test('CLI browser login flow issues personal mr_pat_ API key and binds ingested 
     const approveData = await approveRes.json();
     assert.equal(approveData.ok, true);
     assert.equal(approveData.org, 'geekcloud');
+    assert.match(approveData.exchange_code, /^AF-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    assert.ok(String(approveData.deeplink_url).startsWith('agentflow://auth/callback?exchange_code='));
 
-    // 7. CLI polls and consumes config once
+    // 7. CLI polls and consumes config once; subsequent exchange by code sees consumed (mutually exclusive)
     const poll2 = await fetch(`${base}/api/auth/cli/poll`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -280,6 +282,15 @@ test('CLI browser login flow issues personal mr_pat_ API key and binds ingested 
     assert.match(poll2Body.config.api_key, /^mr_pat_/);
     assert.equal(poll2Body.config.org, 'geekcloud');
     assert.equal(poll2Body.config.employee.id, 'emp-001');
+
+    // Exchange after poll consumed returns 409 consumed without leaking token
+    const postPollExRes = await fetch(`${base}/api/auth/cli/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exchange_code: approveData.exchange_code })
+    });
+    assert.equal(postPollExRes.status, 409);
+    assert.equal((await postPollExRes.json()).status, 'consumed');
 
     // Second poll cannot replay api_key
     const poll3 = await fetch(`${base}/api/auth/cli/poll`, {
@@ -517,6 +528,83 @@ test('creating org user with email only auto-generates employee_id and syncs use
       body: JSON.stringify({ username: 'alice.new@geekcloud.cn', password: 'Abc!2345' })
     });
     assert.equal(newLogin.status, 200);
+  } finally {
+    await instance.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI auth exchange endpoint redeems normalized code once and blocks replay', async () => {
+  const { dir, dbPath, publicDir } = setupTempEnv();
+  const instance = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath,
+    publicDir
+  });
+
+  try {
+    seedMultiTenantDemo(instance.repo);
+    const base = instance.url;
+
+    const startRes = await fetch(`${base}/api/auth/cli/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const startData = await startRes.json();
+
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'zhangwei', password: 'admin123' })
+    });
+    const cookie = extractSessionCookie(loginRes.headers.get('set-cookie'));
+
+    const approveRes = await fetch(`${base}/api/auth/cli/approve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ request_id: startData.request_id, user_code: startData.user_code })
+    });
+    const approveData = await approveRes.json();
+    assert.match(approveData.exchange_code, /^AF-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+    // Invalid / unknown code returns 404
+    const badRes = await fetch(`${base}/api/auth/cli/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exchange_code: 'AF-0000-0000' })
+    });
+    assert.equal(badRes.status, 404);
+
+    // Lowercase without hyphens still normalizes and succeeds once
+    const normalizedInput = approveData.exchange_code.replace(/-/g, '').toLowerCase();
+    const okRes = await fetch(`${base}/api/auth/cli/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exchange_code: normalizedInput })
+    });
+    assert.equal(okRes.status, 200);
+    const okBody = await okRes.json();
+    assert.equal(okBody.status, 'approved');
+    assert.match(okBody.config.api_key, /^mr_pat_/);
+    assert.equal(okBody.config.employee.id, 'emp-001');
+
+    // Second exchange AND poll both see consumed
+    const replayRes = await fetch(`${base}/api/auth/cli/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exchange_code: approveData.exchange_code })
+    });
+    assert.equal(replayRes.status, 409);
+    assert.equal((await replayRes.json()).status, 'consumed');
+
+    const pollAfterRes = await fetch(`${base}/api/auth/cli/poll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request_id: startData.request_id, poll_secret: startData.poll_secret })
+    });
+    assert.equal((await pollAfterRes.json()).status, 'consumed');
   } finally {
     await instance.stop();
     fs.rmSync(dir, { recursive: true, force: true });

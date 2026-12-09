@@ -245,6 +245,10 @@ const el = {
   btnCliCancel: document.getElementById("btn-cli-cancel"),
   btnCliApprove: document.getElementById("btn-cli-approve"),
   cliAuthSuccess: document.getElementById("cli-auth-success"),
+  cliExchangeCodeBox: document.getElementById("cli-exchange-code-box"),
+  cliExchangeCodeValue: document.getElementById("cli-exchange-code-value"),
+  btnCliCopyExchange: document.getElementById("btn-cli-copy-exchange"),
+  btnCliOpenApp: document.getElementById("btn-cli-open-app"),
   btnCliDone: document.getElementById("btn-cli-done"),
 
   authModal: document.getElementById("auth-modal"),
@@ -1178,6 +1182,15 @@ async function openCliAuthModal() {
   }
 }
 
+function launchAgentFlowDeeplink(url) {
+  if (!url || !/^agentflow:\/\//i.test(url)) return;
+  try {
+    window.location.assign(url);
+  } catch {
+    // Ignore browser protocol handler blocks; user can copy the fallback exchange code.
+  }
+}
+
 async function handleCliApprove() {
   const pending = state.pendingCliAuth;
   if (state.cliAuthSubmitting || !pending?.requestId) return;
@@ -1187,7 +1200,7 @@ async function handleCliApprove() {
   setCliAuthError("");
 
   try {
-    await apiFetch("/api/auth/cli/approve", {
+    const approveData = await apiFetch("/api/auth/cli/approve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1195,11 +1208,27 @@ async function handleCliApprove() {
         user_code: pending.userCode || el.cliAuthCodeDisplay.textContent.trim()
       })
     });
+    const exchangeCode = String(approveData?.exchange_code || "").trim();
+    const deeplinkUrl = String(approveData?.deeplink_url || "").trim();
+    state.lastCliDeeplinkUrl = deeplinkUrl;
+    state.lastCliExchangeCode = exchangeCode;
+
     el.cliAuthPendingBox.classList.add("is-hidden");
     el.cliAuthSuccess.classList.remove("is-hidden");
+    if (el.cliExchangeCodeBox && el.cliExchangeCodeValue) {
+      el.cliExchangeCodeValue.textContent = exchangeCode || "--";
+      el.cliExchangeCodeBox.classList.toggle("is-hidden", !exchangeCode);
+    }
+    if (el.btnCliOpenApp) {
+      el.btnCliOpenApp.classList.toggle("is-hidden", !deeplinkUrl);
+    }
+
     state.pendingCliAuth = null;
     clearCliAuthQuery();
-    showToast("已成功授权本地终端并签发个人 API Key");
+    showToast("已成功授权 AgentFlow 客户端");
+    if (deeplinkUrl) {
+      setTimeout(() => launchAgentFlowDeeplink(deeplinkUrl), 120);
+    }
   } catch (err) {
     setCliAuthError(err.message || "授权失败，请重试");
     el.btnCliApprove.disabled = false;
@@ -3076,6 +3105,9 @@ function bindEvents() {
       await loadDashboard();
       if (state.pendingCliAuth) {
         await openCliAuthModal();
+        if (state.pendingCliAuth && !el.btnCliApprove.disabled) {
+          await handleCliApprove();
+        }
       }
     } catch (err) {
       el.loginError.textContent = err.message || "登录失败";
@@ -3410,6 +3442,17 @@ function bindEvents() {
     closeModals();
   };
   el.btnCliApprove.addEventListener("click", handleCliApprove);
+  el.btnCliCopyExchange?.addEventListener("click", () => {
+    const code = (state.lastCliExchangeCode || el.cliExchangeCodeValue?.textContent || "").trim();
+    if (code && code !== "--") {
+      copyText(code, "已复制授权码");
+    }
+  });
+  el.btnCliOpenApp?.addEventListener("click", () => {
+    if (state.lastCliDeeplinkUrl) {
+      launchAgentFlowDeeplink(state.lastCliDeeplinkUrl);
+    }
+  });
   el.btnCliDone.addEventListener("click", dismissCliAuth);
   el.btnCliCancel.addEventListener("click", dismissCliAuth);
   el.btnCliClose.addEventListener("click", dismissCliAuth);

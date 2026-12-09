@@ -3393,6 +3393,32 @@ body {
   font-weight: 600;
 }
 
+.cli-exchange-card {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f5f5f7;
+  border: 1px solid var(--border);
+  text-align: center;
+}
+
+.cli-exchange-row {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cli-exchange-value {
+  font-family: var(--font-mono);
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #0071e3;
+}
+
 /* ==================== 登录后导航、视图与账号菜单 ==================== */
 .topbar-left {
   display: flex;
