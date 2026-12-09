@@ -4749,3 +4749,29 @@ body.mode-consent {
   gap: 12px;
   flex-wrap: wrap;
 }
+
+.update-notes-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.update-notes-summary {
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+
+.update-notes-list {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+.update-notes-list li + li {
+  margin-top: 2px;
+}

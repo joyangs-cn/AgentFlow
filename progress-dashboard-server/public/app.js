@@ -102,6 +102,7 @@ const state = {
   publicShareToken: "",
   pendingCliAuth: null,
   cliAuthSubmitting: false,
+  releaseNotesCache: null,
   toastTimer: null
 };
 
@@ -250,6 +251,11 @@ const el = {
   btnCliCopyExchange: document.getElementById("btn-cli-copy-exchange"),
   btnCliOpenApp: document.getElementById("btn-cli-open-app"),
   btnCliDone: document.getElementById("btn-cli-done"),
+
+  releaseNotesModal: document.getElementById("release-notes-modal"),
+  btnReleaseNotesClose: document.getElementById("btn-release-notes-close"),
+  btnReleaseNotesDownload: document.getElementById("btn-release-notes-download"),
+  releaseNotesList: document.getElementById("release-notes-list"),
 
   authModal: document.getElementById("auth-modal"),
   btnAuthClose: document.getElementById("btn-auth-close"),
@@ -682,6 +688,42 @@ function initLandingInteractions() {
     el.btnFooterLogin.addEventListener("click", () => openLoginModal());
   }
 
+  document.querySelectorAll("[data-open-release-notes]").forEach((node) => {
+    const trigger = (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      openReleaseNotesModal();
+    };
+    node.addEventListener("click", trigger);
+    node.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        trigger(ev);
+      }
+    });
+  });
+
+  if (el.btnReleaseNotesClose) {
+    el.btnReleaseNotesClose.addEventListener("click", closeModals);
+  }
+  if (el.btnReleaseNotesDownload) {
+    el.btnReleaseNotesDownload.addEventListener("click", () => {
+      closeModals();
+      if (!el.landingPage.classList.contains("is-hidden")) {
+        document.getElementById("landing-downloads")?.scrollIntoView({ behavior: "smooth" });
+      } else {
+        showLandingPage();
+        setTimeout(() => {
+          document.getElementById("landing-downloads")?.scrollIntoView({ behavior: "smooth" });
+        }, 50);
+      }
+    });
+  }
+  window.addEventListener("hashchange", () => {
+    if (window.location.hash === "#release-notes") {
+      openReleaseNotesModal();
+    }
+  });
+
   const tabs = document.querySelectorAll("[data-showcase-tab]");
   const panels = document.querySelectorAll("[data-showcase-panel]");
   tabs.forEach((tab) => {
@@ -761,6 +803,9 @@ function showLandingPage() {
   el.appShell.classList.add("is-hidden");
   el.landingPage.classList.remove("is-hidden");
   renderLandingDownloads();
+  if (window.location.hash === "#release-notes" && !state.pendingCliAuth) {
+    openReleaseNotesModal();
+  }
 }
 
 function showDashboardShell() {
@@ -1122,12 +1167,84 @@ function openLoginModal(errorMsg = "") {
 }
 
 function closeModals() {
+  const wasReleaseNotesOpen = Boolean(el.releaseNotesModal && !el.releaseNotesModal.classList.contains("is-hidden"));
   el.modalBackdrop.classList.add("is-hidden");
   el.loginModal.classList.add("is-hidden");
   el.authModal.classList.add("is-hidden");
   el.passwordModal.classList.add("is-hidden");
   el.orgModal.classList.add("is-hidden");
   el.cliAuthModal.classList.add("is-hidden");
+  if (el.releaseNotesModal) el.releaseNotesModal.classList.add("is-hidden");
+  if (wasReleaseNotesOpen && window.location.hash === "#release-notes") {
+    window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
+  }
+}
+
+function renderReleaseNotesTimeline(payload) {
+  if (!el.releaseNotesList) return;
+  const releases = Array.isArray(payload?.releases) ? payload.releases : [];
+  if (releases.length === 0) {
+    el.releaseNotesList.innerHTML = `<div class="rn-loading">暂无版本更新日志。</div>`;
+    return;
+  }
+  const typeMeta = {
+    feat: { label: "新功能", cls: "rn-tag-feat" },
+    fix: { label: "修复", cls: "rn-tag-fix" },
+    ux: { label: "体验", cls: "rn-tag-ux" },
+    perf: { label: "性能", cls: "rn-tag-perf" }
+  };
+  el.releaseNotesList.innerHTML = releases
+    .map((rel, idx) => {
+      const tag = escapeHtml(rel.tag || `v${rel.version || ""}`);
+      const date = escapeHtml(rel.date || "");
+      const summary = escapeHtml(rel.summary || "");
+      const items = Array.isArray(rel.highlights) ? rel.highlights : [];
+      const listHtml = items
+        .map((item) => {
+          const meta = typeMeta[item?.type] || typeMeta.feat;
+          return `<li><span class="rn-tag ${meta.cls}">${meta.label}</span><span>${escapeHtml(item?.text || "")}</span></li>`;
+        })
+        .join("");
+      return `
+        <article class="rn-item${idx === 0 ? " is-latest" : ""}">
+          <div class="rn-item-head">
+            <div class="rn-item-title-row">
+              <span class="rn-version-pill">${tag}</span>
+              ${idx === 0 ? '<span class="rn-latest-badge">最新版本</span>' : ""}
+            </div>
+            <span class="rn-date">${date}</span>
+          </div>
+          ${summary ? `<p class="rn-summary">${summary}</p>` : ""}
+          ${listHtml ? `<ul class="rn-highlights">${listHtml}</ul>` : ""}
+        </article>
+      `;
+    })
+    .join("");
+}
+
+async function openReleaseNotesModal() {
+  if (!el.releaseNotesModal) return;
+  closeModals();
+  el.modalBackdrop.classList.remove("is-hidden");
+  el.releaseNotesModal.classList.remove("is-hidden");
+  if (state.releaseNotesCache) {
+    renderReleaseNotesTimeline(state.releaseNotesCache);
+    return;
+  }
+  if (el.releaseNotesList) {
+    el.releaseNotesList.innerHTML = `<div class="rn-loading">正在加载更新日志...</div>`;
+  }
+  try {
+    const res = await fetch("/api/release-notes", { headers: { Accept: "application/json" } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.json();
+    state.releaseNotesCache = payload;
+    renderReleaseNotesTimeline(payload);
+  } catch (err) {
+    if (el.releaseNotesList) {
+      el.releaseNotesList.innerHTML = `<div class="rn-loading">加载更新日志失败：${escapeHtml(err.message || "网络异常")}</div>`;
+    }
+  }
 }
 
 function setCliAuthError(msg) {
@@ -3046,6 +3163,8 @@ async function bootstrapAuth() {
     await loadDashboard();
     if (state.pendingCliAuth) {
       await openCliAuthModal();
+    } else if (window.location.hash === "#release-notes") {
+      await openReleaseNotesModal();
     }
   } catch (err) {
     showLandingPage();

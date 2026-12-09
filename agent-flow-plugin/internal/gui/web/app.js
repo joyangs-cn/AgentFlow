@@ -222,6 +222,7 @@
       checking: false,
       applying: false,
       check: null,
+      releaseNotes: null,
       progress: null,
       checkedOnce: false,
     },
@@ -7433,6 +7434,7 @@
     try {
       const res = await apiFetch('/api/local/update/check');
       state.update.check = res.check || null;
+      state.update.releaseNotes = res.release_notes || null;
       if (res.progress && res.progress.status && res.progress.status !== 'idle') {
         state.update.progress = res.progress;
         state.update.applying = Boolean(res.in_progress);
@@ -7563,6 +7565,32 @@
     }
     if (dlBtn) {
       dlBtn.classList.toggle('is-hidden', !chk?.has_update);
+    }
+
+    const rnLink = qs('set-release-notes-link');
+    if (rnLink) {
+      const serverBase = resolveSafeHttpUrl(st.server_url || st.default_server_url).replace(/\/+$/, '');
+      rnLink.href = `${serverBase}/#release-notes`;
+    }
+
+    const notesBox = qs('set-update-notes-box');
+    if (notesBox) {
+      const rn = state.update.releaseNotes;
+      const items = Array.isArray(rn?.highlights) ? rn.highlights : [];
+      if (chk?.has_update && rn && (rn.summary || items.length > 0)) {
+        const listHtml = items
+          .slice(0, 5)
+          .map((item) => `<li>${escapeHtml(item?.text || '')}</li>`)
+          .join('');
+        notesBox.innerHTML = `
+          ${rn.summary ? `<div class="update-notes-summary">${escapeHtml(rn.tag || `v${chk.remote_version}`)} 更新内容：${escapeHtml(rn.summary)}</div>` : ''}
+          ${listHtml ? `<ul class="update-notes-list">${listHtml}</ul>` : ''}
+        `;
+        notesBox.classList.remove('is-hidden');
+      } else {
+        notesBox.innerHTML = '';
+        notesBox.classList.add('is-hidden');
+      }
     }
 
     const progWrap = qs('set-update-progress-wrap');

@@ -24,6 +24,7 @@ import (
 	"modelreporter/agent-flow/internal/policy"
 	"modelreporter/agent-flow/internal/queue"
 	"modelreporter/agent-flow/internal/tray"
+	"modelreporter/agent-flow/internal/updater"
 )
 
 type mockTray struct {
@@ -2494,5 +2495,108 @@ func TestHandleAuthExchangeDeepLinkAndIdempotency(t *testing.T) {
 	})
 	if codeTab != http.StatusOK || tabOut["tab"] != "sessions" {
 		t.Fatalf("unexpected tab deeplink output: code=%d out=%v", codeTab, tabOut)
+	}
+}
+
+func TestHandleUpdateCheckAttachesReleaseNotesAndFailsOpen(t *testing.T) {
+	homeDir := t.TempDir()
+	platformKey, filename, err := updater.DesktopPlatformFor(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("unsupported test platform: %v", err)
+	}
+
+	var notesAvailable atomic.Bool
+	notesAvailable.Store(true)
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/downloads/manifest.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "0.2.20",
+				"binaries": map[string]any{
+					platformKey: map[string]any{
+						"filename": filename,
+						"url":      "/downloads/" + filename,
+						"size":     1024,
+					},
+				},
+			})
+		case "/api/release-notes":
+			if !notesAvailable.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"latest_version": "0.2.20",
+				"releases": []map[string]any{
+					{
+						"version": "0.2.20",
+						"date":    "2026-12-09",
+						"tag":     "v0.2.20",
+						"summary": "桌面端体验与更新日志测试版本",
+						"highlights": []map[string]any{
+							{"type": "feat", "text": "新增版本更新日志展示"},
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	cfg := config.Config{ServerURL: remoteSrv.URL}
+	if err := config.Save(homeDir, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer(Options{
+		HomeDir: homeDir,
+		Version: "0.2.19",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.updater.httpClient = remoteSrv.Client()
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	getUpdate := func() (int, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/local/update/check", nil)
+		req.Header.Set("X-Local-Token", srv.Token())
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Returns matching release_notes when available
+	code1, out1 := getUpdate()
+	if code1 != http.StatusOK || out1["ok"] != true {
+		t.Fatalf("expected 200 ok, got %d %v", code1, out1)
+	}
+	chk1, _ := out1["check"].(map[string]any)
+	if chk1["has_update"] != true || chk1["remote_version"] != "0.2.20" {
+		t.Fatalf("unexpected check payload: %v", chk1)
+	}
+	rn1, _ := out1["release_notes"].(map[string]any)
+	if rn1 == nil || rn1["version"] != "0.2.20" || rn1["summary"] != "桌面端体验与更新日志测试版本" {
+		t.Fatalf("expected matching release_notes attached, got %v", out1["release_notes"])
+	}
+
+	// 2. Fail-open when /api/release-notes returns 404
+	notesAvailable.Store(false)
+	code2, out2 := getUpdate()
+	if code2 != http.StatusOK || out2["ok"] != true {
+		t.Fatalf("expected fail-open 200 when release notes 404, got %d %v", code2, out2)
+	}
+	if _, exists := out2["release_notes"]; exists {
+		t.Fatalf("expected release_notes omitted when server returns 404, got %v", out2["release_notes"])
 	}
 }

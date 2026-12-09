@@ -33,13 +33,14 @@
             <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF" />
           </svg>
           <span>AgentFlow</span>
-          <span class="lp-version-chip" data-lp-version>v0.2.19</span>
+          <span class="lp-version-chip lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志">v0.2.19</span>
         </a>
 
         <nav class="lp-nav-links" aria-label="首页导航">
           <a href="#landing-features">协作能力</a>
           <a href="#landing-agents">支持工具</a>
           <a href="#landing-downloads">下载客户端</a>
+          <a href="#release-notes" data-open-release-notes>更新日志</a>
         </nav>
 
         <div class="lp-nav-actions">
@@ -62,7 +63,7 @@
             <span class="lp-pulse-dot" aria-hidden="true"></span>
             <span>AgentFlow Desktop · 跨 AI 编程工具的上下文协作、分享与 AI 助手桌面端</span>
             <span class="lp-eyebrow-sep" aria-hidden="true"></span>
-            <span class="lp-eyebrow-ver" data-lp-version>v0.2.19</span>
+            <span class="lp-eyebrow-ver lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志">v0.2.19</span>
           </div>
 
           <h1 class="lp-hero-title">
@@ -875,6 +876,7 @@
           <a href="/downloads/AgentFlow-macos.dmg" download>macOS (.dmg)</a>
           <a href="/downloads/AgentFlow-windows-amd64.exe" download>Windows (.exe)</a>
           <a href="/downloads/agent-flow-linux-amd64" download>Linux CLI</a>
+          <button type="button" class="lp-footer-login-btn" data-open-release-notes>更新日志</button>
           <button type="button" id="btn-footer-login" class="lp-footer-login-btn">团队空间</button>
         </div>
       </div>
@@ -1639,6 +1641,30 @@
           <button type="button" id="btn-cli-open-app" class="btn btn-primary is-hidden">重新打开 AgentFlow 客户端</button>
           <button type="button" id="btn-cli-done" class="btn btn-secondary">进入团队空间</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 版本更新日志弹窗 (#release-notes-modal) ==================== -->
+  <div id="release-notes-modal" class="modal rn-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="release-notes-title">
+    <div class="modal-header">
+      <div>
+        <h2 id="release-notes-title" class="modal-title">AgentFlow 更新日志</h2>
+        <p class="modal-subtitle">桌面客户端与协作平台历史版本演进记录</p>
+      </div>
+      <button type="button" id="btn-release-notes-close" class="icon-btn" aria-label="关闭更新日志">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div id="release-notes-list" class="rn-list">
+        <div class="rn-loading">正在加载更新日志...</div>
+      </div>
+      <div class="rn-modal-footer">
+        <button type="button" id="btn-release-notes-download" class="btn btn-primary btn-sm">下载最新版客户端</button>
       </div>
     </div>
   </div>

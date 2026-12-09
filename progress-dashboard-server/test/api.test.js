@@ -43,6 +43,17 @@ test('REST API endpoints, auth enforcement, ingestion, and static serving', asyn
     assert.equal(health.ingest_auth_required, true);
     assert.equal(health.admin_auth_required, true);
 
+    // 1.1 Public release notes
+    const rnRes = await fetch(`${base}/api/release-notes`);
+    assert.equal(rnRes.status, 200);
+    const rnPayload = await rnRes.json();
+    assert.equal(rnPayload.latest_version, '0.2.19');
+    assert.ok(Array.isArray(rnPayload.releases) && rnPayload.releases.length > 0);
+    const v0219 = rnPayload.releases.find((item) => item.version === '0.2.19');
+    assert.ok(v0219);
+    assert.ok(typeof v0219.summary === 'string' && v0219.summary.length > 0);
+    assert.ok(Array.isArray(v0219.highlights) && v0219.highlights.length > 0);
+
     // 2. Auth enforcement on ingest & admin endpoints
     const unauthIngest = await fetch(`${base}/api/v1/events/batch`, {
       method: 'POST',

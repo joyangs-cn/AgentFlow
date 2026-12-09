@@ -12,6 +12,7 @@ import {
 } from './auth.js';
 import { createMcpHandler } from './mcp.js';
 import { enrichUserRecord, normalizeRole } from './rbac.js';
+import { getReleaseNotesPayload } from './release-notes.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -915,6 +916,11 @@ export function createApiHandler({ config, repo }) {
           admin_auth_required: Boolean(config.authEnabled || config.adminApiKey),
           login_required: Boolean(config.authEnabled)
         });
+      }
+
+      // 1.1 Public release notes changelog
+      if (method === 'GET' && pathname === '/api/release-notes') {
+        return sendJson(res, 200, getReleaseNotesPayload(config.version));
       }
 
       // 1.5 Admin authentication endpoints

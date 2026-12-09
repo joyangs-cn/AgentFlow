@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -48,6 +49,64 @@ func (um *updateManager) setProgress(p updater.UpdateProgress) {
 	um.mu.Unlock()
 }
 
+type releaseNoteHighlight struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type releaseNoteItem struct {
+	Version    string                 `json:"version"`
+	Date       string                 `json:"date"`
+	Tag        string                 `json:"tag"`
+	Summary    string                 `json:"summary"`
+	Highlights []releaseNoteHighlight `json:"highlights"`
+}
+
+func normalizeReleaseVersion(v string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "v")
+}
+
+func fetchMatchingReleaseNote(ctx context.Context, client *http.Client, serverURL, targetVersion string) *releaseNoteItem {
+	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
+	targetNorm := normalizeReleaseVersion(targetVersion)
+	if base == "" || targetNorm == "" {
+		return nil
+	}
+	if client == nil {
+		client = &http.Client{Timeout: 3 * time.Second}
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, base+"/api/release-notes", nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+
+	var payload struct {
+		Releases []releaseNoteItem `json:"releases"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil
+	}
+	for i := range payload.Releases {
+		item := payload.Releases[i]
+		if normalizeReleaseVersion(item.Version) == targetNorm || normalizeReleaseVersion(item.Tag) == targetNorm {
+			return &item
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -74,18 +133,28 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	targetVer := check.CurrentVersion
+	if check.HasUpdate && strings.TrimSpace(check.RemoteVersion) != "" {
+		targetVer = check.RemoteVersion
+	}
+	releaseNotes := fetchMatchingReleaseNote(r.Context(), s.updater.httpClient, serverURL, targetVer)
+
 	s.updater.mu.Lock()
 	s.updater.lastCheck = &check
 	inProg := s.updater.inProgress
 	prog := s.updater.progress
 	s.updater.mu.Unlock()
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":          true,
 		"check":       check,
 		"in_progress": inProg,
 		"progress":    prog,
-	})
+	}
+	if releaseNotes != nil {
+		resp["release_notes"] = releaseNotes
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {

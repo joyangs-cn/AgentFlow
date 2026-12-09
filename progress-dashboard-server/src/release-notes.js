@@ -1,0 +1,118 @@
+export const RELEASE_NOTES = [
+  {
+    version: '0.2.19',
+    date: '2026-12-09',
+    tag: 'v0.2.19',
+    summary: '修复 Antigravity 会话项目名被识别为通用名称的问题，准确还原真实工作区名称',
+    highlights: [
+      { type: 'fix', text: '精准解析 Antigravity 会话绑定的工作区目录名，解决项目中大量会话显示为 CLI Project 的问题' },
+      { type: 'ux', text: '优化本地会话树与接力选择列表的项目分组识别准确度' }
+    ]
+  },
+  {
+    version: '0.2.18',
+    date: '2026-12-09',
+    tag: 'v0.2.18',
+    summary: '控制中心全面体验升级：全局快捷键、SSE 断线横幅、接力多选与账号切换',
+    highlights: [
+      { type: 'feat', text: '新增全局快捷键 Cmd+1..5 快速切 Tab、Cmd+K 聚焦搜索与统一 Esc 关闭弹窗支持' },
+      { type: 'feat', text: '支持账号退出登录 / 切换账号，并在设置页提供一键打开团队控制台入口' },
+      { type: 'ux', text: '团队接力选择器按项目分组并支持全项目整包一键接力与批量多选' },
+      { type: 'ux', text: '统一高危操作确认弹窗、AI 助手记忆引擎与权限模式，新增 SSE 断线重连提示' },
+      { type: 'perf', text: '会话搜索防抖与筛选空态一键重置，长列表过滤更流畅' }
+    ]
+  },
+  {
+    version: '0.2.17',
+    date: '2026-12-09',
+    tag: 'v0.2.17',
+    summary: '接力交互闭环、AI 引擎安装引导、自定义服务端地址与 macOS 托盘加固',
+    highlights: [
+      { type: 'feat', text: '发起接力支持从空态直接选择本地会话，并优化创建成功后的跳转反馈' },
+      { type: 'feat', text: 'AI 助手检测到所选本地 CLI 未安装时，弹出安装命令与引导面板' },
+      { type: 'feat', text: '支持在设置与首次引导中自定义私有部署服务端地址并恢复官方默认' },
+      { type: 'fix', text: '加固 macOS 原生菜单栏托盘生命周期与单实例窗口唤起可靠性' }
+    ]
+  },
+  {
+    version: '0.2.14',
+    date: '2026-12-07',
+    tag: 'v0.2.14',
+    summary: '独立「接力」工作台、统一本地/云端「会话」树与 Antigravity 参数修复',
+    highlights: [
+      { type: 'feat', text: '新增独立「接力」主视图，集中管理待接力、我发起的与只读外链' },
+      { type: 'feat', text: '统一「会话」视图合并本地待同步记录与云端已上报会话树' },
+      { type: 'fix', text: '修复 Antigravity 启动参数解析与托盘 2 项精简菜单交互' }
+    ]
+  },
+  {
+    version: '0.2.13',
+    date: '2026-12-07',
+    tag: 'v0.2.13',
+    summary: '升级品牌为 AgentFlow，内置本地 CLI AI 助手、只读 MCP、定时日/周报与客户端内自动更新',
+    highlights: [
+      { type: 'feat', text: '内置只读「AI 助手」工作台，支持调用本地 Claude/Codex/Antigravity/Cursor/WorkBuddy CLI 并自动挂载 MCP' },
+      { type: 'feat', text: '支持配置每日日报、每周周报自动生成计划与一键立即生成' },
+      { type: 'feat', text: '客户端设置页支持检查版本更新、查看进度并一键应用升级重启' }
+    ]
+  },
+  {
+    version: '0.2.12',
+    date: '2026-12-07',
+    tag: 'v0.2.12',
+    summary: '临时会话目录规则隔离，防止父级规则误覆盖未绑定项目的会话',
+    highlights: [
+      { type: 'fix', text: '阻止用户主目录与上层祖先目录规则级联应用到临时/未绑定目录会话，保障隐私边界' }
+    ]
+  },
+  {
+    version: '0.2.11',
+    date: '2026-12-07',
+    tag: 'v0.2.11',
+    summary: '新增本地会话交付产物发现上传与 get_shared_artifact MCP 工具',
+    highlights: [
+      { type: 'feat', text: '接力时支持自动扫描并附带本地会话关联交付产物，上游产出可随接力链传递' },
+      { type: 'feat', text: '服务端 MCP 新增 get_shared_artifact 工具与产物流感知接力提示词' }
+    ]
+  },
+  {
+    version: '0.2.10',
+    date: '2026-12-07',
+    tag: 'v0.2.10',
+    summary: '新增 Codex 会话监听器、自动启用 Codex hooks 并消除 Windows 控制台弹窗闪烁',
+    highlights: [
+      { type: 'feat', text: '支持 Codex 后台会话自动监听增量同步与 hooks 特性开关自动启用' },
+      { type: 'fix', text: '隐藏 Windows 后台子进程命令行黑框闪烁问题' }
+    ]
+  },
+  {
+    version: '0.2.9',
+    date: '2026-12-07',
+    tag: 'v0.2.9',
+    summary: '连接前智能检测本地工具、支持 WorkBuddy 国际版目录与桌面角落轻确认卡片',
+    highlights: [
+      { type: 'feat', text: '新增 WorkBuddy 国际版配置检测与自定义路径配置抽屉' },
+      { type: 'ux', text: '使用桌面角落轻提示卡片替代阻塞弹窗进行新项目上传确认' }
+    ]
+  },
+  {
+    version: '0.2.8',
+    date: '2026-12-07',
+    tag: 'v0.2.8',
+    summary: '推出 AgentFlow 桌面控制中心、团队接力交付物与跨平台托盘体验',
+    highlights: [
+      { type: 'feat', text: '上线图形化桌面控制中心，内置本地隐私脱敏、离线队列与企业团队协作同步' }
+    ]
+  }
+];
+
+export function normalizeReleaseVersion(version) {
+  return String(version || '').trim().replace(/^v/i, '');
+}
+
+export function getReleaseNotesPayload(latestVersion) {
+  return {
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.19',
+    releases: RELEASE_NOTES
+  };
+}
