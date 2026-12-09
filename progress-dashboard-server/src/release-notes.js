@@ -1,5 +1,16 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.21',
+    date: '2026-12-09',
+    tag: 'v0.2.21',
+    summary: '修复会话同步状态与项目策略徽标不一致问题，官网导航栏支持一键直链下载',
+    highlights: [
+      { type: 'fix', text: '分离真实已同步轮数（synced_turns）与本地解析游标，被忽略、待确认或已删除远端的会话不再误报「已同步」，并准确展示「已忽略」徽标' },
+      { type: 'fix', text: '修复单条会话的忽略策略泄露到整个项目标题栏的问题，项目头仅反映显式配置的目录规则' },
+      { type: 'ux', text: 'Web 首页右上角「立即下载」按钮改为自动识别访客系统并直接触发对应平台安装包下载' }
+    ]
+  },
+  {
     version: '0.2.20',
     date: '2026-12-09',
     tag: 'v0.2.20',
@@ -125,7 +136,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.20',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.21',
     releases: RELEASE_NOTES
   };
 }
