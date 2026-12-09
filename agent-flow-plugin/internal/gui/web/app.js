@@ -233,6 +233,17 @@
     return document.getElementById(id);
   }
 
+  function debounce(fn, delayMs = 180) {
+    let timer = null;
+    return (...args) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        fn(...args);
+      }, delayMs);
+    };
+  }
+
   function escapeHtml(value) {
     return String(value ?? '')
       .replace(/&/g, '&amp;')
@@ -2489,6 +2500,27 @@
     });
   }
 
+  function hasActiveSessionFilters() {
+    return Boolean(
+      state.sessions.agentFilter ||
+        state.sessions.projectFilter ||
+        (state.sessions.statusFilter && state.sessions.statusFilter !== 'all') ||
+        (state.sessions.query || '').trim()
+    );
+  }
+
+  function resetUnifiedSessionFilters() {
+    state.sessions.agentFilter = '';
+    state.sessions.projectFilter = '';
+    state.sessions.statusFilter = 'all';
+    state.sessions.query = '';
+    if (qs('sessions-agent-filter')) qs('sessions-agent-filter').value = '';
+    if (qs('sessions-project-filter')) qs('sessions-project-filter').value = '';
+    if (qs('sessions-status-filter')) qs('sessions-status-filter').value = 'all';
+    if (qs('sessions-search-input')) qs('sessions-search-input').value = '';
+    renderUnifiedSessionList();
+  }
+
   function renderUnifiedSessionList() {
     const listEl = qs('sessions-tree-list');
     if (!listEl) return;
@@ -2501,12 +2533,19 @@
 
     state.sessions.projectNodes.clear();
 
-    if (state.sessions.ownerScope === 'team' && isAdminViewer()) {
-      if (filtered.length === 0) {
-        listEl.innerHTML = '<div class="empty-state">当前条件下没有匹配到团队会话记录。</div>';
-        updateSessionsStickyBar();
-        return;
+    const isTeamScope = state.sessions.ownerScope === 'team' && isAdminViewer();
+    if (filtered.length === 0) {
+      const hasRaw = (state.sessions.merged || []).length > 0;
+      if (hasRaw && hasActiveSessionFilters()) {
+        listEl.innerHTML = `<div class="empty-state"><div>当前筛选条件下没有匹配的${isTeamScope ? '团队' : ''}会话记录。</div><div style="margin-top:10px;"><button type="button" class="btn btn-secondary btn-xs" data-reset-session-filters>一键重置筛选条件</button></div></div>`;
+      } else {
+        listEl.innerHTML = `<div class="empty-state">${isTeamScope ? '当前条件下没有匹配到团队会话记录。' : '当前条件下没有匹配到本地或云端会话记录。'}</div>`;
       }
+      updateSessionsStickyBar();
+      return;
+    }
+
+    if (isTeamScope) {
       const memberGroups = groupUnifiedSessionsByMember(filtered);
       listEl.innerHTML = memberGroups
         .map((mg) => {
@@ -6030,9 +6069,10 @@
     document.querySelectorAll('[data-relay-tab]').forEach((btn) => {
       btn.addEventListener('click', () => switchRelaySubTab(btn.dataset.relayTab));
     });
+    const debouncedRenderRelay = debounce(() => renderRelayList(), 180);
     qs('relay-search-input')?.addEventListener('input', (ev) => {
       state.relay.query = ev.target.value;
-      renderRelayList();
+      debouncedRenderRelay();
     });
     qs('relay-stage-filter')?.addEventListener('change', (ev) => {
       state.relay.stageFilter = ev.target.value;
@@ -6198,9 +6238,10 @@
       state.sessions.statusFilter = ev.target.value;
       renderUnifiedSessionList();
     });
+    const debouncedRenderSessions = debounce(() => renderUnifiedSessionList(), 180);
     qs('sessions-search-input')?.addEventListener('input', (ev) => {
       state.sessions.query = ev.target.value;
-      renderUnifiedSessionList();
+      debouncedRenderSessions();
     });
 
     qs('sessions-select-all-btn')?.addEventListener('click', () => {
@@ -6255,6 +6296,11 @@
     };
 
     qs('sessions-tree-list')?.addEventListener('click', async (ev) => {
+      const resetFiltersBtn = ev.target.closest('[data-reset-session-filters]');
+      if (resetFiltersBtn) {
+        resetUnifiedSessionFilters();
+        return;
+      }
       const toggleMoreBtn = ev.target.closest('[data-toggle-more-sessions]');
       if (toggleMoreBtn) {
         ev.stopPropagation();
