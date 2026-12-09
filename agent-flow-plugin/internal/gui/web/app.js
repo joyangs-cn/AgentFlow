@@ -198,6 +198,7 @@
       permissionMode: 'read-only',
       chats: [],
       activeChat: null,
+      autoScroll: true,
       streamingRunId: '',
       streamingChatId: '',
       streamingMessageId: '',
@@ -7552,6 +7553,7 @@
     try {
       const data = await apiFetch(`/api/local/assistant/chats/detail?id=${encodeURIComponent(id)}`);
       state.assistant.activeChat = data.chat || null;
+      state.assistant.autoScroll = true;
       if (data.chat?.engine) {
         state.assistant.selectedEngine = data.chat.engine;
       }
@@ -7560,7 +7562,7 @@
       }
       renderAssistantEngineSelectors();
       renderAssistantChatList();
-      renderAssistantChatMessages();
+      renderAssistantChatMessages({ forceScroll: true });
     } catch (err) {
       showToast(`打开对话失败: ${err.message}`, 'error');
     }
@@ -7568,12 +7570,13 @@
 
   function startNewAssistantChat() {
     state.assistant.activeChat = null;
+    state.assistant.autoScroll = true;
     renderAssistantChatList();
-    renderAssistantChatMessages();
+    renderAssistantChatMessages({ forceScroll: true });
     qs('asst-chat-input')?.focus();
   }
 
-  function renderAssistantChatMessages() {
+  function renderAssistantChatMessages(opts = {}) {
     const chat = state.assistant.activeChat;
     const titleEl = qs('asst-active-chat-title');
     const metaEl = qs('asst-active-chat-meta');
@@ -7596,8 +7599,9 @@
       return;
     }
 
+    const busy = Boolean(state.assistant.streamingRunId);
     msgsEl.innerHTML = msgs
-      .map((m) => {
+      .map((m, idx) => {
         const isUser = m.role === 'user';
         const roleLabel = isUser ? '我' : `助手 (${escapeHtml(m.engine || chat?.engine || '-')})`;
         const dur = m.duration_ms ? ` · ${(m.duration_ms / 1000).toFixed(1)}s` : '';
@@ -7624,15 +7628,42 @@
           bodyHtml = renderMarkdown(m.content || '') + (m.error ? `<p style="color:var(--rose);margin-top:8px;">异常：${escapeHtml(m.error)}</p>` : '');
         }
 
+        let actionsHtml = '';
+        if (m.status !== 'streaming') {
+          const actionBtns = [];
+          if (String(m.content || '').trim()) {
+            actionBtns.push(
+              `<button type="button" class="chat-msg-action-btn" data-copy-msg="${escapeHtml(m.id)}" title="${isUser ? '复制提问' : '复制 Markdown'}">复制</button>`
+            );
+          }
+          if (!isUser) {
+            let hasPrevUser = false;
+            for (let k = idx - 1; k >= 0; k -= 1) {
+              if (msgs[k]?.role === 'user' && String(msgs[k]?.content || '').trim()) {
+                hasPrevUser = true;
+                break;
+              }
+            }
+            if (hasPrevUser) {
+              actionBtns.push(
+                `<button type="button" class="chat-msg-action-btn" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''} title="使用当前引擎重新生成">重新生成</button>`
+              );
+            }
+          }
+          if (actionBtns.length > 0) {
+            actionsHtml = `<span class="chat-msg-actions">${actionBtns.join('')}</span>`;
+          }
+        }
+
         return `
           <div class="chat-msg ${isUser ? 'chat-msg-user' : 'chat-msg-assistant'}" data-msg-id="${escapeHtml(m.id)}">
-            <div class="chat-msg-meta"><span>${roleLabel}${statusTag}${dur}</span></div>
+            <div class="chat-msg-meta"><span>${roleLabel}${statusTag}${dur}</span>${actionsHtml}</div>
             <div class="chat-bubble ${isUser ? '' : 'md-body'}">${toolsHtml}${bodyHtml}</div>
           </div>`;
       })
       .join('');
 
-    if (scrollEl) {
+    if (scrollEl && (opts.forceScroll || state.assistant.autoScroll)) {
       scrollEl.scrollTop = scrollEl.scrollHeight;
     }
     syncStreamingButtons();
@@ -7678,11 +7709,12 @@
         },
       });
       state.assistant.activeChat = res.chat;
+      state.assistant.autoScroll = true;
       state.assistant.streamingRunId = res.run_id || '';
       state.assistant.streamingChatId = res.chat_id || '';
       state.assistant.streamingMessageId = res.message_id || '';
       syncStreamingButtons();
-      renderAssistantChatMessages();
+      renderAssistantChatMessages({ forceScroll: true });
       loadAssistantChats();
     } catch (err) {
       if (inputEl && !overridePrompt) {
@@ -7847,8 +7879,21 @@
       state.assistant.config = res.config || cfgObj;
       if (toastMsg) showToast(toastMsg, 'success');
     } catch (err) {
-      showToast(`保存配置失败: ${err.message}`, 'error');
+      if (toastMsg) {
+        showToast(`保存配置失败: ${err.message}`, 'error');
+      }
     }
+  }
+
+  function persistAssistantPreferences() {
+    if (!state.assistant.config) return;
+    const cur = state.assistant.config;
+    const nextCfg = {
+      ...cur,
+      default_engine: state.assistant.selectedEngine || cur.default_engine || '',
+      default_permission: state.assistant.permissionMode || cur.default_permission || 'read-only',
+    };
+    saveAssistantConfigPatch(nextCfg, '');
   }
 
   async function saveAssistantSchedule() {
@@ -8016,6 +8061,7 @@
     qs('asst-engine-select')?.addEventListener('change', (ev) => {
       state.assistant.selectedEngine = ev.target.value;
       renderAssistantEngineSelectors();
+      persistAssistantPreferences();
     });
 
     qs('asst-engine-hint-banner')?.addEventListener('click', (ev) => {
@@ -8052,6 +8098,7 @@
         }
       }
       renderAssistantEngineSelectors();
+      persistAssistantPreferences();
       closeEngineInstallModal();
       showToast(`已切换本地引擎为 ${eng.name}`, 'success');
       await resumePendingActionAfterEngineReady(pending);
@@ -8094,7 +8141,44 @@
       btn.addEventListener('click', () => {
         state.assistant.permissionMode = btn.dataset.asstPerm === 'full' ? 'full' : 'read-only';
         renderAssistantEngineSelectors();
+        persistAssistantPreferences();
       });
+    });
+
+    qs('asst-chat-scroll')?.addEventListener('scroll', (ev) => {
+      const el = ev.currentTarget;
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      state.assistant.autoScroll = dist <= 48;
+    });
+
+    qs('asst-chat-messages')?.addEventListener('click', async (ev) => {
+      const copyBtn = ev.target.closest('[data-copy-msg]');
+      if (copyBtn) {
+        const msgId = copyBtn.dataset.copyMsg;
+        const msg = (state.assistant.activeChat?.messages || []).find((m) => m.id === msgId);
+        if (msg?.content) {
+          copyToClipboard(msg.content, msg.role === 'user' ? '已复制提问内容' : '已复制回复内容');
+        }
+        return;
+      }
+      const regenBtn = ev.target.closest('[data-regen-msg]');
+      if (regenBtn) {
+        if (state.assistant.streamingRunId) return;
+        const msgId = regenBtn.dataset.regenMsg;
+        const msgs = state.assistant.activeChat?.messages || [];
+        const idx = msgs.findIndex((m) => m.id === msgId);
+        if (idx <= 0) return;
+        let promptToRun = '';
+        for (let k = idx - 1; k >= 0; k -= 1) {
+          if (msgs[k]?.role === 'user' && String(msgs[k]?.content || '').trim()) {
+            promptToRun = String(msgs[k].content).trim();
+            break;
+          }
+        }
+        if (promptToRun) {
+          await sendAssistantMessage(promptToRun);
+        }
+      }
     });
 
     qs('asst-new-chat-btn')?.addEventListener('click', startNewAssistantChat);
