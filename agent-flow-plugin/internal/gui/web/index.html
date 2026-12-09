@@ -1235,6 +1235,37 @@
     </div>
   </div>
 
+  <!-- Save Prompt Template Modal -->
+  <div id="template-save-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+    <div class="modal-panel modal-panel-sm" role="dialog" aria-modal="true" aria-labelledby="tpl-save-modal-title">
+      <header class="modal-header">
+        <div>
+          <h2 id="tpl-save-modal-title" class="modal-title">存为常用提示词</h2>
+          <p class="muted-meta">保存后可直接在 AI 助手空白页或快捷栏一键复用</p>
+        </div>
+        <button type="button" id="tpl-save-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+      </header>
+      <div class="modal-body">
+        <div style="margin-bottom:10px;">
+          <label class="field-label" for="tpl-save-name-input">模板名称</label>
+          <input type="text" id="tpl-save-name-input" class="input input-sm" maxlength="40" placeholder="例如：今日工作日报汇总" />
+        </div>
+        <div style="margin-bottom:10px;">
+          <label class="field-label" for="tpl-save-desc-input">简短说明（可选）</label>
+          <input type="text" id="tpl-save-desc-input" class="input input-sm" maxlength="80" placeholder="例如：汇总今天的代码提交与协作进展" />
+        </div>
+        <div>
+          <label class="field-label" for="tpl-save-prompt-input">提示词内容</label>
+          <textarea id="tpl-save-prompt-input" class="textarea" rows="5" placeholder="输入常用提示词内容..."></textarea>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" id="tpl-save-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+        <button type="button" id="tpl-save-confirm-btn" class="btn btn-primary btn-sm">保存模板</button>
+      </footer>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="app.js"></script>

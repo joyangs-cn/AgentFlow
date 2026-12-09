@@ -7578,7 +7578,69 @@
     loadAssistantChats();
   }
 
-  async function saveCurrentPromptAsTemplate() {
+  function openTemplateSaveModal(promptText) {
+    const backdrop = qs('template-save-modal-backdrop');
+    const nameEl = qs('tpl-save-name-input');
+    const descEl = qs('tpl-save-desc-input');
+    const promptEl = qs('tpl-save-prompt-input');
+    if (!backdrop || !nameEl || !promptEl) return;
+
+    const cleanPrompt = String(promptText || '').trim();
+    const suggestedName = cleanPrompt.replace(/\s+/g, ' ').slice(0, 16);
+    nameEl.value = suggestedName;
+    if (descEl) descEl.value = '';
+    promptEl.value = cleanPrompt;
+
+    backdrop.classList.remove('is-hidden');
+    backdrop.setAttribute('aria-hidden', 'false');
+    requestAnimationFrame(() => {
+      nameEl.focus();
+      nameEl.select();
+    });
+  }
+
+  function closeTemplateSaveModal() {
+    const backdrop = qs('template-save-modal-backdrop');
+    if (!backdrop) return;
+    backdrop.classList.add('is-hidden');
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+
+  async function confirmSavePromptTemplate() {
+    const nameEl = qs('tpl-save-name-input');
+    const descEl = qs('tpl-save-desc-input');
+    const promptEl = qs('tpl-save-prompt-input');
+    const btn = qs('tpl-save-confirm-btn');
+    const name = (nameEl?.value || '').trim();
+    const description = (descEl?.value || '').trim();
+    const prompt = (promptEl?.value || '').trim();
+
+    if (!name) {
+      showToast('请输入模板名称', 'error');
+      nameEl?.focus();
+      return;
+    }
+    if (!prompt) {
+      showToast('提示词内容不能为空', 'error');
+      promptEl?.focus();
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+      const custom = [
+        ...(state.assistant.config?.custom_templates || []),
+        { name, description, prompt },
+      ];
+      await saveAssistantConfigPatch({ ...(state.assistant.config || {}), custom_templates: custom }, '已保存常用提示词');
+      closeTemplateSaveModal();
+      await loadAssistantStatus(false);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function saveCurrentPromptAsTemplate() {
     const inputText = (qs('asst-chat-input')?.value || '').trim();
     const lastUser = [...(state.assistant.activeChat?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
     const promptText = inputText || lastUser;
@@ -7586,12 +7648,7 @@
       showToast('请先在输入框输入提示词或发送一条提问', 'error');
       return;
     }
-    const name = window.prompt('请输入常用提示词名称：', promptText.slice(0, 16));
-    if (!name || !name.trim()) return;
-
-    const custom = [...(state.assistant.config?.custom_templates || []), { name: name.trim(), prompt: promptText }];
-    await saveAssistantConfigPatch({ ...(state.assistant.config || {}), custom_templates: custom }, '已保存常用提示词');
-    await loadAssistantStatus(false);
+    openTemplateSaveModal(promptText);
   }
 
   async function deleteCustomTemplate(tplId) {
@@ -7873,6 +7930,15 @@
     qs('asst-send-btn')?.addEventListener('click', () => sendAssistantMessage());
     qs('asst-abort-btn')?.addEventListener('click', abortAssistantRun);
     qs('asst-save-template-btn')?.addEventListener('click', saveCurrentPromptAsTemplate);
+    qs('tpl-save-close-btn')?.addEventListener('click', closeTemplateSaveModal);
+    qs('tpl-save-cancel-btn')?.addEventListener('click', closeTemplateSaveModal);
+    qs('tpl-save-confirm-btn')?.addEventListener('click', confirmSavePromptTemplate);
+    qs('tpl-save-name-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && !ev.isComposing) {
+        ev.preventDefault();
+        confirmSavePromptTemplate();
+      }
+    });
 
     qs('asst-chat-input')?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
