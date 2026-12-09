@@ -22,7 +22,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.2.19"
+var Version = "0.2.20"
 
 type appDeps struct {
 	spawnFlush    func(binaryPath string) error

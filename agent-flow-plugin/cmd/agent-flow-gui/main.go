@@ -13,7 +13,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.2.19"
+var Version = "0.2.20"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "gui" {

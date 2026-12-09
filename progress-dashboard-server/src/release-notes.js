@@ -1,5 +1,18 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.20',
+    date: '2026-12-09',
+    tag: 'v0.2.20',
+    summary: '全链路零配置上手体验升级：一步登录、Deeplink 自动回跳、自动扫连工具与更新日志预览',
+    highlights: [
+      { type: 'feat', text: '登录后自动扫描并连接本地已安装 AI 工具；手动断开的工具不再出现在本地会话扫描与刷新列表中（保留远端已同步记录）' },
+      { type: 'feat', text: '新安装客户端默认启用自动同步，首次引导精简为一步登录，支持网页登录自动确认、agentflow:// Deeplink 拉回客户端与一次性授权码兜底' },
+      { type: 'feat', text: '设置页新增「系统桌面通知」开关、同步策略去重、空离线队列自动收起、目录选择器与新工具一键连接横幅' },
+      { type: 'ux', text: 'AI 助手定时日/周报开关切换即自动保存并智能优选可用引擎，接力空态新增快捷引导与侧边栏账号状态胶囊' },
+      { type: 'feat', text: 'Web 首页与桌面端设置页新增「更新日志」时间线及升级更新摘要预览' }
+    ]
+  },
+  {
     version: '0.2.19',
     date: '2026-12-09',
     tag: 'v0.2.19',
@@ -112,7 +125,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.19',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.20',
     releases: RELEASE_NOTES
   };
 }

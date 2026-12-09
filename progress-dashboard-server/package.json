@@ -1,6 +1,6 @@
 {
   "name": "progress-dashboard-server",
-  "version": "0.2.19",
+  "version": "0.2.20",
   "description": "AgentFlow AI coding collaboration, session sharing, and team workflow server (zero external dependencies, Node.js v22 ESM + node:sqlite)",
   "type": "module",
   "private": true,
