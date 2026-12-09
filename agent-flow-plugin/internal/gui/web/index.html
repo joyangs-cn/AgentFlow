@@ -675,7 +675,7 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">实时连接上传模式</h2>
+                <h2 class="card-title">默认同步策略</h2>
               </div>
               <span id="ov-mode-badge" class="badge badge-primary">询问模式</span>
             </div>
@@ -685,6 +685,10 @@
               <button type="button" class="seg-btn" data-mode="manual">仅手动</button>
             </div>
             <p id="ov-mode-hint" class="mode-hint">未配置规则的项目将弹出确认卡片，避免隐私会话误上传。</p>
+            <label id="set-ask-remember-row" class="settings-inline-toggle is-hidden">
+              <input type="checkbox" id="priv-default-allow-box" checked />
+              <span>弹窗询问时默认勾选「允许当前项目自动同步」</span>
+            </label>
             <div class="card-actions">
               <button type="button" id="ov-pause-btn" class="btn btn-secondary btn-xs">暂停 1 小时</button>
               <button type="button" id="ov-resume-btn" class="btn btn-primary btn-xs is-hidden">恢复同步</button>
@@ -692,7 +696,7 @@
           </div>
 
           <!-- Local Queue Card -->
-          <div class="card">
+          <div id="set-queue-card" class="card is-hidden">
             <div class="card-header">
               <div>
                 <h2 class="card-title">本地离线上传队列</h2>
@@ -717,43 +721,15 @@
               <button type="button" id="set-scan-agents-btn" class="btn btn-secondary btn-sm">全盘扫描检测</button>
             </div>
           </div>
+          <div id="set-new-agents-banner" class="info-banner set-new-agents-banner is-hidden">
+            <span id="set-new-agents-text"></span>
+            <button type="button" id="set-connect-new-agents-btn" class="btn btn-primary btn-xs">一键全部连接</button>
+          </div>
           <div id="set-hooks-list" class="hooks-grid"></div>
         </div>
 
         <section id="settings-privacy-section" class="section-gap">
-          <div class="card">
-            <div class="card-header" style="margin-bottom: 4px;">
-              <div>
-                <h2 class="card-title">默认同步策略与弹窗行为</h2>
-                <p class="card-desc">选择后即时自动保存，控制已连接工具捕获会话后的默认处理模式与弹窗习惯</p>
-              </div>
-            </div>
-            <div class="settings-item-list">
-              <div class="settings-item-row">
-                <div>
-                  <div class="settings-item-title">全局上传模式</div>
-                  <div class="settings-item-desc">控制检测到新会话时的默认上报与弹窗询问方式</div>
-                </div>
-                <div id="priv-upload-mode-seg" class="segmented-control owner-scope-control" role="group" aria-label="全局上传模式">
-                  <button type="button" class="seg-btn" data-priv-mode="ask">每次询问</button>
-                  <button type="button" class="seg-btn" data-priv-mode="auto">自动同步</button>
-                  <button type="button" class="seg-btn" data-priv-mode="manual">仅手动</button>
-                </div>
-              </div>
-              <div class="settings-item-row">
-                <div>
-                  <div class="settings-item-title">确认弹窗默认记住项目</div>
-                  <div class="settings-item-desc">弹窗询问时默认勾选「允许当前项目（文件夹）的所有会话自动同步」</div>
-                </div>
-                <label class="ui-switch" aria-label="确认弹窗默认勾选信任当前项目">
-                  <input type="checkbox" id="priv-default-allow-box" checked />
-                  <span class="ui-switch-slider"></span>
-                </label>
-              </div>
-            </div>
-          </div>
-
-          <details id="settings-rules-redact-fold" class="card section-gap settings-fold-card">
+          <details id="settings-rules-redact-fold" class="card settings-fold-card">
             <summary class="settings-fold-summary">
               <div>
                 <h2 class="card-title">项目文件夹规则与自定义脱敏</h2>
@@ -774,7 +750,10 @@
                   </div>
                 </div>
                 <form id="priv-add-rule-form" class="rule-add-form">
-                  <input type="text" id="priv-rule-path" class="input input-sm flex-1" placeholder="项目文件夹路径，例如 /Users/you/work/secret-repo" required />
+                  <div class="rule-path-input-group">
+                    <input type="text" id="priv-rule-path" class="input input-sm flex-1" placeholder="项目文件夹路径，例如 /Users/you/work/secret-repo" required />
+                    <button type="button" id="priv-rule-pick-dir-btn" class="btn btn-secondary btn-sm">浏览...</button>
+                  </div>
                   <input type="text" id="priv-rule-name" class="input input-sm" placeholder="显示名称（可选）" />
                   <select id="priv-rule-decision" class="input input-sm">
                     <option value="allow">允许自动同步</option>

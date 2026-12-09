@@ -1707,12 +1707,15 @@
     document.querySelectorAll('#ov-mode-switch .seg-btn').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.mode === uploadMode);
     });
+    qs('set-ask-remember-row')?.classList.toggle('is-hidden', uploadMode !== 'ask');
 
     qs('ov-pause-btn')?.classList.toggle('is-hidden', paused);
     qs('ov-resume-btn')?.classList.toggle('is-hidden', !paused);
 
-    // Queue
-    if (qs('ov-queue-count')) qs('ov-queue-count').textContent = String(st.queue_count || 0);
+    // Queue (auto-hide card when queue is empty)
+    const queueCount = Number(st.queue_count || 0);
+    if (qs('ov-queue-count')) qs('ov-queue-count').textContent = String(queueCount);
+    qs('set-queue-card')?.classList.toggle('is-hidden', queueCount <= 0);
 
     // Pending cards (auto-hide entire card when empty)
     const pendingCard = qs('ov-pending-card');
@@ -5822,13 +5825,13 @@
 
   function renderPrivacyTab() {
     const policy = state.policy || {};
-    const mode = policy.upload_mode || 'ask';
-    document.querySelectorAll('#priv-upload-mode-seg [data-priv-mode]').forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset.privMode === mode);
-    });
     const terms = Array.isArray(policy.custom_redact_terms) ? policy.custom_redact_terms : [];
-    qs('priv-default-allow-box').checked = policy.default_allow_project_box !== false;
-    qs('priv-terms-textarea').value = terms.join('\n');
+    if (qs('priv-default-allow-box')) {
+      qs('priv-default-allow-box').checked = policy.default_allow_project_box !== false;
+    }
+    if (qs('priv-terms-textarea')) {
+      qs('priv-terms-textarea').value = terms.join('\n');
+    }
 
     const rules = Array.isArray(policy.project_rules) ? policy.project_rules : [];
     const rulesCountBadge = qs('priv-rules-count-badge');
@@ -5897,6 +5900,26 @@
     return fallback;
   }
 
+  function getPendingConnectTargets(hookTargets) {
+    const targets = Array.isArray(hookTargets) ? hookTargets : [];
+    return targets.filter((item) => item && item.detected && !item.installed && !item.disabled);
+  }
+
+  function renderNewAgentsBanner(hookTargets) {
+    const banner = qs('set-new-agents-banner');
+    const textEl = qs('set-new-agents-text');
+    if (!banner || !textEl) return;
+    const pending = getPendingConnectTargets(hookTargets);
+    if (pending.length === 0) {
+      banner.classList.add('is-hidden');
+      textEl.textContent = '';
+      return;
+    }
+    const names = pending.map((item) => agentLabel(item.target)).join('、');
+    textEl.textContent = `检测到 ${pending.length} 款已安装的本地 AI 工具尚未连接：${names}`;
+    banner.classList.remove('is-hidden');
+  }
+
   function renderSettingsTab() {
     const st = state.status || {};
     const loggedIn = isAccountLoggedIn(st);
@@ -5923,6 +5946,7 @@
     renderSettingsUpdateCard();
 
     const targets = Array.isArray(st.hook_targets) ? st.hook_targets : [];
+    renderNewAgentsBanner(targets);
     const listEl = qs('set-hooks-list');
     if (targets.length === 0) {
       listEl.innerHTML = '<div class="empty-state">暂未获取到 AI 工具检测信息。</div>';
@@ -6912,12 +6936,27 @@
     qs('delete-modal-cancel-btn')?.addEventListener('click', closeDeleteModal);
     qs('delete-modal-confirm-btn')?.addEventListener('click', () => confirmDeleteRemoteSessions());
 
-    // Privacy Tab (inside Settings, auto-saves on change)
-    qs('priv-upload-mode-seg')?.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('[data-priv-mode]');
-      if (!btn) return;
-      const mode = btn.dataset.privMode || 'ask';
-      savePolicyPatch({ upload_mode: mode }, '默认上传模式已更新');
+    // Privacy Rules (inside Settings, auto-saves on change)
+    qs('priv-rule-pick-dir-btn')?.addEventListener('click', async () => {
+      const btn = qs('priv-rule-pick-dir-btn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiFetch('/api/local/agents/pick-path', {
+          method: 'POST',
+          body: { kind: 'dir', title: '选择项目文件夹' },
+        });
+        if (res?.ok && !res?.cancelled && res?.path) {
+          if (qs('priv-rule-path')) qs('priv-rule-path').value = res.path;
+          const nameInput = qs('priv-rule-name');
+          if (nameInput && !nameInput.value.trim()) {
+            nameInput.value = basenameOfPath(res.path);
+          }
+        }
+      } catch (err) {
+        showToast(`选择文件夹失败: ${err.message}`, 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
 
     qs('priv-add-rule-form')?.addEventListener('submit', async (ev) => {
@@ -7070,6 +7109,30 @@
 
     qs('set-scan-agents-btn')?.addEventListener('click', (ev) => {
       runAgentScan(true, ev.currentTarget);
+    });
+
+    qs('set-connect-new-agents-btn')?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      const pending = getPendingConnectTargets(state.status?.hook_targets);
+      if (pending.length === 0) return;
+      const targets = pending.map((item) => item.target);
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '连接中...';
+      try {
+        await apiFetch('/api/local/hooks/install', {
+          method: 'POST',
+          body: { targets },
+        });
+        showToast(`已一键连接 ${targets.length} 款 AI 工具`, 'success');
+        await refreshStatusAndPending();
+        onAgentConnectionsChanged();
+      } catch (err) {
+        showToast(`一键连接失败: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
     });
 
     qs('set-hooks-list')?.addEventListener('change', (ev) => {
