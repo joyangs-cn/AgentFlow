@@ -1507,6 +1507,10 @@ body.mode-consent {
   padding: 16px;
 }
 
+.modal-backdrop-top {
+  z-index: 68;
+}
+
 .modal-panel {
   width: min(680px, 100%);
   max-height: 90vh;

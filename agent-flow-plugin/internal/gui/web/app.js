@@ -159,6 +159,11 @@
     deleteModal: {
       sessionIds: [],
     },
+    confirmModal: {
+      open: false,
+      busy: false,
+      onConfirm: null,
+    },
     onboarding: {
       dismissed: false,
       autoPrompted: false,
@@ -5416,6 +5421,58 @@
     }
   }
 
+  function openConfirmModal({
+    title = '确认操作',
+    desc = '',
+    warning = '',
+    confirmText = '确认',
+    confirmDanger = true,
+    onConfirm = null,
+  } = {}) {
+    const backdrop = qs('confirm-modal-backdrop');
+    const titleEl = qs('confirm-modal-title');
+    const descEl = qs('confirm-modal-desc');
+    const warnEl = qs('confirm-modal-warning');
+    const okBtn = qs('confirm-modal-ok-btn');
+    const cancelBtn = qs('confirm-modal-cancel-btn');
+    if (!backdrop || !okBtn) return;
+
+    if (titleEl) titleEl.textContent = title;
+    if (descEl) descEl.textContent = desc;
+    if (warnEl) {
+      if (warning) {
+        warnEl.textContent = warning;
+        warnEl.classList.remove('is-hidden');
+      } else {
+        warnEl.textContent = '';
+        warnEl.classList.add('is-hidden');
+      }
+    }
+    okBtn.textContent = confirmText;
+    okBtn.className = confirmDanger ? 'btn btn-danger btn-sm' : 'btn btn-primary btn-sm';
+    okBtn.disabled = false;
+    if (cancelBtn) cancelBtn.disabled = false;
+
+    state.confirmModal = {
+      open: true,
+      busy: false,
+      onConfirm: typeof onConfirm === 'function' ? onConfirm : null,
+    };
+    backdrop.classList.remove('is-hidden');
+    backdrop.setAttribute('aria-hidden', 'false');
+    requestAnimationFrame(() => cancelBtn?.focus());
+  }
+
+  function closeConfirmModal() {
+    if (state.confirmModal.busy) return;
+    const backdrop = qs('confirm-modal-backdrop');
+    if (!backdrop) return;
+    state.confirmModal.open = false;
+    state.confirmModal.onConfirm = null;
+    backdrop.classList.add('is-hidden');
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+
   // Delete Confirmation Modal
   function openDeleteModal(sessionIds) {
     state.deleteModal.sessionIds = sessionIds;
@@ -5730,14 +5787,24 @@
       }
     });
 
-    qs('ov-clear-queue-btn')?.addEventListener('click', async () => {
-      try {
-        await apiFetch('/api/local/queue/clear', { method: 'POST', body: {} });
-        showToast('已清空本地上传队列', 'success');
-        refreshStatusAndPending();
-      } catch (err) {
-        showToast(`清空队列失败: ${err.message}`, 'error');
+    qs('ov-clear-queue-btn')?.addEventListener('click', () => {
+      const qCount = Number(state.status?.queue_count || 0);
+      if (qCount <= 0) {
+        showToast('当前本地上传队列为空', 'info');
+        return;
       }
+      openConfirmModal({
+        title: '确认清空本地上传队列',
+        desc: `确定要清空本地待发送队列中的 ${qCount} 条事件吗？`,
+        warning: '清空后这些尚未上传的事件将被永久移除，如需同步需后续通过历史扫描重新上传。',
+        confirmText: '确认清空',
+        confirmDanger: true,
+        onConfirm: async () => {
+          await apiFetch('/api/local/queue/clear', { method: 'POST', body: {} });
+          showToast('已清空本地上传队列', 'success');
+          refreshStatusAndPending();
+        },
+      });
     });
 
     qs('ov-pending-list')?.addEventListener('click', async (ev) => {
@@ -5843,15 +5910,22 @@
       }
       const revShareBtn = ev.target.closest('[data-relay-revoke-share]');
       if (revShareBtn) {
-        try {
-          await apiFetch(`/api/local/remote/shares?share_id=${encodeURIComponent(revShareBtn.dataset.relayRevokeShare)}`, {
-            method: 'DELETE',
-          });
-          showToast('已撤销协作分享', 'success');
-          await loadRelayTab();
-        } catch (err) {
-          showToast(`撤销失败: ${err.message}`, 'error');
-        }
+        const shareId = revShareBtn.dataset.relayRevokeShare;
+        const sh = (state.relay.sentShares || []).find((x) => x.id === shareId);
+        openConfirmModal({
+          title: '确认撤销团队接力',
+          desc: `确定要撤销「${sh?.title || shareId}」吗？`,
+          warning: '撤销后，接收方同事将无法再通过接力列表或 MCP 工具读取该次协作上下文。',
+          confirmText: '确认撤销',
+          confirmDanger: true,
+          onConfirm: async () => {
+            await apiFetch(`/api/local/remote/shares?share_id=${encodeURIComponent(shareId)}`, {
+              method: 'DELETE',
+            });
+            showToast('已撤销协作分享', 'success');
+            await loadRelayTab();
+          },
+        });
         return;
       }
       const copyLinkBtn = ev.target.closest('[data-relay-copy-link]');
@@ -5861,15 +5935,22 @@
       }
       const revLinkBtn = ev.target.closest('[data-relay-revoke-link]');
       if (revLinkBtn) {
-        try {
-          await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(revLinkBtn.dataset.relayRevokeLink)}`, {
-            method: 'DELETE',
-          });
-          showToast('已撤销只读外链', 'success');
-          await loadRelayTab();
-        } catch (err) {
-          showToast(`撤销失败: ${err.message}`, 'error');
-        }
+        const linkId = revLinkBtn.dataset.relayRevokeLink;
+        const lnk = (state.relay.shareLinks || []).find((x) => x.id === linkId);
+        openConfirmModal({
+          title: '确认撤销只读外链',
+          desc: `确定要撤销外链「${lnk?.title || linkId}」吗？`,
+          warning: '撤销后该只读分享链接将立即失效，外部访问者无法继续打开查看。',
+          confirmText: '确认撤销',
+          confirmDanger: true,
+          onConfirm: async () => {
+            await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(linkId)}`, {
+              method: 'DELETE',
+            });
+            showToast('已撤销只读外链', 'success');
+            await loadRelayTab();
+          },
+        });
         return;
       }
       if (!ev.target.closest('button, a, input')) {
@@ -6371,20 +6452,55 @@
       copyToClipboard(qs('share-link-url-out').value, '已复制分享链接');
     });
 
-    qs('share-existing-links-list')?.addEventListener('click', async (ev) => {
+    qs('share-existing-links-list')?.addEventListener('click', (ev) => {
       const copyBtn = ev.target.closest('[data-modal-copy-url]');
       if (copyBtn) return copyToClipboard(copyBtn.dataset.modalCopyUrl, '已复制分享链接');
       const revBtn = ev.target.closest('[data-modal-revoke-link]');
       if (revBtn) {
-        try {
-          await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(revBtn.dataset.modalRevokeLink)}`, {
-            method: 'DELETE',
-          });
-          showToast('已撤销外链', 'success');
-          loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
-        } catch (err) {
-          showToast(`撤销失败: ${err.message}`, 'error');
-        }
+        const linkId = revBtn.dataset.modalRevokeLink;
+        openConfirmModal({
+          title: '确认撤销只读外链',
+          desc: '确定要撤销这条只读分享外链吗？',
+          warning: '撤销后该外链将立即失效，外部访问者无法继续查看。',
+          confirmText: '确认撤销',
+          confirmDanger: true,
+          onConfirm: async () => {
+            await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(linkId)}`, {
+              method: 'DELETE',
+            });
+            showToast('已撤销外链', 'success');
+            loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
+            if (state.activeTab === 'relay') loadRelayTab();
+          },
+        });
+      }
+    });
+
+    // Unified Confirmation Modal
+    qs('confirm-modal-close-btn')?.addEventListener('click', closeConfirmModal);
+    qs('confirm-modal-cancel-btn')?.addEventListener('click', closeConfirmModal);
+    qs('confirm-modal-ok-btn')?.addEventListener('click', async () => {
+      if (state.confirmModal.busy || typeof state.confirmModal.onConfirm !== 'function') {
+        closeConfirmModal();
+        return;
+      }
+      const okBtn = qs('confirm-modal-ok-btn');
+      const cancelBtn = qs('confirm-modal-cancel-btn');
+      const fn = state.confirmModal.onConfirm;
+      state.confirmModal.busy = true;
+      if (okBtn) okBtn.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      try {
+        await fn();
+        state.confirmModal.busy = false;
+        closeConfirmModal();
+      } catch (err) {
+        state.confirmModal.busy = false;
+        showToast(err?.message || '操作失败', 'error');
+      } finally {
+        state.confirmModal.busy = false;
+        if (okBtn) okBtn.disabled = false;
+        if (cancelBtn) cancelBtn.disabled = false;
       }
     });
 
@@ -6441,19 +6557,26 @@
       }
     });
 
-    qs('priv-rules-list')?.addEventListener('click', async (ev) => {
+    qs('priv-rules-list')?.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-del-rule-path]');
       if (!btn) return;
-      try {
-        await apiFetch('/api/local/policy/project-rule', {
-          method: 'DELETE',
-          body: { path: btn.dataset.delRulePath, project_key: btn.dataset.delRuleKey },
-        });
-        showToast('项目规则已删除', 'success');
-        refreshStatusAndPending();
-      } catch (err) {
-        showToast(`删除失败: ${err.message}`, 'error');
-      }
+      const rulePath = btn.dataset.delRulePath;
+      const ruleKey = btn.dataset.delRuleKey;
+      openConfirmModal({
+        title: '确认删除项目目录规则',
+        desc: `确定要删除 ${rulePath || ruleKey || '该项目'} 的同步规则吗？`,
+        warning: '删除后该项目的新会话将恢复按默认同步策略处理。',
+        confirmText: '确认删除',
+        confirmDanger: true,
+        onConfirm: async () => {
+          await apiFetch('/api/local/policy/project-rule', {
+            method: 'DELETE',
+            body: { path: rulePath, project_key: ruleKey },
+          });
+          showToast('项目规则已删除', 'success');
+          refreshStatusAndPending();
+        },
+      });
     });
 
     qs('priv-save-terms-btn')?.addEventListener('click', async () => {
@@ -7952,9 +8075,20 @@
       if (delBtn) {
         ev.stopPropagation();
         const id = delBtn.dataset.delChat;
-        await apiFetch(`/api/local/assistant/chats?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
-        if (state.assistant.activeChat?.id === id) state.assistant.activeChat = null;
-        await loadAssistantChats();
+        const chatItem = (state.assistant.chats || []).find((c) => c.id === id);
+        openConfirmModal({
+          title: '确认删除对话',
+          desc: `确定要删除对话「${chatItem?.title || '新对话'}」吗？`,
+          warning: '删除后本地对话记录将永久移除，无法恢复。',
+          confirmText: '确认删除',
+          confirmDanger: true,
+          onConfirm: async () => {
+            await apiFetch(`/api/local/assistant/chats?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+            if (state.assistant.activeChat?.id === id) state.assistant.activeChat = null;
+            showToast('对话已删除', 'success');
+            await loadAssistantChats();
+          },
+        });
         return;
       }
       const item = ev.target.closest('[data-open-chat]');
@@ -7967,7 +8101,17 @@
       const delBtn = ev.target.closest('[data-del-tpl]');
       if (delBtn) {
         ev.stopPropagation();
-        deleteCustomTemplate(delBtn.dataset.delTpl);
+        const tplId = delBtn.dataset.delTpl;
+        const tpl = (state.assistant.templates || []).find((t) => t.id === tplId);
+        openConfirmModal({
+          title: '确认删除常用提示词',
+          desc: `确定要删除常用提示词「${tpl?.name || '该模板'}」吗？`,
+          confirmText: '确认删除',
+          confirmDanger: true,
+          onConfirm: async () => {
+            await deleteCustomTemplate(tplId);
+          },
+        });
         return;
       }
       const card = ev.target.closest('[data-use-tpl]');
@@ -8031,12 +8175,22 @@
       window.open(`/api/local/assistant/reports/export?id=${encodeURIComponent(rep.id)}${tokenParam}`, '_blank');
     });
 
-    qs('asst-report-delete-btn')?.addEventListener('click', async () => {
+    qs('asst-report-delete-btn')?.addEventListener('click', () => {
       const rep = state.assistant.activeReport;
       if (!rep) return;
-      await apiFetch(`/api/local/assistant/reports?id=${encodeURIComponent(rep.id)}`, { method: 'DELETE' }).catch(() => {});
-      state.assistant.activeReport = null;
-      await loadAssistantReports();
+      openConfirmModal({
+        title: '确认删除历史报告',
+        desc: `确定要删除「${rep.title || rep.period_key || '该报告'}」吗？`,
+        warning: '删除后本地保存的 Markdown 报告文件将被移除。',
+        confirmText: '确认删除',
+        confirmDanger: true,
+        onConfirm: async () => {
+          await apiFetch(`/api/local/assistant/reports?id=${encodeURIComponent(rep.id)}`, { method: 'DELETE' });
+          state.assistant.activeReport = null;
+          showToast('报告已删除', 'success');
+          await loadAssistantReports();
+        },
+      });
     });
   }
 

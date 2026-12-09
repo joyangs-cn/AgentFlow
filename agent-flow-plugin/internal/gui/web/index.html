@@ -1266,6 +1266,24 @@
     </div>
   </div>
 
+  <!-- Unified Confirmation Modal -->
+  <div id="confirm-modal-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
+    <div class="modal-panel modal-panel-sm" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+      <header class="modal-header">
+        <h2 id="confirm-modal-title" class="modal-title">确认操作</h2>
+        <button type="button" id="confirm-modal-close-btn" class="btn btn-ghost btn-sm">取消</button>
+      </header>
+      <div class="modal-body">
+        <p id="confirm-modal-desc" class="delete-warning-text"></p>
+        <div id="confirm-modal-warning" class="delete-warning-box is-hidden"></div>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" id="confirm-modal-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
+        <button type="button" id="confirm-modal-ok-btn" class="btn btn-danger btn-sm">确认</button>
+      </footer>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="app.js"></script>
