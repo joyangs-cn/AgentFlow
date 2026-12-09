@@ -113,6 +113,7 @@ const el = {
   btnOpenLogin: document.getElementById("btn-open-login"),
   btnHeroLogin: document.getElementById("btn-hero-login"),
   btnFooterLogin: document.getElementById("btn-footer-login"),
+  landingNavDownload: document.getElementById("landing-nav-download"),
   landingPrimaryDownload: document.getElementById("landing-primary-download"),
   landingPrimaryDownloadLabel: document.getElementById("landing-primary-download-label"),
   landingPrimaryMeta: document.getElementById("landing-primary-meta"),
@@ -644,30 +645,52 @@ function setLandingPrimaryLabel(text) {
   }
 }
 
+function getRecommendedDownloadForOs(os = detectClientOs()) {
+  if (os === "windows") {
+    return {
+      os,
+      href: "/downloads/AgentFlow-windows-amd64.exe",
+      filename: "AgentFlow-windows-amd64.exe",
+      primaryLabel: "下载 Windows 客户端 (.exe)",
+      navTitle: "下载 Windows 客户端 (AgentFlow-windows-amd64.exe)",
+      meta: "Windows 10 / 11 (x64) · 原生系统托盘应用"
+    };
+  }
+  if (os === "linux") {
+    return {
+      os,
+      href: "/downloads/agent-flow-linux-amd64",
+      filename: "agent-flow-linux-amd64",
+      primaryLabel: "下载 Linux CLI (amd64)",
+      navTitle: "下载 Linux CLI (agent-flow-linux-amd64)",
+      meta: "Linux x86_64 · 零依赖单文件 CLI"
+    };
+  }
+  return {
+    os: "macos",
+    href: "/downloads/AgentFlow-macos.dmg",
+    filename: "AgentFlow-macos.dmg",
+    primaryLabel: "下载 macOS 客户端 (.dmg)",
+    navTitle: "下载 macOS 客户端 (AgentFlow-macos.dmg)",
+    meta: "Universal 通用镜像 · Apple Silicon & Intel"
+  };
+}
+
 function renderLandingDownloads() {
-  const os = detectClientOs();
+  const recommended = getRecommendedDownloadForOs();
+  const os = recommended.os;
+  if (el.landingNavDownload) {
+    el.landingNavDownload.href = recommended.href;
+    el.landingNavDownload.setAttribute("download", recommended.filename);
+    el.landingNavDownload.title = recommended.navTitle;
+  }
   if (el.landingPrimaryDownload) {
-    if (os === "windows") {
-      el.landingPrimaryDownload.href = "/downloads/AgentFlow-windows-amd64.exe";
-      el.landingPrimaryDownload.setAttribute("download", "");
-      setLandingPrimaryLabel("下载 Windows 客户端 (.exe)");
-      if (el.landingPrimaryMeta) {
-        el.landingPrimaryMeta.textContent = "Windows 10 / 11 (x64) · 原生系统托盘应用";
-      }
-    } else if (os === "linux") {
-      el.landingPrimaryDownload.href = "#landing-downloads";
-      el.landingPrimaryDownload.removeAttribute("download");
-      setLandingPrimaryLabel("下载 Linux CLI");
-      if (el.landingPrimaryMeta) {
-        el.landingPrimaryMeta.textContent = "Linux x86_64 · 零依赖单文件 CLI";
-      }
-    } else {
-      el.landingPrimaryDownload.href = "/downloads/AgentFlow-macos.dmg";
-      el.landingPrimaryDownload.setAttribute("download", "");
-      setLandingPrimaryLabel("下载 macOS 客户端 (.dmg)");
-      if (el.landingPrimaryMeta) {
-        el.landingPrimaryMeta.textContent = "Universal 通用镜像 · Apple Silicon & Intel";
-      }
+    el.landingPrimaryDownload.href = recommended.href;
+    el.landingPrimaryDownload.setAttribute("download", recommended.filename);
+    el.landingPrimaryDownload.title = recommended.navTitle;
+    setLandingPrimaryLabel(recommended.primaryLabel);
+    if (el.landingPrimaryMeta) {
+      el.landingPrimaryMeta.textContent = recommended.meta;
     }
   }
   document.querySelectorAll("#landing-downloads .lp-download-card[data-platform]").forEach((card) => {
@@ -684,6 +707,7 @@ function renderLandingDownloads() {
 }
 
 function initLandingInteractions() {
+  renderLandingDownloads();
   if (el.btnFooterLogin) {
     el.btnFooterLogin.addEventListener("click", () => openLoginModal());
   }
