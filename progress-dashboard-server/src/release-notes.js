@@ -1,5 +1,16 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.26',
+    date: '2026-12-14',
+    tag: 'v0.2.26',
+    summary: '修复接力产物识别「停止识别」按钮无响应问题并优化本地 Agent 进程树终止机制',
+    highlights: [
+      { type: 'fix', text: '修复本地 Agent 执行产物识别或对话时取消任务后子进程持有管道导致卡死的问题，macOS/Linux 使用独立进程组强杀、Windows 使用进程树终止并启用 WaitDelay' },
+      { type: 'fix', text: '修复点击「停止识别」无即时反馈及在途启动请求的竞态问题，支持即时停止 UI 状态与中断目录扫描阶段' },
+      { type: 'ux', text: '桌面端本地静态资源统一启用 Cache-Control: no-store，避免客户端升级后 WebView 命中旧版脚本缓存' }
+    ]
+  },
+  {
     version: '0.2.25',
     date: '2026-12-14',
     tag: 'v0.2.25',
@@ -182,7 +193,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.25',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.26',
     releases: RELEASE_NOTES
   };
 }
