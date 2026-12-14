@@ -104,12 +104,14 @@ type ReportSchedule struct {
 
 // AssistantSettings stores user preferences and scheduled report configurations.
 type AssistantSettings struct {
-	DefaultEngine     EngineID         `json:"default_engine,omitempty"`
-	DefaultPermission PermissionMode   `json:"default_permission,omitempty"`
-	AutoSyncMCP       bool             `json:"auto_sync_mcp"`
-	DailyReport       ReportSchedule   `json:"daily_report"`
-	WeeklyReport      ReportSchedule   `json:"weekly_report"`
-	CustomTemplates   []PromptTemplate `json:"custom_templates,omitempty"`
+	DefaultEngine             EngineID         `json:"default_engine,omitempty"`
+	DefaultPermission         PermissionMode   `json:"default_permission,omitempty"`
+	AutoSyncMCP               bool             `json:"auto_sync_mcp"`
+	RelayAutoAnalyzeArtifacts bool             `json:"relay_auto_analyze_artifacts"`
+	RelayAutoAnalyzeEngine    EngineID         `json:"relay_auto_analyze_engine,omitempty"`
+	DailyReport               ReportSchedule   `json:"daily_report"`
+	WeeklyReport              ReportSchedule   `json:"weekly_report"`
+	CustomTemplates           []PromptTemplate `json:"custom_templates,omitempty"`
 }
 
 // ToolEvent records a tool or MCP call observed during a CLI turn.

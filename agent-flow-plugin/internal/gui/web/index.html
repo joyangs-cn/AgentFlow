@@ -959,6 +959,30 @@
             <textarea id="share-relay-note" class="textarea" rows="2" placeholder="向接力同事或 AI 说明已完成部分、阻塞点或下一步要求..."></textarea>
           </div>
 
+          <div id="share-relay-auto-art-card" class="relay-auto-art-card">
+            <div class="relay-auto-art-head">
+              <div class="relay-auto-art-text">
+                <div class="relay-auto-art-title-row">
+                  <span class="relay-auto-art-title">通过本地 Agent 分析并自动上传本轮产物</span>
+                  <span id="share-relay-auto-art-badge" class="badge badge-muted is-hidden"></span>
+                </div>
+                <p class="relay-auto-art-desc">开启后，流转时将以只读模式调用本地 AI 工具分析本轮会话与工作区，自动识别关键交付物并上传。</p>
+              </div>
+              <label class="ui-switch ui-switch-sm" aria-label="开启本地 Agent 自动分析并上传本轮产物">
+                <input type="checkbox" id="share-relay-auto-art-toggle" />
+                <span class="ui-switch-slider"></span>
+              </label>
+            </div>
+            <div id="share-relay-auto-art-body" class="relay-auto-art-body is-hidden">
+              <div id="share-relay-agent-engine-row" class="relay-auto-art-engine-row is-hidden">
+                <label class="field-label-inline" for="share-relay-agent-engine">本地 Agent</label>
+                <select id="share-relay-agent-engine" class="input input-sm"></select>
+                <button type="button" id="share-relay-agent-login-btn" class="btn btn-ghost btn-xs is-hidden" title="打开本地终端登录所选 Agent">终端登录</button>
+              </div>
+              <div id="share-relay-agent-guide" class="relay-auto-art-guide is-hidden"></div>
+            </div>
+          </div>
+
           <details id="share-relay-attachments-fold" class="relay-attachments-fold">
             <summary id="share-relay-attachments-summary" class="relay-attachments-summary">附带会话产物或本地文件（已自动识别 0 个）</summary>
             <div class="relay-attachments-body">
@@ -987,6 +1011,22 @@
 
           <div class="modal-actions-inline">
             <button type="button" id="share-relay-submit-btn" class="btn btn-primary btn-sm">发起团队接力</button>
+          </div>
+
+          <div id="share-relay-auto-art-progress" class="relay-auto-art-progress is-hidden">
+            <div class="relay-auto-art-progress-head">
+              <div class="relay-auto-art-progress-title-row">
+                <span id="share-relay-auto-art-spinner" class="relay-auto-art-spinner" aria-hidden="true"></span>
+                <strong id="share-relay-auto-art-progress-title">正在通过本地 Agent 分析本轮移交产物...</strong>
+              </div>
+              <span id="share-relay-auto-art-progress-engine" class="badge badge-info"></span>
+            </div>
+            <p id="share-relay-auto-art-progress-detail" class="relay-auto-art-progress-detail muted-meta">正在收集会话上下文与候选文件...</p>
+            <div id="share-relay-auto-art-progress-actions" class="relay-auto-art-progress-actions">
+              <button type="button" id="share-relay-auto-art-bg-btn" class="btn btn-secondary btn-xs">后台继续并查看接力</button>
+              <button type="button" id="share-relay-auto-art-retry-btn" class="btn btn-primary btn-xs is-hidden">重试分析</button>
+              <button type="button" id="share-relay-auto-art-abort-btn" class="btn btn-danger-outline btn-xs">停止分析</button>
+            </div>
           </div>
 
           <div id="share-relay-result" class="share-result-box is-hidden">
@@ -1160,7 +1200,7 @@
   </div>
 
   <!-- Engine Install Guide Modal -->
-  <div id="engine-install-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+  <div id="engine-install-modal-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="engine-install-modal-title">
       <header class="modal-header">
         <div>
@@ -1201,7 +1241,7 @@
   </div>
 
   <!-- Engine Terminal Login Modal -->
-  <div id="engine-login-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+  <div id="engine-login-modal-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="engine-login-modal-title">
       <header class="modal-header">
         <div>

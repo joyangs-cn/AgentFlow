@@ -536,6 +536,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/remote/shares/artifacts", s.handleRemoteShareArtifacts)
 	mux.HandleFunc("/api/local/remote/shares/artifacts/from-path", s.handleRemoteShareArtifactFromPath)
 	mux.HandleFunc("/api/local/remote/shares/artifacts/download", s.handleRemoteShareArtifactDownload)
+	mux.HandleFunc("/api/local/remote/shares/auto-artifacts", s.handleRemoteShareAutoArtifacts)
+	mux.HandleFunc("/api/local/remote/shares/auto-artifacts/abort", s.handleRemoteShareAutoArtifactsAbort)
 	mux.HandleFunc("/api/local/remote/share-links", s.handleRemoteShareLinks)
 	mux.HandleFunc("/api/local/remote/share-links/artifacts", s.handleRemoteShareLinkArtifacts)
 	mux.HandleFunc("/api/local/remote/share-links/artifacts/from-path", s.handleRemoteShareLinkArtifactFromPath)

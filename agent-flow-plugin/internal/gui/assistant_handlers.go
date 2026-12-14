@@ -251,7 +251,16 @@ func (s *Server) handleAssistantConfig(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, settings)
 
 	case http.MethodPut, http.MethodPost:
-		var req assistant.AssistantSettings
+		var req struct {
+			DefaultEngine             assistant.EngineID         `json:"default_engine,omitempty"`
+			DefaultPermission         assistant.PermissionMode   `json:"default_permission,omitempty"`
+			AutoSyncMCP               *bool                      `json:"auto_sync_mcp,omitempty"`
+			RelayAutoAnalyzeArtifacts *bool                      `json:"relay_auto_analyze_artifacts,omitempty"`
+			RelayAutoAnalyzeEngine    *string                    `json:"relay_auto_analyze_engine,omitempty"`
+			DailyReport               *assistant.ReportSchedule  `json:"daily_report,omitempty"`
+			WeeklyReport              *assistant.ReportSchedule  `json:"weekly_report,omitempty"`
+			CustomTemplates           []assistant.PromptTemplate `json:"custom_templates,omitempty"`
+		}
 		if err := decodeJSONBody(r, &req); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid JSON body")
 			return
@@ -266,27 +275,47 @@ func (s *Server) handleAssistantConfig(w http.ResponseWriter, r *http.Request) {
 			if req.DefaultPermission == assistant.ModeReadOnly || req.DefaultPermission == assistant.ModeFull {
 				cur.DefaultPermission = req.DefaultPermission
 			}
-			cur.AutoSyncMCP = req.AutoSyncMCP
+			if req.AutoSyncMCP != nil {
+				cur.AutoSyncMCP = *req.AutoSyncMCP
+			}
+			if req.RelayAutoAnalyzeArtifacts != nil {
+				cur.RelayAutoAnalyzeArtifacts = *req.RelayAutoAnalyzeArtifacts
+			}
+			if req.RelayAutoAnalyzeEngine != nil {
+				raw := strings.TrimSpace(*req.RelayAutoAnalyzeEngine)
+				if raw == "" {
+					cur.RelayAutoAnalyzeEngine = ""
+				} else {
+					norm := assistant.NormalizeEngineID(raw)
+					if assistant.IsValidEngine(norm) {
+						cur.RelayAutoAnalyzeEngine = norm
+					}
+				}
+			}
 
-			// Update daily schedule while preserving runtime tracking fields.
-			cur.DailyReport.Enabled = req.DailyReport.Enabled
-			if strings.TrimSpace(req.DailyReport.Time) != "" {
-				cur.DailyReport.Time = strings.TrimSpace(req.DailyReport.Time)
+			if req.DailyReport != nil {
+				// Update daily schedule while preserving runtime tracking fields.
+				cur.DailyReport.Enabled = req.DailyReport.Enabled
+				if strings.TrimSpace(req.DailyReport.Time) != "" {
+					cur.DailyReport.Time = strings.TrimSpace(req.DailyReport.Time)
+				}
+				cur.DailyReport.WorkdaysOnly = req.DailyReport.WorkdaysOnly
+				cur.DailyReport.Engine = assistant.NormalizeEngineID(string(req.DailyReport.Engine))
+				cur.DailyReport.Prompt = req.DailyReport.Prompt
 			}
-			cur.DailyReport.WorkdaysOnly = req.DailyReport.WorkdaysOnly
-			cur.DailyReport.Engine = assistant.NormalizeEngineID(string(req.DailyReport.Engine))
-			cur.DailyReport.Prompt = req.DailyReport.Prompt
 
-			// Update weekly schedule while preserving runtime tracking fields.
-			cur.WeeklyReport.Enabled = req.WeeklyReport.Enabled
-			if strings.TrimSpace(req.WeeklyReport.Time) != "" {
-				cur.WeeklyReport.Time = strings.TrimSpace(req.WeeklyReport.Time)
+			if req.WeeklyReport != nil {
+				// Update weekly schedule while preserving runtime tracking fields.
+				cur.WeeklyReport.Enabled = req.WeeklyReport.Enabled
+				if strings.TrimSpace(req.WeeklyReport.Time) != "" {
+					cur.WeeklyReport.Time = strings.TrimSpace(req.WeeklyReport.Time)
+				}
+				if req.WeeklyReport.Weekday >= 0 && req.WeeklyReport.Weekday <= 6 {
+					cur.WeeklyReport.Weekday = req.WeeklyReport.Weekday
+				}
+				cur.WeeklyReport.Engine = assistant.NormalizeEngineID(string(req.WeeklyReport.Engine))
+				cur.WeeklyReport.Prompt = req.WeeklyReport.Prompt
 			}
-			if req.WeeklyReport.Weekday >= 0 && req.WeeklyReport.Weekday <= 6 {
-				cur.WeeklyReport.Weekday = req.WeeklyReport.Weekday
-			}
-			cur.WeeklyReport.Engine = assistant.NormalizeEngineID(string(req.WeeklyReport.Engine))
-			cur.WeeklyReport.Prompt = req.WeeklyReport.Prompt
 
 			if req.CustomTemplates != nil {
 				cleaned := make([]assistant.PromptTemplate, 0, len(req.CustomTemplates))

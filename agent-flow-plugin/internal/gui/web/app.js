@@ -99,6 +99,7 @@
       loading: false,
       loadedOnce: false,
       badgeFetching: false,
+      autoArtifactJobs: new Map(),
     },
     sessions: {
       days: 7,
@@ -157,6 +158,9 @@
       selectedLinkPaths: new Map(),
       relayFiles: [],
       linkFiles: [],
+      autoArtifactsEnabled: false,
+      autoArtifactsEngine: '',
+      autoArtifactsJob: null,
     },
     deleteModal: {
       sessionIds: [],
@@ -655,6 +659,26 @@
         payload = {};
       }
       handleAppUpdateProgress(payload);
+    });
+
+    es.addEventListener('relay_artifacts_progress', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      handleRelayArtifactsProgress(payload);
+    });
+
+    es.addEventListener('relay_artifacts_done', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      handleRelayArtifactsDone(payload);
     });
 
     es.addEventListener('relay_received', (ev) => {
@@ -4669,6 +4693,10 @@
           : '';
         const title = escapeHtml(sh.title || sh.session_id || '团队接力');
         const justCreatedCls = state.relay.highlightShareId && sh.id === state.relay.highlightShareId ? ' is-just-created' : '';
+        const autoArtJob = state.relay.autoArtifactJobs?.get(sh.id);
+        const autoArtBadgeHtml = autoArtJob
+          ? `<span class="relay-card-agent-badge" title="${escapeHtml(autoArtJob.message || '本地 Agent 分析上传产物中')}"><span class="relay-card-agent-dot"></span>${escapeHtml(autoArtJob.shortLabel || 'Agent 分析产物中...')}</span>`
+          : '';
         return `
           <div class="relay-card is-clickable${justCreatedCls}" data-share-card="${safeId}">
             <div class="relay-card-main">
@@ -4684,6 +4712,7 @@
                 <span class="tabular">· 已读 ${Number(sh.viewed_count || 0)} · 已确认 ${Number(sh.acknowledged_count || 0)}${downstreamCount > 0 ? ` · 下游移交 ${downstreamCount}` : ''}</span>
                 ${agentBadges ? `<span>·</span> ${agentBadges}` : ''}
                 ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
+                ${autoArtBadgeHtml}
                 ${sessCount > 1 ? `<span class="badge badge-muted">${sessCount} 会话</span>` : ''}
               </div>
             </div>
@@ -5508,6 +5537,525 @@
     }
   }
 
+  function isShareModalOpen() {
+    const backdrop = qs('share-modal-backdrop');
+    return Boolean(backdrop && !backdrop.classList.contains('is-hidden'));
+  }
+
+  function getRelayAgentReadiness() {
+    const engines = Array.isArray(state.assistant.engines) ? state.assistant.engines : [];
+    const hookTargets = Array.isArray(state.status?.hook_targets) ? state.status.hook_targets : [];
+    const pendingHookTargets = getPendingConnectTargets(hookTargets);
+    if (engines.length === 0) {
+      return {
+        engines,
+        availableEngines: [],
+        connectedReadyEngines: [],
+        connectedOnlyEngines: [],
+        unconnectedAvailableEngines: [],
+        pendingHookTargets,
+        selectedEngine: null,
+        readiness: 'loading',
+      };
+    }
+
+    const availableEngines = engines.filter((e) => e.available);
+    const connectedReadyEngines = engines.filter((e) => e.available && e.hook_installed);
+    const connectedOnlyEngines = engines.filter((e) => !e.available && e.hook_installed);
+    const unconnectedAvailableEngines = engines.filter((e) => e.available && !e.hook_installed);
+
+    let desiredId = String(
+      state.shareModal.autoArtifactsEngine ||
+        state.assistant.config?.relay_auto_analyze_engine ||
+        state.assistant.selectedEngine ||
+        state.assistant.config?.default_engine ||
+        ''
+    ).trim();
+    let selectedEngine = engines.find((e) => e.id === desiredId) || null;
+    if (!selectedEngine || (!selectedEngine.available && availableEngines.length > 0 && !state.shareModal.autoArtifactsEngine)) {
+      const pickedId = pickPreferredAssistantEngine(engines, desiredId);
+      selectedEngine = engines.find((e) => e.id === pickedId) || engines[0] || null;
+    }
+
+    let readiness = 'not_connected';
+    if (availableEngines.length === 0) {
+      readiness = connectedOnlyEngines.length > 0 ? 'hooked_no_cli' : 'not_connected';
+    } else if (selectedEngine && !selectedEngine.available) {
+      readiness = 'selected_not_installed';
+    } else if (selectedEngine && selectedEngine.available && !selectedEngine.hook_installed) {
+      readiness = 'cli_unconnected';
+    } else if (selectedEngine && selectedEngine.available && selectedEngine.hook_installed) {
+      readiness = 'ready';
+    } else if (connectedReadyEngines.length > 0) {
+      readiness = 'ready';
+    } else {
+      readiness = 'cli_unconnected';
+    }
+
+    return {
+      engines,
+      availableEngines,
+      connectedReadyEngines,
+      connectedOnlyEngines,
+      unconnectedAvailableEngines,
+      pendingHookTargets,
+      selectedEngine,
+      readiness,
+    };
+  }
+
+  async function persistRelayAutoArtifactPreference() {
+    const enabled = Boolean(state.shareModal.autoArtifactsEnabled);
+    const engine = String(state.shareModal.autoArtifactsEngine || '').trim();
+    if (!state.assistant.config) state.assistant.config = {};
+    state.assistant.config.relay_auto_analyze_artifacts = enabled;
+    state.assistant.config.relay_auto_analyze_engine = engine;
+    try {
+      const res = await apiFetch('/api/local/assistant/config', {
+        method: 'PUT',
+        body: {
+          relay_auto_analyze_artifacts: enabled,
+          relay_auto_analyze_engine: engine,
+        },
+      });
+      if (res?.config) {
+        state.assistant.config = res.config;
+      }
+    } catch {
+      // Non-blocking preference save
+    }
+  }
+
+  function renderShareRelayAutoArtifactsCard() {
+    const card = qs('share-relay-auto-art-card');
+    const toggle = qs('share-relay-auto-art-toggle');
+    const badge = qs('share-relay-auto-art-badge');
+    const body = qs('share-relay-auto-art-body');
+    const engRow = qs('share-relay-agent-engine-row');
+    const engSel = qs('share-relay-agent-engine');
+    const loginBtn = qs('share-relay-agent-login-btn');
+    const guide = qs('share-relay-agent-guide');
+    if (!card || !toggle || !body) return;
+
+    const enabled = Boolean(state.shareModal.autoArtifactsEnabled);
+    toggle.checked = enabled;
+    body.classList.toggle('is-hidden', !enabled);
+
+    const info = getRelayAgentReadiness();
+    const needsAttention =
+      enabled &&
+      (info.readiness === 'not_connected' ||
+        info.readiness === 'hooked_no_cli' ||
+        info.readiness === 'cli_unconnected' ||
+        info.readiness === 'selected_not_installed');
+
+    card.classList.toggle('is-enabled', enabled && !needsAttention);
+    card.classList.toggle('is-warning', needsAttention);
+
+    if (badge) {
+      if (!enabled) {
+        badge.classList.add('is-hidden');
+      } else {
+        badge.classList.remove('is-hidden');
+        if (info.readiness === 'loading') {
+          badge.className = 'badge badge-muted';
+          badge.textContent = '检测本地工具中...';
+        } else if (info.readiness === 'ready') {
+          badge.className = 'badge badge-success';
+          badge.textContent = `✓ ${info.selectedEngine?.name || '本地 Agent'} 已连接`;
+        } else if (info.readiness === 'cli_unconnected') {
+          badge.className = 'badge badge-warn';
+          badge.textContent = '未连接 AgentFlow';
+        } else if (info.readiness === 'hooked_no_cli' || info.readiness === 'selected_not_installed') {
+          badge.className = 'badge badge-warn';
+          badge.textContent = 'CLI 未就绪';
+        } else {
+          badge.className = 'badge badge-danger';
+          badge.textContent = '未连接本地 Agent';
+        }
+      }
+    }
+
+    if (!enabled) return;
+
+    if (engSel && info.engines.length > 0) {
+      const selectedId = info.selectedEngine?.id || '';
+      if (selectedId && !state.shareModal.autoArtifactsEngine) {
+        state.shareModal.autoArtifactsEngine = selectedId;
+      }
+      engSel.innerHTML = info.engines
+        .map((eng) => {
+          const statusTag = eng.available
+            ? eng.hook_installed
+              ? '✓ 已连接'
+              : '✓ 可用 · 未连接'
+            : eng.hook_installed
+              ? '已连接 · 缺 CLI'
+              : '未安装';
+          const sel = eng.id === selectedId ? ' selected' : '';
+          return `<option value="${escapeHtml(eng.id)}"${sel}>${escapeHtml(eng.name)} (${escapeHtml(eng.command)} · ${statusTag})</option>`;
+        })
+        .join('');
+    }
+    if (engRow) {
+      engRow.classList.toggle('is-hidden', info.availableEngines.length === 0);
+    }
+    if (loginBtn) {
+      const canLogin = Boolean(info.selectedEngine && info.selectedEngine.available);
+      loginBtn.classList.toggle('is-hidden', !canLogin);
+      if (canLogin) {
+        loginBtn.title = `打开本地终端登录 ${info.selectedEngine.name} (${info.selectedEngine.login_cmd || info.selectedEngine.command})`;
+      }
+    }
+
+    if (!guide) return;
+    if (info.readiness === 'loading') {
+      guide.innerHTML = `<div class="muted-meta">正在检测本地已安装与已连接的 Agent 工具...</div>`;
+      guide.classList.remove('is-hidden');
+      return;
+    }
+
+    if (info.readiness === 'ready') {
+      guide.innerHTML = '';
+      guide.classList.add('is-hidden');
+      return;
+    }
+
+    if (info.readiness === 'cli_unconnected') {
+      const cur = info.selectedEngine;
+      const canQuickConnect = info.pendingHookTargets.length > 0 || Boolean(cur);
+      const quickTargetIds =
+        info.pendingHookTargets.length > 0
+          ? info.pendingHookTargets.map((item) => item.target).join(',')
+          : cur?.id || '';
+      guide.innerHTML = `
+        <div class="relay-auto-art-guide-title">本地检测到 ${escapeHtml(cur?.name || 'AI 工具')}，但尚未与 AgentFlow 建立工具连接</div>
+        <div>建议先一键连接本地 Agent 工具以完整关联会话上下文（或直接前往「设置」管理连接）。</div>
+        <div class="relay-auto-art-guide-actions">
+          ${canQuickConnect ? `<button type="button" class="btn btn-primary btn-xs" data-relay-connect-hooks="${escapeHtml(quickTargetIds)}">一键连接本地工具</button>` : ''}
+          <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置连接</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+        </div>
+      `;
+      guide.classList.remove('is-hidden');
+      return;
+    }
+
+    if (info.readiness === 'selected_not_installed') {
+      const cur = info.selectedEngine;
+      const fallback = info.connectedReadyEngines[0] || info.availableEngines[0];
+      guide.innerHTML = `
+        <div class="relay-auto-art-guide-title">当前选择的 ${escapeHtml(cur?.name || 'Agent')} 未检测到本地 CLI（<code>${escapeHtml(cur?.command || '')}</code>）</div>
+        <div>请按指引安装对应 CLI，或直接切换为本机已就绪的 ${escapeHtml(fallback?.name || '其他引擎')}。</div>
+        <div class="relay-auto-art-guide-actions">
+          <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(cur?.id || '')}">查看安装与连接引导</button>
+          ${fallback ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-switch-engine="${escapeHtml(fallback.id)}">改用 ${escapeHtml(fallback.name)}</button>` : ''}
+          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+        </div>
+      `;
+      guide.classList.remove('is-hidden');
+      return;
+    }
+
+    if (info.readiness === 'hooked_no_cli') {
+      const firstHooked = info.connectedOnlyEngines[0];
+      const names = info.connectedOnlyEngines.map((e) => e.name).join('、');
+      const cmds = info.connectedOnlyEngines.map((e) => e.command).join(' / ');
+      guide.innerHTML = `
+        <div class="relay-auto-art-guide-title">已连接 ${escapeHtml(names)}，但未检测到可执行的本地 CLI（${escapeHtml(cmds)}）</div>
+        <div>自动分析本轮产物需要调用本地 Agent CLI 工具，请先按指引启用 CLI 命令后再试。</div>
+        <div class="relay-auto-art-guide-actions">
+          <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(firstHooked?.id || '')}">查看 CLI 启用引导</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置管理</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+        </div>
+      `;
+      guide.classList.remove('is-hidden');
+      return;
+    }
+
+    // not_connected: no local CLI available and no connected agent tool
+    const pendingNames = info.pendingHookTargets.map((item) => agentLabel(item.target)).join('、');
+    const pendingTargetIds = info.pendingHookTargets.map((item) => item.target).join(',');
+    guide.innerHTML = `
+      <div class="relay-auto-art-guide-title">本地尚未连接可用的 Agent 工具</div>
+      <div>需安装并连接至少一款本地 AI CLI 工具（Claude Code / Codex / Antigravity / Cursor / CodeBuddy），才可通过本地 Agent 分析并自动上传本轮移交产物。${pendingNames ? `（已检测到 ${escapeHtml(pendingNames)}，可先连接）` : ''}</div>
+      <div class="relay-auto-art-guide-actions">
+        <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(info.engines[0]?.id || '')}">连接 / 安装本地 Agent</button>
+        ${pendingTargetIds ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-connect-hooks="${escapeHtml(pendingTargetIds)}">一键连接已检测工具</button>` : ''}
+        <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置连接</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+      </div>
+    `;
+    guide.classList.remove('is-hidden');
+  }
+
+  function renderShareRelayAutoArtifactsProgress() {
+    const box = qs('share-relay-auto-art-progress');
+    const titleEl = qs('share-relay-auto-art-progress-title');
+    const engEl = qs('share-relay-auto-art-progress-engine');
+    const detailEl = qs('share-relay-auto-art-progress-detail');
+    const bgBtn = qs('share-relay-auto-art-bg-btn');
+    const retryBtn = qs('share-relay-auto-art-retry-btn');
+    const abortBtn = qs('share-relay-auto-art-abort-btn');
+    const submitBtn = qs('share-relay-submit-btn');
+    if (!box) return;
+
+    const job = state.shareModal.autoArtifactsJob;
+    if (submitBtn) {
+      submitBtn.classList.toggle('is-hidden', Boolean(job));
+    }
+    if (!job) {
+      box.classList.add('is-hidden');
+      box.classList.remove('is-error', 'is-done');
+      return;
+    }
+
+    box.classList.remove('is-hidden');
+    const isErr = job.status === 'error' || job.status === 'aborted';
+    const isDone = job.status === 'done';
+    box.classList.toggle('is-error', isErr);
+    box.classList.toggle('is-done', isDone);
+
+    if (titleEl) {
+      if (job.status === 'error') {
+        titleEl.textContent = '接力已创建，但本地 Agent 自动分析产物失败';
+      } else if (job.status === 'aborted') {
+        titleEl.textContent = '接力已创建，已停止本地 Agent 产物分析';
+      } else if (job.phase === 'uploading') {
+        titleEl.textContent = '接力已创建，正在自动上传识别到的本轮产物...';
+      } else if (job.phase === 'analyzing') {
+        titleEl.textContent = '接力已创建，正在通过本地 Agent 分析本轮移交产物...';
+      } else {
+        titleEl.textContent = '接力已创建，正在准备本轮上下文与候选文件...';
+      }
+    }
+    if (engEl) {
+      engEl.textContent = job.engineName || job.engine || '本地 Agent';
+    }
+    if (detailEl) {
+      detailEl.textContent = job.detail || '正在处理中...';
+    }
+    if (bgBtn) {
+      bgBtn.textContent = isErr ? '直接查看接力' : '后台继续并查看接力';
+    }
+    if (retryBtn) {
+      retryBtn.classList.toggle('is-hidden', !isErr);
+    }
+    if (abortBtn) {
+      abortBtn.classList.toggle('is-hidden', isErr || isDone);
+    }
+  }
+
+  async function startRelayAutoArtifactsJob(shareId, payload, opts = {}) {
+    const trackInModal = opts.trackInModal !== false && isShareModalOpen();
+    const body = { ...payload, share_id: shareId };
+    try {
+      const res = await apiFetch('/api/local/remote/shares/auto-artifacts', {
+        method: 'POST',
+        body,
+      });
+      const job = {
+        jobId: res.job_id || '',
+        shareId,
+        engine: res.engine || body.engine || '',
+        engineName: res.engine_name || agentLabel(res.engine || body.engine || ''),
+        stageVal: opts.stageVal || body.stage || 'general',
+        manualUploadedCount: Number(opts.manualUploadedCount || 0),
+        payload: body,
+        status: 'running',
+        phase: 'collecting',
+        detail: `已启动 ${res.engine_name || '本地 Agent'}，正在收集会话上下文与候选文件...`,
+        shortLabel: 'Agent 分析产物中...',
+      };
+      state.relay.autoArtifactJobs.set(shareId, job);
+      if (trackInModal) {
+        state.shareModal.autoArtifactsJob = job;
+        renderShareRelayAutoArtifactsProgress();
+      }
+      if (state.activeTab === 'relay') {
+        renderRelayList();
+      }
+      return job;
+    } catch (err) {
+      if (err?.data?.code === 'engine_not_installed') {
+        openEngineInstallModal(err.data.engine || body.engine, {
+          action: 'relay_auto_artifacts',
+          shareId,
+          payload: body,
+          stageVal: opts.stageVal || body.stage || 'general',
+          manualUploadedCount: Number(opts.manualUploadedCount || 0),
+        });
+        return null;
+      }
+      if (trackInModal) {
+        state.shareModal.autoArtifactsJob = {
+          jobId: '',
+          shareId,
+          engine: body.engine || '',
+          engineName: agentLabel(body.engine || ''),
+          stageVal: opts.stageVal || body.stage || 'general',
+          manualUploadedCount: Number(opts.manualUploadedCount || 0),
+          payload: body,
+          status: 'error',
+          phase: 'error',
+          detail: err.message || '启动本地 Agent 分析失败',
+        };
+        renderShareRelayAutoArtifactsProgress();
+      }
+      showToast(`接力已创建，但启动本地 Agent 分析失败: ${err.message}`, 'error');
+      return null;
+    }
+  }
+
+  function handleRelayArtifactsProgress(payload) {
+    const shareId = String(payload?.share_id || '').trim();
+    if (!shareId) return;
+    const existing = state.relay.autoArtifactJobs.get(shareId) || {};
+    const phase = String(payload.phase || existing.phase || 'analyzing');
+    const detail = String(payload.message || existing.detail || '正在分析本轮移交产物...');
+    let shortLabel = 'Agent 分析产物中...';
+    if (phase === 'uploading' && payload.uploaded_index && payload.total_selected) {
+      shortLabel = `上传产物 (${payload.uploaded_index}/${payload.total_selected})`;
+    } else if (phase === 'uploading') {
+      shortLabel = 'Agent 上传产物中...';
+    }
+    const updated = {
+      ...existing,
+      jobId: payload.job_id || existing.jobId || '',
+      shareId,
+      engine: payload.engine || existing.engine || '',
+      engineName: payload.engine_name || existing.engineName || '',
+      status: 'running',
+      phase,
+      detail,
+      message: detail,
+      shortLabel,
+    };
+    state.relay.autoArtifactJobs.set(shareId, updated);
+    if (state.shareModal.autoArtifactsJob && state.shareModal.autoArtifactsJob.shareId === shareId) {
+      state.shareModal.autoArtifactsJob = updated;
+      renderShareRelayAutoArtifactsProgress();
+    }
+    if (state.activeTab === 'relay' && state.relay.subTab === 'sent') {
+      renderRelayList();
+    }
+  }
+
+  async function handleRelayArtifactsDone(payload) {
+    const shareId = String(payload?.share_id || '').trim();
+    if (!shareId) return;
+    const prevJob = state.relay.autoArtifactJobs.get(shareId) || state.shareModal.autoArtifactsJob || null;
+    state.relay.autoArtifactJobs.delete(shareId);
+
+    const status = String(payload.status || 'done');
+    const uploaded = Array.isArray(payload.uploaded) ? payload.uploaded : [];
+    const uploadedCount = Number(payload.uploaded_count ?? uploaded.length ?? 0);
+    const manualCount = Number(prevJob?.manualUploadedCount || 0);
+    const stageVal = prevJob?.stageVal || '';
+    const waitingInModal = Boolean(
+      isShareModalOpen() &&
+        state.shareModal.autoArtifactsJob &&
+        state.shareModal.autoArtifactsJob.shareId === shareId
+    );
+
+    if (status === 'error') {
+      const errMsg = String(payload.error || '本地 Agent 分析产物失败');
+      const authNeeded = Boolean(payload.auth_required || looksLikeEngineAuthError(errMsg));
+      if (waitingInModal) {
+        state.shareModal.autoArtifactsJob = {
+          ...(prevJob || { shareId }),
+          status: 'error',
+          phase: 'error',
+          detail: errMsg,
+        };
+        renderShareRelayAutoArtifactsProgress();
+      }
+      showToast(`本地 Agent 产物分析失败：${errMsg}`, 'error');
+      if (authNeeded && prevJob?.payload) {
+        openEngineLoginModal(payload.engine || prevJob.engine || state.assistant.selectedEngine, {
+          errorDetail: errMsg,
+          pendingAction: {
+            action: 'relay_auto_artifacts',
+            shareId,
+            payload: prevJob.payload,
+            stageVal,
+            manualUploadedCount: manualCount,
+          },
+        });
+      }
+      if (state.activeTab === 'relay') {
+        loadRelayTab();
+      }
+      return;
+    }
+
+    if (status === 'aborted') {
+      if (waitingInModal) {
+        state.shareModal.autoArtifactsJob = {
+          ...(prevJob || { shareId }),
+          status: 'aborted',
+          phase: 'aborted',
+          detail: uploadedCount > 0 ? `已停止分析（此前已自动上传 ${uploadedCount} 个产物）。` : '已停止本地 Agent 产物分析，可直接查看已创建的接力。',
+        };
+        renderShareRelayAutoArtifactsProgress();
+      }
+      showToast(
+        uploadedCount > 0
+          ? `已停止产物分析（已上传 ${uploadedCount} 个产物）`
+          : '已停止本地 Agent 产物分析',
+        'info'
+      );
+      if (state.activeTab === 'relay') {
+        loadRelayTab();
+      }
+      return;
+    }
+
+    // status === 'done'
+    const namesPreview = uploaded
+      .slice(0, 3)
+      .map((u) => u.name)
+      .filter(Boolean)
+      .join('、');
+    const suffix = uploaded.length > 3 ? ` 等 ${uploadedCount} 个` : '';
+    const totalCount = uploadedCount + manualCount;
+    const uploadErrs = Array.isArray(payload.upload_errors) ? payload.upload_errors : [];
+
+    if (uploadErrs.length > 0 && uploadedCount > 0) {
+      showToast(
+        `本地 Agent 已自动上传 ${uploadedCount} 个产物（${namesPreview}${suffix}），另有 ${uploadErrs.length} 个上传失败`,
+        'warn'
+      );
+    } else if (uploadedCount > 0) {
+      showToast(
+        `本地 Agent 已识别并自动上传 ${uploadedCount} 个本轮产物：${namesPreview}${suffix}${manualCount > 0 ? `（含手动附件共 ${totalCount} 个）` : ''}`,
+        'success'
+      );
+    } else if (manualCount > 0) {
+      showToast(`本地 Agent 分析完成，本轮未发现额外产物（已附带手动上传的 ${manualCount} 个产物）`, 'success');
+    } else {
+      showToast(
+        payload.summary
+          ? `本地 Agent 分析完成（无新增附件）：${payload.summary}`
+          : '本地 Agent 分析完成，本轮未发现需要额外上传的独立产物',
+        'info'
+      );
+    }
+
+    if (waitingInModal) {
+      state.shareModal.autoArtifactsJob = null;
+      renderShareRelayAutoArtifactsProgress();
+      await navigateAfterShareCreated({
+        subTab: 'sent',
+        highlightId: shareId,
+        stageVal,
+      });
+    } else if (state.activeTab === 'relay') {
+      await loadRelayTab();
+    }
+  }
+
   async function openShareModal(arg, legacyTitle, legacyProjectKey) {
     const opts =
       typeof arg === 'object' && arg !== null
@@ -5552,6 +6100,10 @@
     const initialStage = parentShare
       ? parentShare.next_stage || nextRelayStage(parentShare.stage)
       : opts.stage || 'general';
+    const savedAutoArtifacts = Boolean(state.assistant.config?.relay_auto_analyze_artifacts);
+    const savedAutoEngine = String(
+      state.assistant.config?.relay_auto_analyze_engine || state.assistant.selectedEngine || ''
+    ).trim();
 
     state.shareModal = {
       pickerMode,
@@ -5584,6 +6136,9 @@
       selectedLinkPaths: new Map(),
       relayFiles: [],
       linkFiles: [],
+      autoArtifactsEnabled: savedAutoArtifacts,
+      autoArtifactsEngine: savedAutoEngine,
+      autoArtifactsJob: null,
     };
 
     const banner = qs('share-relay-upstream-banner');
@@ -5634,6 +6189,8 @@
     renderShareAttachedSummary();
     renderShareSessionPicker();
     updateShareAttachmentsSummary();
+    renderShareRelayAutoArtifactsCard();
+    renderShareRelayAutoArtifactsProgress();
 
     switchShareModalTab(opts.defaultTab === 'link' ? 'link' : 'relay');
     const modalBackdrop = qs('share-modal-backdrop');
@@ -5646,6 +6203,17 @@
       loadColleaguesForModal(),
       populateRelaySessionSelect(parentShare, upstreamCfg),
       loadModalLocalArtifacts(),
+      loadAssistantStatus(false).then(() => {
+        if (!isShareModalOpen()) return;
+        const cfgEnabled = Boolean(state.assistant.config?.relay_auto_analyze_artifacts);
+        if (!state.shareModal.autoArtifactsToggledInSession) {
+          state.shareModal.autoArtifactsEnabled = cfgEnabled;
+        }
+        if (!state.shareModal.autoArtifactsEngine && state.assistant.config?.relay_auto_analyze_engine) {
+          state.shareModal.autoArtifactsEngine = state.assistant.config.relay_auto_analyze_engine;
+        }
+        renderShareRelayAutoArtifactsCard();
+      }),
     ];
     if (pickerMode) {
       tasks.push(loadSharePickerSessions());
@@ -5658,6 +6226,8 @@
   }
 
   function closeShareModal() {
+    state.shareModal.autoArtifactsJob = null;
+    renderShareRelayAutoArtifactsProgress();
     const modalBackdrop = qs('share-modal-backdrop');
     if (!modalBackdrop) return;
     modalBackdrop.classList.add('is-hidden');
@@ -6805,17 +7375,195 @@
       onChange: updateShareAttachmentsSummary,
     });
 
+    qs('share-relay-auto-art-toggle')?.addEventListener('change', async (ev) => {
+      const checked = Boolean(ev.target.checked);
+      state.shareModal.autoArtifactsEnabled = checked;
+      state.shareModal.autoArtifactsToggledInSession = true;
+      renderShareRelayAutoArtifactsCard();
+      persistRelayAutoArtifactPreference();
+      if (checked) {
+        if ((state.assistant.engines || []).length === 0) {
+          await loadAssistantStatus(false);
+          renderShareRelayAutoArtifactsCard();
+        }
+        const info = getRelayAgentReadiness();
+        if (info.readiness === 'not_connected' || info.readiness === 'hooked_no_cli') {
+          showToast('本地尚未连接可用的 Agent CLI 工具，请按下方指引完成连接', 'warn');
+        }
+      }
+    });
+
+    qs('share-relay-agent-engine')?.addEventListener('change', (ev) => {
+      state.shareModal.autoArtifactsEngine = String(ev.target.value || '').trim();
+      renderShareRelayAutoArtifactsCard();
+      persistRelayAutoArtifactPreference();
+    });
+
+    qs('share-relay-agent-login-btn')?.addEventListener('click', () => {
+      const info = getRelayAgentReadiness();
+      const target = info.selectedEngine;
+      if (!target) return;
+      openEngineLoginModal(target, { pendingAction: null });
+    });
+
+    qs('share-relay-agent-guide')?.addEventListener('click', async (ev) => {
+      const connectBtn = ev.target.closest('[data-relay-connect-hooks]');
+      if (connectBtn) {
+        const rawTargets = String(connectBtn.dataset.relayConnectHooks || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (rawTargets.length === 0) return;
+        const origText = connectBtn.textContent;
+        connectBtn.disabled = true;
+        connectBtn.textContent = '连接中...';
+        try {
+          await apiFetch('/api/local/hooks/install', {
+            method: 'POST',
+            body: { targets: rawTargets },
+          });
+          showToast(`已成功连接 ${rawTargets.length} 款本地 AI 工具`, 'success');
+          await Promise.all([refreshStatusAndPending(), loadAssistantStatus(false)]);
+          onAgentConnectionsChanged();
+          renderShareRelayAutoArtifactsCard();
+        } catch (err) {
+          showToast(`连接本地工具失败: ${err.message}`, 'error');
+        } finally {
+          connectBtn.disabled = false;
+          connectBtn.textContent = origText;
+        }
+        return;
+      }
+
+      const installBtn = ev.target.closest('[data-relay-open-install]');
+      if (installBtn) {
+        const targetId = installBtn.dataset.relayOpenInstall || '';
+        openEngineInstallModal(targetId, { action: 'relay_auto_artifacts_connect' });
+        return;
+      }
+
+      const switchBtn = ev.target.closest('[data-relay-switch-engine]');
+      if (switchBtn) {
+        const nextId = switchBtn.dataset.relaySwitchEngine || '';
+        if (nextId) {
+          state.shareModal.autoArtifactsEngine = nextId;
+          renderShareRelayAutoArtifactsCard();
+          persistRelayAutoArtifactPreference();
+        }
+        return;
+      }
+
+      const goSettingsBtn = ev.target.closest('[data-relay-go-settings]');
+      if (goSettingsBtn) {
+        closeShareModal();
+        switchTab('settings');
+        requestAnimationFrame(() => {
+          qs('settings-hooks-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+        return;
+      }
+
+      const recheckBtn = ev.target.closest('[data-relay-recheck-engines]');
+      if (recheckBtn) {
+        const origText = recheckBtn.textContent;
+        recheckBtn.disabled = true;
+        recheckBtn.textContent = '检测中...';
+        try {
+          await Promise.all([loadStatus(), loadAssistantStatus(false)]);
+          renderShareRelayAutoArtifactsCard();
+          const info = getRelayAgentReadiness();
+          if (info.readiness === 'ready') {
+            showToast(`已检测到本地 Agent：${info.selectedEngine?.name || '可用'}`, 'success');
+          } else {
+            showToast('已完成重新检测', 'info');
+          }
+        } finally {
+          recheckBtn.disabled = false;
+          recheckBtn.textContent = origText;
+        }
+      }
+    });
+
+    qs('share-relay-auto-art-bg-btn')?.addEventListener('click', async () => {
+      const job = state.shareModal.autoArtifactsJob;
+      const shareId = job?.shareId || '';
+      const stageVal = job?.stageVal || state.shareModal.stage || '';
+      const isRunning = job?.status === 'running';
+      state.shareModal.autoArtifactsJob = null;
+      renderShareRelayAutoArtifactsProgress();
+      if (isRunning) {
+        showToast('本地 Agent 将在后台继续分析并上传产物，完成后自动刷新列表', 'info');
+      }
+      await navigateAfterShareCreated({
+        subTab: 'sent',
+        highlightId: shareId,
+        stageVal,
+      });
+    });
+
+    qs('share-relay-auto-art-abort-btn')?.addEventListener('click', async () => {
+      const job = state.shareModal.autoArtifactsJob;
+      if (!job?.jobId) return;
+      try {
+        await apiFetch('/api/local/remote/shares/auto-artifacts/abort', {
+          method: 'POST',
+          body: { job_id: job.jobId },
+        });
+      } catch (err) {
+        showToast(`停止分析失败: ${err.message}`, 'error');
+      }
+    });
+
+    qs('share-relay-auto-art-retry-btn')?.addEventListener('click', async () => {
+      const job = state.shareModal.autoArtifactsJob;
+      if (!job?.shareId || !job?.payload) return;
+      const info = getRelayAgentReadiness();
+      const nextEngine = info.selectedEngine?.available
+        ? info.selectedEngine.id
+        : job.payload.engine || '';
+      await startRelayAutoArtifactsJob(
+        job.shareId,
+        { ...job.payload, engine: nextEngine },
+        {
+          stageVal: job.stageVal,
+          manualUploadedCount: job.manualUploadedCount,
+          trackInModal: true,
+        }
+      );
+    });
+
     qs('share-relay-submit-btn')?.addEventListener('click', async () => {
       const submitBtn = qs('share-relay-submit-btn');
       const userIds = Array.from(state.shareModal.selectedUserIds).map((v) => Number(v) || v);
       const deptIds = Array.from(state.shareModal.selectedDeptIds).map((v) => Number(v) || v);
       const stageVal = state.shareModal.stage || qs('share-relay-stage')?.value || 'general';
+      const autoAnalyze = Boolean(state.shareModal.autoArtifactsEnabled);
       const origText = submitBtn.textContent;
       submitBtn.disabled = true;
       try {
+        let selectedAgentId = '';
+        if (autoAnalyze) {
+          if ((state.assistant.engines || []).length === 0) {
+            await loadAssistantStatus(false);
+            renderShareRelayAutoArtifactsCard();
+          }
+          const info = getRelayAgentReadiness();
+          if (!info.selectedEngine || !info.selectedEngine.available) {
+            showToast('请先安装并连接本地 Agent 工具，或关闭「本地 Agent 自动上传产物」开关', 'warn');
+            openEngineInstallModal(
+              info.selectedEngine || info.connectedOnlyEngines[0] || info.engines[0] || '',
+              { action: 'relay_auto_artifacts_connect' }
+            );
+            return;
+          }
+          selectedAgentId = info.selectedEngine.id;
+        }
+
         const syncOk = await ensureModalPickedSessionSynced(submitBtn);
         if (!syncOk) return;
         submitBtn.textContent = '正在创建接力...';
+        const relayTitle = qs('share-relay-title').value.trim();
+        const relayNote = qs('share-relay-note').value.trim();
         const body = {
           session_id: state.shareModal.sessionId,
           session_ids: state.shareModal.sessionIds,
@@ -6823,9 +7571,9 @@
           project_key: state.shareModal.projectKey,
           project_name: state.shareModal.projectName,
           agent_types: state.shareModal.agentTypes,
-          title: qs('share-relay-title').value.trim(),
+          title: relayTitle,
           stage: stageVal,
-          handoff_note: qs('share-relay-note').value.trim(),
+          handoff_note: relayNote,
           user_ids: userIds,
           department_ids: deptIds,
         };
@@ -6843,6 +7591,7 @@
         let uploadedCount = 0;
         const uploadErrors = [];
         let latestMcpPrompt = '';
+        const alreadyUploadedPaths = [];
 
         if (totalFiles > 0 && share.id) {
           if (localEntries.length > 0) {
@@ -6859,6 +7608,10 @@
             });
             uploadedCount += localRes.uploaded.length;
             uploadErrors.push(...localRes.errors);
+            for (const entry of localEntries) {
+              const p = entry?.item?.path || entry?.path;
+              if (p) alreadyUploadedPaths.push(p);
+            }
             if (localRes.latestMcpPrompt) {
               latestMcpPrompt = localRes.latestMcpPrompt;
             }
@@ -6898,6 +7651,40 @@
             renderStagedArtifactsList('share-relay-staged-list', state.shareModal.relayFiles, updateShareAttachmentsSummary);
           }
         }
+
+        if (autoAnalyze && share.id) {
+          submitBtn.textContent = '正在启动本地 Agent 分析...';
+          const autoPayload = {
+            share_id: share.id,
+            session_id: state.shareModal.sessionId,
+            session_ids: state.shareModal.sessionIds,
+            workspace_path: state.shareModal.workspacePath,
+            files_touched: state.shareModal.filesTouched,
+            stage: stageVal,
+            title: relayTitle,
+            handoff_note: relayNote,
+            parent_share_id: state.shareModal.parentShare?.id || '',
+            engine: selectedAgentId,
+            already_uploaded_paths: alreadyUploadedPaths,
+          };
+          const startedJob = await startRelayAutoArtifactsJob(share.id, autoPayload, {
+            stageVal,
+            manualUploadedCount: uploadedCount,
+            trackInModal: true,
+          });
+          if (startedJob) {
+            if (uploadErrors.length > 0) {
+              showToast(`接力已创建，部分手动附件失败，正在通过本地 Agent 分析产物...`, 'warn');
+            } else {
+              showToast(`接力已创建，正在通过 ${startedJob.engineName || '本地 Agent'} 分析并上传本轮产物...`, 'info');
+            }
+            if (state.activeTab === 'relay') {
+              loadRelayTab();
+            }
+          }
+          return;
+        }
+
         if (uploadErrors.length > 0) {
           showToast(`接力已创建，已跳转至「我发起的」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
         } else if (uploadedCount > 0) {
@@ -7843,6 +8630,9 @@
       renderAssistantEngineSelectors();
       renderAssistantTemplates();
       renderAssistantScheduleForm();
+      if (isShareModalOpen()) {
+        renderShareRelayAutoArtifactsCard();
+      }
     } catch (err) {
       showToast(`加载 AI 助手状态失败: ${err.message}`, 'error');
     }
@@ -8041,7 +8831,10 @@
           ? '安装并登录完成后点击「重新检测」，将自动继续生成日/周报；也可直接切换为本机已安装工具。'
           : modal.pendingAction?.action === 'chat'
             ? '您的提问已保留在输入框，安装完成并点击「重新检测」后将自动发送；也可直接切换为本机已安装工具。'
-            : 'AI 助手直接调用您本机安装的 AI CLI 工具与内置 AgentFlow MCP 协作。';
+            : modal.pendingAction?.action === 'relay_auto_artifacts' ||
+                modal.pendingAction?.action === 'relay_auto_artifacts_connect'
+              ? '安装并登录本地 Agent CLI 后点击「重新检测」，即可分析本轮会话并自动上传移交产物；也可直接切换为本机已安装工具。'
+              : 'AI 助手直接调用您本机安装的 AI CLI 工具与内置 AgentFlow MCP 协作。';
     }
 
     const tabsEl = qs('engine-install-tabs');
@@ -8112,7 +8905,11 @@
             ? '并生成报告'
             : modal.pendingAction?.action === 'chat'
               ? '并发送'
-              : '';
+              : modal.pendingAction?.action === 'relay_auto_artifacts'
+                ? '并分析产物'
+                : modal.pendingAction?.action === 'relay_auto_artifacts_connect'
+                  ? '用于流转分析'
+                  : '';
         switchList.innerHTML = availableOthers
           .map(
             (e) =>
@@ -8325,7 +9122,9 @@
             ? '并生成报告'
             : modal.pendingAction?.action === 'chat'
               ? '并发送'
-              : '';
+              : modal.pendingAction?.action === 'relay_auto_artifacts'
+                ? '并重试分析'
+                : '';
         switchList.innerHTML = others
           .map(
             (e) =>
@@ -8390,6 +9189,28 @@
       await sendAssistantMessage(pendingAction.overridePrompt || pendingAction.prompt || '');
     } else if (pendingAction.action === 'report') {
       await triggerReportGenerate(pendingAction.reportKind || 'daily');
+    } else if (pendingAction.action === 'relay_auto_artifacts_connect') {
+      if (state.assistant.selectedEngine) {
+        state.shareModal.autoArtifactsEngine = state.assistant.selectedEngine;
+        persistRelayAutoArtifactPreference();
+      }
+      renderShareRelayAutoArtifactsCard();
+      showToast('本地 Agent 已就绪，可立即点击「发起团队接力」自动分析并上传产物', 'success');
+    } else if (pendingAction.action === 'relay_auto_artifacts' && pendingAction.shareId && pendingAction.payload) {
+      const nextEngine =
+        state.shareModal.autoArtifactsEngine ||
+        state.assistant.selectedEngine ||
+        pendingAction.payload.engine ||
+        '';
+      await startRelayAutoArtifactsJob(
+        pendingAction.shareId,
+        { ...pendingAction.payload, engine: nextEngine },
+        {
+          stageVal: pendingAction.stageVal || pendingAction.payload.stage || 'general',
+          manualUploadedCount: Number(pendingAction.manualUploadedCount || 0),
+          trackInModal: isShareModalOpen(),
+        }
+      );
     }
   }
 
@@ -9100,6 +9921,10 @@
       if (!eng) return;
       const pending = state.assistant.loginModal.pendingAction;
       state.assistant.selectedEngine = eng.id;
+      if (pending?.action === 'relay_auto_artifacts' || pending?.action === 'relay_auto_artifacts_connect') {
+        state.shareModal.autoArtifactsEngine = eng.id;
+        persistRelayAutoArtifactPreference();
+      }
       if (pending?.action === 'report') {
         const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
         if (repSel && repSel.value) {
@@ -9136,6 +9961,10 @@
       if (!eng) return;
       const pending = state.assistant.installModal.pendingAction;
       state.assistant.selectedEngine = eng.id;
+      if (pending?.action === 'relay_auto_artifacts' || pending?.action === 'relay_auto_artifacts_connect') {
+        state.shareModal.autoArtifactsEngine = eng.id;
+        persistRelayAutoArtifactPreference();
+      }
       if (pending?.action === 'report') {
         const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
         if (repSel && repSel.value) {
@@ -9162,6 +9991,10 @@
       if (activeEng && activeEng.available) {
         const pending = modal.pendingAction;
         state.assistant.selectedEngine = activeEng.id;
+        if (pending?.action === 'relay_auto_artifacts' || pending?.action === 'relay_auto_artifacts_connect') {
+          state.shareModal.autoArtifactsEngine = activeEng.id;
+          persistRelayAutoArtifactPreference();
+        }
         if (pending?.action === 'report') {
           const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
           if (repSel && repSel.value) {
