@@ -1,5 +1,17 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.25',
+    date: '2026-12-14',
+    tag: 'v0.2.25',
+    summary: '桌面端发起接力升级为分步向导（预设阶段文案、手动智能识别产物、组织架构树选人）并修复员工编号复用风险',
+    highlights: [
+      { type: 'feat', text: '发起/继续接力重构为 3 步向导（选择只读外链时自动折叠为 2 步）：第一步支持选择接力方式、阶段并自动填入 6 套可修改预设交接文案' },
+      { type: 'feat', text: '第二步支持手动点击触发本地 Agent 只读识别本轮交付产物，自动置顶勾选并填充 AI 备注供人工核对后再上传，同时支持拖拽补充与未连接引导' },
+      { type: 'ux', text: '第三步将选人列表升级为按部门层级的组织架构树，支持搜索自动展开、整部门勾选、成员归属提示与最近接力快捷选人' },
+      { type: 'fix', text: '修复删除员工后新建账号可能复用旧 employee_id 导致历史云端会话串号的问题，启用单调递增编号与唯一性约束' }
+    ]
+  },
+  {
     version: '0.2.24',
     date: '2026-12-14',
     tag: 'v0.2.24',
@@ -170,7 +182,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.24',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.25',
     releases: RELEASE_NOTES
   };
 }
