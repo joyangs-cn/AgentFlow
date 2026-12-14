@@ -1,5 +1,16 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.23',
+    date: '2026-12-14',
+    tag: 'v0.2.23',
+    summary: 'AI 助手支持自动识别本地 CLI 未登录/凭证过期并一键拉起本地终端引导登录',
+    highlights: [
+      { type: 'feat', text: 'AI 助手对话与日/周报执行失败时自动识别未登录、凭证过期或 401 异常，弹出引导窗口并渲染内联登录卡片' },
+      { type: 'feat', text: '支持 macOS Terminal.app、Windows Terminal / cmd 及 Linux 桌面终端一键拉起（自动执行 claude auth login / codex login / agy login / cursor-agent login / codebuddy）' },
+      { type: 'ux', text: '工具栏新增直达「终端登录」按钮，未登录 AgentFlow 账号时在 MCP 状态旁补充「去登录账号」快捷入口，登录完成后支持一键原样重试' }
+    ]
+  },
+  {
     version: '0.2.22',
     date: '2026-12-14',
     tag: 'v0.2.22',
@@ -148,7 +159,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.22',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.23',
     releases: RELEASE_NOTES
   };
 }
