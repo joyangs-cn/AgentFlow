@@ -610,3 +610,157 @@ test('CLI auth exchange endpoint redeems normalized code once and blocks replay'
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('employee_id never reuses deleted user IDs, cleans up user_api_keys, and enforces uniqueness', async () => {
+  const { dir, dbPath, publicDir } = setupTempEnv();
+  const instance = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath,
+    publicDir
+  });
+
+  try {
+    seedMultiTenantDemo(instance.repo);
+    const base = instance.url;
+
+    // 1. Create User A (auto emp-NNN), issue API key, ingest a session event, then delete User A
+    const userA = instance.repo.createOrgUser({
+      email: 'liubinbin@example.com',
+      display_name: '刘斌斌',
+      password: 'Password123!',
+      role: 'employee',
+      enterprise_id: 'ent-geekcloud'
+    });
+    const empNumA = Number(userA.employee_id.replace('emp-', ''));
+    assert.ok(empNumA >= 1);
+
+    const tokenA = instance.repo.issueUserApiKey(userA.id, 'cli-login');
+    assert.match(tokenA, /^mr_pat_/);
+    const ingestRes = await fetch(`${base}/api/v1/events/batch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+      body: JSON.stringify({
+        events: [
+          {
+            event_uid: 'emp-reuse-evt-1',
+            agent_type: 'claude-code',
+            hook_event: 'turn_complete',
+            session_id: 'sess-liubinbin-1',
+            timestamp: new Date().toISOString(),
+            project: { key: 'proj-a', name: 'Project A' },
+            model: 'claude-sonnet-4',
+            prompt: '刘斌斌的历史任务',
+            work_summary: '完成登录页'
+          }
+        ]
+      })
+    });
+    assert.equal(ingestRes.status, 200);
+
+    // Verify event was bound to userA's employee_id
+    const preDeleteSessions = await fetch(`${base}/api/v1/sessions?days=30&mine_only=1`, {
+      headers: { Authorization: `Bearer ${tokenA}` }
+    });
+    assert.equal(preDeleteSessions.status, 200);
+    assert.equal((await preDeleteSessions.json()).total, 1);
+
+    const deletedA = instance.repo.deleteOrgUser(userA.id);
+    assert.equal(deletedA, true);
+
+    // Deleted user's API key is removed and no longer authenticates
+    const staleKeyCheck = await fetch(`${base}/api/v1/sessions?days=30&mine_only=1`, {
+      headers: { Authorization: `Bearer ${tokenA}` }
+    });
+    assert.equal(staleKeyCheck.status, 401);
+
+    // Creating User B auto-generates emp-(NNN+1), NOT User A's emp-NNN
+    const userB = instance.repo.createOrgUser({
+      email: 'wumengxue@example.com',
+      display_name: '吴梦雪',
+      password: 'Password123!',
+      role: 'employee',
+      enterprise_id: 'ent-geekcloud'
+    });
+    assert.notEqual(userB.employee_id, userA.employee_id);
+    assert.equal(userB.employee_id, `emp-${String(empNumA + 1).padStart(3, '0')}`);
+
+    // User B sees 0 sessions (never inherits User A's session)
+    const tokenB = instance.repo.issueUserApiKey(userB.id, 'cli-login');
+    assert.match(tokenB, /^mr_pat_/);
+    const sessionsBRes = await fetch(`${base}/api/v1/sessions?days=30&mine_only=1`, {
+      headers: { Authorization: `Bearer ${tokenB}` }
+    });
+    assert.equal(sessionsBRes.status, 200);
+    const sessionsBBody = await sessionsBRes.json();
+    assert.equal(sessionsBBody.total, 0);
+    assert.deepEqual(sessionsBBody.sessions, []);
+
+    // 2. Create User C (with 0 events), immediately delete User C, then create User D -> monotonic high-water mark prevents reuse
+    const userC = instance.repo.createOrgUser({
+      email: 'tempuser@example.com',
+      display_name: '临时员工',
+      password: 'Password123!',
+      role: 'employee',
+      enterprise_id: 'ent-geekcloud'
+    });
+    const empNumC = Number(userC.employee_id.replace('emp-', ''));
+    assert.equal(empNumC, empNumA + 2);
+    assert.equal(instance.repo.deleteOrgUser(userC.id), true);
+
+    const userD = instance.repo.createOrgUser({
+      email: 'newuser@example.com',
+      display_name: '新员工',
+      password: 'Password123!',
+      role: 'employee',
+      enterprise_id: 'ent-geekcloud'
+    });
+    assert.equal(userD.employee_id, `emp-${String(empNumC + 1).padStart(3, '0')}`);
+
+    // 3. Explicitly assigning an active user's employee_id or a historical deleted user's employee_id throws 409
+    assert.throws(
+      () =>
+        instance.repo.createOrgUser({
+          email: 'dup-active@example.com',
+          display_name: '冲突账号1',
+          password: 'Password123!',
+          role: 'employee',
+          enterprise_id: 'ent-geekcloud',
+          employee_id: userB.employee_id
+        }),
+      (err) => err.statusCode === 409
+    );
+
+    assert.throws(
+      () =>
+        instance.repo.createOrgUser({
+          email: 'dup-history@example.com',
+          display_name: '冲突账号2',
+          password: 'Password123!',
+          role: 'employee',
+          enterprise_id: 'ent-geekcloud',
+          employee_id: userA.employee_id
+        }),
+      (err) => err.statusCode === 409
+    );
+
+    assert.throws(
+      () =>
+        instance.repo.updateOrgUser(userD.id, {
+          employee_id: userA.employee_id
+        }),
+      (err) => err.statusCode === 409
+    );
+
+    assert.throws(
+      () =>
+        instance.repo.updateOrgUser(userD.id, {
+          employee_id: userB.employee_id
+        }),
+      (err) => err.statusCode === 409
+    );
+  } finally {
+    await instance.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

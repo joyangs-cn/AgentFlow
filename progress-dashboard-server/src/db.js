@@ -276,6 +276,12 @@ CREATE TABLE IF NOT EXISTS session_share_artifacts (
 CREATE INDEX IF NOT EXISTS idx_share_artifacts_share ON session_share_artifacts(share_id, status);
 CREATE INDEX IF NOT EXISTS idx_share_artifacts_root ON session_share_artifacts(root_share_id, status);
 CREATE INDEX IF NOT EXISTS idx_share_artifacts_link ON session_share_artifacts(link_id, status);
+
+CREATE TABLE IF NOT EXISTS employee_id_sequences (
+  enterprise_id TEXT PRIMARY KEY NOT NULL,
+  last_num INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
 `;
 
 const USER_SELECT_SQL = `
@@ -3752,26 +3758,133 @@ export function openDatabase(dbPath, options = {}) {
     return rows.map(enrichUserRecord);
   }
 
+  function parseSequentialEmpNum(empId) {
+    const m = String(empId || '').trim().match(/^emp-(\d+)$/i);
+    if (!m) {
+      return 0;
+    }
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function recordEmployeeIdHighWaterMark(enterpriseId, empIdOrNum) {
+    const entId = String(enterpriseId || '').trim();
+    if (!entId) {
+      return;
+    }
+    const num = typeof empIdOrNum === 'number' ? empIdOrNum : parseSequentialEmpNum(empIdOrNum);
+    if (!Number.isFinite(num) || num <= 0) {
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `
+      INSERT INTO employee_id_sequences (enterprise_id, last_num, updated_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(enterprise_id) DO UPDATE SET
+        last_num = MAX(employee_id_sequences.last_num, excluded.last_num),
+        updated_at = excluded.updated_at
+    `
+    ).run(entId, Math.floor(num), now);
+  }
+
+  function assertEmployeeIdAvailable({ enterpriseId, employeeId, email = '', displayName = '', excludeUserId = null } = {}) {
+    const cleanEmpId = String(employeeId || '').trim();
+    if (!cleanEmpId) {
+      return;
+    }
+    const entId = enterpriseId ? String(enterpriseId).trim() : null;
+    const dupUser =
+      excludeUserId != null
+        ? db
+            .prepare(
+              "SELECT id, username, display_name FROM admin_users WHERE enterprise_id IS ? AND employee_id != '' AND lower(employee_id) = lower(?) AND id != ? LIMIT 1"
+            )
+            .get(entId, cleanEmpId, Number(excludeUserId))
+        : db
+            .prepare(
+              "SELECT id, username, display_name FROM admin_users WHERE enterprise_id IS ? AND employee_id != '' AND lower(employee_id) = lower(?) LIMIT 1"
+            )
+            .get(entId, cleanEmpId);
+    if (dupUser) {
+      const err = new Error(`员工编号已被其他账号使用: ${cleanEmpId}`);
+      err.statusCode = 409;
+      throw err;
+    }
+
+    if (entId) {
+      const histRows = db
+        .prepare(
+          `
+          SELECT DISTINCT employee_name, employee_email
+          FROM events
+          WHERE enterprise_id = ? AND lower(employee_id) = lower(?)
+          LIMIT 20
+        `
+        )
+        .all(entId, cleanEmpId);
+      const cleanEmailLower = String(email || '').trim().toLowerCase();
+      const cleanNameLower = String(displayName || '').trim().toLowerCase();
+      for (const hr of histRows) {
+        const rowEmail = String(hr.employee_email || '').trim().toLowerCase();
+        const rowName = String(hr.employee_name || '').trim().toLowerCase();
+        let conflict = false;
+        if (rowEmail) {
+          if (!cleanEmailLower || rowEmail !== cleanEmailLower) {
+            conflict = true;
+          }
+        } else if (rowName) {
+          if (!cleanNameLower || rowName !== cleanNameLower) {
+            conflict = true;
+          }
+        }
+        if (conflict) {
+          const otherLabel = String(hr.employee_name || hr.employee_email || '其他成员').trim();
+          const err = new Error(`员工编号 ${cleanEmpId} 已被历史员工（${otherLabel}）的云端记录占用，请更换其他编号以防会话串号`);
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+    }
+  }
+
   function generateNextEmployeeId(enterpriseId) {
     const entId = String(enterpriseId || '').trim();
-    const rows = entId
+    const userRows = entId
       ? db.prepare("SELECT employee_id FROM admin_users WHERE enterprise_id = ? AND employee_id != ''").all(entId)
       : db.prepare("SELECT employee_id FROM admin_users WHERE employee_id != ''").all();
-    const used = new Set(rows.map((r) => String(r.employee_id || '').trim().toLowerCase()).filter(Boolean));
+    const eventRows = entId
+      ? db.prepare("SELECT DISTINCT employee_id FROM events WHERE enterprise_id = ? AND employee_id != ''").all(entId)
+      : db.prepare("SELECT DISTINCT employee_id FROM events WHERE employee_id != ''").all();
+
+    const used = new Set();
+    for (const r of [...userRows, ...eventRows]) {
+      const val = String(r.employee_id || '').trim().toLowerCase();
+      if (val) {
+        used.add(val);
+      }
+    }
+
     let maxNum = 0;
+    if (entId) {
+      const seqRow = db
+        .prepare('SELECT last_num FROM employee_id_sequences WHERE enterprise_id = ? LIMIT 1')
+        .get(entId);
+      if (seqRow && Number.isFinite(Number(seqRow.last_num)) && Number(seqRow.last_num) > maxNum) {
+        maxNum = Number(seqRow.last_num);
+      }
+    }
     for (const id of used) {
-      const m = id.match(/^emp-(\d+)$/i);
-      if (m) {
-        const n = Number(m[1]);
-        if (Number.isFinite(n) && n > maxNum) {
-          maxNum = n;
-        }
+      const n = parseSequentialEmpNum(id);
+      if (n > maxNum) {
+        maxNum = n;
       }
     }
     let nextNum = maxNum + 1;
     while (true) {
       const candidate = `emp-${String(nextNum).padStart(3, '0')}`;
       if (!used.has(candidate.toLowerCase())) {
+        recordEmployeeIdHighWaterMark(entId, nextNum);
         return candidate;
       }
       nextNum += 1;
@@ -3847,9 +3960,6 @@ export function openDatabase(dbPath, options = {}) {
     const passwordHash = hashPassword(pwd);
     const cleanDisplayName = String(display_name || cleanUsername).trim() || cleanUsername;
     let cleanEmpId = employee_id === undefined ? '' : String(employee_id || '').trim();
-    if (employee_id === undefined && normalizedRole !== 'super_admin') {
-      cleanEmpId = generateNextEmployeeId(entId);
-    }
 
     if (cleanEmail) {
       const emailDup = db
@@ -3860,6 +3970,18 @@ export function openDatabase(dbPath, options = {}) {
         err.statusCode = 409;
         throw err;
       }
+    }
+
+    if (cleanEmpId && employee_id !== undefined) {
+      assertEmployeeIdAvailable({
+        enterpriseId: entId,
+        employeeId: cleanEmpId,
+        email: cleanEmail,
+        displayName: cleanDisplayName
+      });
+    }
+    if (employee_id === undefined && normalizedRole !== 'super_admin') {
+      cleanEmpId = generateNextEmployeeId(entId);
     }
 
     const result = db
@@ -3885,6 +4007,10 @@ export function openDatabase(dbPath, options = {}) {
         now,
         now
       );
+
+    if (entId && cleanEmpId) {
+      recordEmployeeIdHighWaterMark(entId, cleanEmpId);
+    }
 
     return getUserById(Number(result.lastInsertRowid));
   }
@@ -3950,6 +4076,19 @@ export function openDatabase(dbPath, options = {}) {
         err.statusCode = 409;
         throw err;
       }
+    }
+    if (
+      nextEmpId &&
+      (nextEmpId.toLowerCase() !== String(existing.employee_id || '').trim().toLowerCase() ||
+        nextEntId !== existing.enterprise_id)
+    ) {
+      assertEmployeeIdAvailable({
+        enterpriseId: nextEntId,
+        employeeId: nextEmpId,
+        email: nextEmail,
+        displayName: nextDisplayName,
+        excludeUserId: existing.id
+      });
     }
 
     let nextUsername = existing.username;
@@ -4032,6 +4171,10 @@ export function openDatabase(dbPath, options = {}) {
       );
     }
 
+    if (nextEntId && nextEmpId) {
+      recordEmployeeIdHighWaterMark(nextEntId, nextEmpId);
+    }
+
     return getUserById(existing.id);
   }
 
@@ -4041,7 +4184,9 @@ export function openDatabase(dbPath, options = {}) {
     if (!existing) {
       return false;
     }
+    recordEmployeeIdHighWaterMark(existing.enterprise_id, existing.employee_id);
     db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(numId);
+    db.prepare('DELETE FROM user_api_keys WHERE user_id = ?').run(numId);
     const res = db.prepare('DELETE FROM admin_users WHERE id = ?').run(numId);
     return Number(res.changes) > 0;
   }
