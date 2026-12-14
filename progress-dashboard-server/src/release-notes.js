@@ -1,5 +1,17 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.22',
+    date: '2026-12-14',
+    tag: 'v0.2.22',
+    summary: '新增 Windows 独立补丁器、客户端逐版本增量差分升级与本地部署后台一键自升级能力',
+    highlights: [
+      { type: 'feat', text: 'Windows 升级改用独立 agent-flow-patch.exe 替换器：等待主进程优雅退出后执行原子替换并同步 GUI/CLI 二进制，异常时自动回滚并拉起原版本' },
+      { type: 'feat', text: '新增纯 Go AFD1 单步差分引擎与客户端多跳链式增量升级（逐跳 SHA-256 严格校验，体积超阈值或断链时自动降级全量包）' },
+      { type: 'feat', text: '私有化/本地部署后端新增自升级机制（launcher.js 守护切换、SQLite VACUUM INTO 一致性热备、健康检查失败自动回滚）' },
+      { type: 'ux', text: '管理员后台顶部栏为平台超管新增直达「升级」按钮（自动检测新版本并亮起角标），支持在线一键升级、内网离线 .tar.gz 包上传升级、同步客户端下载包及版本回滚' }
+    ]
+  },
+  {
     version: '0.2.21',
     date: '2026-12-09',
     tag: 'v0.2.21',
@@ -136,7 +148,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.21',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.22',
     releases: RELEASE_NOTES
   };
 }
