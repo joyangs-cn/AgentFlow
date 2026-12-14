@@ -743,9 +743,135 @@ func TestRelayAnalyzeArtifactsPreviewAuthError(t *testing.T) {
 	}
 }
 
+func TestRelayAnalyzeArtifactsPreviewAbort(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	wsDir := t.TempDir()
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_preview_abort",
+	})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+	srv.assistant.detectEngines = func(string, []installer.DoctorItem, assistant.MCPConfig) []assistant.EngineInfo {
+		return []assistant.EngineInfo{
+			{
+				ID:            assistant.EngineClaude,
+				Name:          "Claude Code",
+				Command:       "claude",
+				BinaryPath:    "/usr/local/bin/claude",
+				Available:     true,
+				HookInstalled: true,
+			},
+		}
+	}
+	srv.assistant.runner.ExecFactory = func(ctx context.Context, binary string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestGUIRelayAutoArtifactsHelperProcess")
+		cmd.Env = append(
+			os.Environ(),
+			"GO_WANT_RELAY_AUTO_HELPER=1",
+			"RELAY_HELPER_SLEEP=1",
+		)
+		return cmd
+	}
+
+	sseCh, cancelSSE := subscribeTestSSE(t, ts)
+	defer cancelSSE()
+
+	resp := doLocalRequest(t, ts, http.MethodPost, "/api/local/relay/analyze-artifacts", map[string]any{
+		"workspace_path": wsDir,
+		"engine":         "claude-code",
+		"mode":           "relay",
+	})
+	var startBody map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&startBody); err != nil {
+		resp.Body.Close()
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted, got %d (%+v)", resp.StatusCode, startBody)
+	}
+	jobID, _ := startBody["job_id"].(string)
+	if jobID == "" {
+		t.Fatalf("expected non-empty job_id, got %+v", startBody)
+	}
+
+	// Wait until the helper process starts emitting tool activity in the analyzing phase.
+	analyzingSeen := false
+	startDeadline := time.After(4 * time.Second)
+	for !analyzingSeen {
+		select {
+		case ev := <-sseCh:
+			if ev.Event == "relay_analyze_progress" && ev.Data["job_id"] == jobID {
+				if _, hasTools := ev.Data["tool_calls"]; hasTools {
+					analyzingSeen = true
+				}
+			}
+		case <-startDeadline:
+			t.Fatal("timed out waiting for helper tool progress before abort")
+		}
+	}
+
+	abortResp := doLocalRequest(t, ts, http.MethodPost, "/api/local/relay/analyze-artifacts/abort", map[string]any{
+		"job_id": jobID,
+	})
+	var abortBody map[string]any
+	if err := json.NewDecoder(abortResp.Body).Decode(&abortBody); err != nil {
+		abortResp.Body.Close()
+		t.Fatal(err)
+	}
+	abortResp.Body.Close()
+	if abortResp.StatusCode != http.StatusOK || abortBody["aborted"] != true {
+		t.Fatalf("expected 200 with aborted=true, got %d %+v", abortResp.StatusCode, abortBody)
+	}
+
+	var doneData map[string]any
+	doneDeadline := time.After(5 * time.Second)
+	for doneData == nil {
+		select {
+		case ev := <-sseCh:
+			if ev.Event == "relay_analyze_done" && ev.Data["job_id"] == jobID {
+				doneData = ev.Data
+			}
+		case <-doneDeadline:
+			t.Fatal("timed out waiting for relay_analyze_done aborted SSE event")
+		}
+	}
+	if doneData["status"] != "aborted" {
+		t.Fatalf("expected status=aborted, got %+v", doneData)
+	}
+}
+
 func TestGUIRelayAutoArtifactsHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_RELAY_AUTO_HELPER") != "1" {
 		return
+	}
+	if os.Getenv("RELAY_HELPER_SLEEP") == "1" {
+		if os.Getenv("RELAY_HELPER_GRANDCHILD") == "1" {
+			time.Sleep(30 * time.Second)
+			os.Exit(0)
+		}
+		child := exec.Command(os.Args[0], "-test.run=TestGUIRelayAutoArtifactsHelperProcess")
+		child.Env = append(
+			os.Environ(),
+			"GO_WANT_RELAY_AUTO_HELPER=1",
+			"RELAY_HELPER_SLEEP=1",
+			"RELAY_HELPER_GRANDCHILD=1",
+		)
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		_ = child.Start()
+
+		fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}`)
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
 	}
 	if os.Getenv("RELAY_HELPER_AUTH_ERROR") == "1" {
 		fmt.Fprintln(os.Stderr, "Error: Not logged in. Please run /login or claude auth login.")

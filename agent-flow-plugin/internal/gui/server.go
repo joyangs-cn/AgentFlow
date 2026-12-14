@@ -664,9 +664,7 @@ func (s *Server) withSecurity(next http.Handler) http.Handler {
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/" || r.URL.Path == "/index.html" {
-		w.Header().Set("Cache-Control", "no-store")
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	s.staticFS.ServeHTTP(w, r)
 }
 

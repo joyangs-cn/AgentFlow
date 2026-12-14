@@ -203,6 +203,8 @@
       stagedFiles: [],
       analyzeEngine: '',
       analyzeJob: null,
+      abortedAnalyzeJobIds: new Set(),
+      _analyzeSeq: 0,
       analyzeSummary: '',
       analyzeError: '',
       submitting: false,
@@ -475,6 +477,9 @@
           ? JSON.stringify(options.body)
           : options.body,
     };
+    if (options.signal) {
+      fetchOpts.signal = options.signal;
+    }
 
     const res = await fetch(path, fetchOpts);
     const text = await res.text();
@@ -5987,6 +5992,7 @@
   }
 
   async function startRelayAnalyzePreview() {
+    if (state.shareModal.analyzeJob?.status === 'running') return;
     if (!validateShareStep1()) return;
     if ((state.assistant.engines || []).length === 0) {
       await loadAssistantStatus(false);
@@ -6000,12 +6006,29 @@
       return;
     }
 
+    state.shareModal._analyzeSeq = (state.shareModal._analyzeSeq || 0) + 1;
+    const reqSeq = state.shareModal._analyzeSeq;
+    const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+
     state.shareModal.analyzeError = '';
     state.shareModal.analyzeSummary = '';
     const engineId = info.selectedEngine.id;
+    state.shareModal.analyzeJob = {
+      seq: reqSeq,
+      jobId: '',
+      engine: engineId,
+      engineName: info.selectedEngine.name,
+      status: 'running',
+      abortController: abortCtrl,
+      message: `正在启动 ${info.selectedEngine.name}...`,
+    };
+    renderShareAnalyzeCard();
+    renderShareAnalyzeProgress();
+
     try {
       const res = await apiFetch('/api/local/relay/analyze-artifacts', {
         method: 'POST',
+        signal: abortCtrl?.signal,
         body: {
           session_id: state.shareModal.sessionId,
           session_ids: state.shareModal.sessionIds,
@@ -6018,21 +6041,33 @@
           engine: engineId,
         },
       });
-      state.shareModal.analyzeJob = {
-        jobId: res.job_id || '',
-        engine: res.engine || engineId,
-        engineName: res.engine_name || info.selectedEngine.name,
-        status: 'running',
-        message: `已启动 ${res.engine_name || info.selectedEngine.name}，正在收集会话上下文与候选文件...`,
-      };
-      renderShareAnalyzeCard();
+      const curJob = state.shareModal.analyzeJob;
+      if (!isShareModalOpen() || !curJob || curJob.seq !== reqSeq || curJob.status !== 'running') {
+        if (res?.job_id) {
+          state.shareModal.abortedAnalyzeJobIds.add(res.job_id);
+          apiFetch('/api/local/relay/analyze-artifacts/abort', {
+            method: 'POST',
+            body: { job_id: res.job_id },
+          }).catch(() => {});
+        }
+        return;
+      }
+      curJob.jobId = res.job_id || '';
+      curJob.engine = res.engine || engineId;
+      curJob.engineName = res.engine_name || info.selectedEngine.name;
+      curJob.message = `已启动 ${curJob.engineName}，正在收集会话上下文与候选文件...`;
       renderShareAnalyzeProgress();
     } catch (err) {
-      if (err?.data?.code === 'engine_not_installed') {
-        openEngineInstallModal(err.data.engine || engineId, { action: 'relay_analyze_preview' });
+      if (err?.name === 'AbortError' || state.shareModal.analyzeJob?.seq !== reqSeq) {
         return;
       }
       state.shareModal.analyzeJob = null;
+      if (err?.data?.code === 'engine_not_installed') {
+        renderShareAnalyzeCard();
+        renderShareAnalyzeProgress();
+        openEngineInstallModal(err.data.engine || engineId, { action: 'relay_analyze_preview' });
+        return;
+      }
       state.shareModal.analyzeError = `启动智能识别失败：${err.message}`;
       renderShareAnalyzeCard();
       renderShareAnalyzeProgress();
@@ -6040,7 +6075,39 @@
     }
   }
 
+  function abortRelayAnalyzePreview({ silent = false } = {}) {
+    const job = state.shareModal.analyzeJob;
+    if (!job) return;
+    if (job.abortController) {
+      try {
+        job.abortController.abort();
+      } catch {
+        // ignore
+      }
+    }
+    if (job.jobId) {
+      state.shareModal.abortedAnalyzeJobIds.add(job.jobId);
+    }
+    state.shareModal.analyzeJob = null;
+    state.shareModal.analyzeError = '';
+    state.shareModal.analyzeSummary = silent
+      ? ''
+      : '已停止本地 Agent 智能识别，您可手动勾选或拖拽上传产物。';
+    renderShareAnalyzeCard();
+    renderShareAnalyzeProgress();
+    if (!silent) {
+      showToast('已停止本地 Agent 智能识别', 'info');
+    }
+    if (job.jobId) {
+      apiFetch('/api/local/relay/analyze-artifacts/abort', {
+        method: 'POST',
+        body: { job_id: job.jobId },
+      }).catch(() => {});
+    }
+  }
+
   function handleRelayAnalyzeProgress(payload) {
+    if (payload?.job_id && state.shareModal.abortedAnalyzeJobIds?.has(payload.job_id)) return;
     const job = state.shareModal.analyzeJob;
     if (!job || (payload?.job_id && job.jobId && payload.job_id !== job.jobId)) return;
     job.message = String(payload.message || job.message || '正在分析本轮移交产物...');
@@ -6048,6 +6115,10 @@
   }
 
   function handleRelayAnalyzeDone(payload) {
+    if (payload?.job_id && state.shareModal.abortedAnalyzeJobIds?.has(payload.job_id)) {
+      state.shareModal.abortedAnalyzeJobIds.delete(payload.job_id);
+      return;
+    }
     const job = state.shareModal.analyzeJob;
     if (!job || (payload?.job_id && job.jobId && payload.job_id !== job.jobId)) return;
 
@@ -6745,6 +6816,8 @@
       stagedFiles: [],
       analyzeEngine: savedEngine,
       analyzeJob: null,
+      abortedAnalyzeJobIds: new Set(),
+      _analyzeSeq: 0,
       analyzeSummary: '',
       analyzeError: '',
       submitting: false,
@@ -6817,14 +6890,7 @@
   }
 
   function closeShareModal() {
-    const activeJob = state.shareModal.analyzeJob;
-    if (activeJob?.jobId && activeJob.status === 'running') {
-      apiFetch('/api/local/relay/analyze-artifacts/abort', {
-        method: 'POST',
-        body: { job_id: activeJob.jobId },
-      }).catch(() => {});
-    }
-    state.shareModal.analyzeJob = null;
+    abortRelayAnalyzePreview({ silent: true });
     renderShareAnalyzeProgress();
     const modalBackdrop = qs('share-modal-backdrop');
     if (!modalBackdrop) return;
@@ -7920,17 +7986,8 @@
       startRelayAnalyzePreview();
     });
 
-    qs('share-analyze-abort-btn')?.addEventListener('click', async () => {
-      const job = state.shareModal.analyzeJob;
-      if (!job?.jobId) return;
-      try {
-        await apiFetch('/api/local/relay/analyze-artifacts/abort', {
-          method: 'POST',
-          body: { job_id: job.jobId },
-        });
-      } catch (err) {
-        showToast(`停止识别失败: ${err.message}`, 'error');
-      }
+    qs('share-analyze-abort-btn')?.addEventListener('click', () => {
+      abortRelayAnalyzePreview({ silent: false });
     });
 
     qs('share-relay-agent-login-btn')?.addEventListener('click', () => {

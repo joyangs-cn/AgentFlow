@@ -1,12 +1,10 @@
 package assistant
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -259,6 +257,13 @@ func (r *Runner) ensureManagedMCPSynced(ctx context.Context, engine EngineID, bi
 
 // Run executes the prepared local CLI command and streams parsed events via req.OnEvent.
 func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.Canceled) {
+			return RunResult{}, context.Canceled
+		}
+		return RunResult{}, fmt.Errorf("执行已取消或超时: %w", ctxErr)
+	}
+
 	started := time.Now()
 	prep, err := r.PrepareCommand(ctx, req)
 	if err != nil {
@@ -286,54 +291,45 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	}
 	configureNoWindowCmd(cmd)
 
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return RunResult{}, err
-	}
-	stderrPipe, err := cmd.StderrPipe()
-	if err != nil {
-		return RunResult{}, err
-	}
-
-	if err := cmd.Start(); err != nil {
-		return RunResult{}, fmt.Errorf("启动 %s 失败: %w", EngineDisplayName(req.Engine), err)
-	}
-
-	var stderrBuf boundedBuffer
-	stderrDone := make(chan struct{})
-	go func() {
-		defer close(stderrDone)
-		_, _ = io.Copy(&stderrBuf, stderrPipe)
-	}()
-
 	var parser StreamParser
 	var toolCalls []ToolEvent
 	var extSessionID string
 	var streamErr string
 
-	scanner := bufio.NewScanner(stdoutPipe)
-	scanner.Buffer(make([]byte, 64*1024), maxScannerLineBytes)
-	for scanner.Scan() {
-		line := scanner.Text()
-		events := parser.ParseLine(line)
-		for _, ev := range events {
-			if ev.SessionID != "" {
-				extSessionID = ev.SessionID
+	lineWriter := &lineCallbackWriter{
+		maxLine: maxScannerLineBytes,
+		onLine: func(line string) {
+			if ctx.Err() != nil {
+				return
 			}
-			if ev.ToolEvent != nil {
-				toolCalls = mergeToolEvent(toolCalls, *ev.ToolEvent)
+			events := parser.ParseLine(line)
+			for _, ev := range events {
+				if ev.SessionID != "" {
+					extSessionID = ev.SessionID
+				}
+				if ev.ToolEvent != nil {
+					toolCalls = mergeToolEvent(toolCalls, *ev.ToolEvent)
+				}
+				if ev.Error != "" {
+					streamErr = ev.Error
+				}
+				if req.OnEvent != nil {
+					req.OnEvent(ev)
+				}
 			}
-			if ev.Error != "" {
-				streamErr = ev.Error
-			}
-			if req.OnEvent != nil {
-				req.OnEvent(ev)
-			}
-		}
+		},
 	}
-	scanErr := scanner.Err()
+
+	var stderrBuf boundedBuffer
+	cmd.Stdout = lineWriter
+	cmd.Stderr = &stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return RunResult{}, fmt.Errorf("启动 %s 失败: %w", EngineDisplayName(req.Engine), err)
+	}
+
 	waitErr := cmd.Wait()
-	<-stderrDone
+	lineWriter.CloseAndFlush(ctx.Err() == nil)
 
 	durMs := time.Since(started).Milliseconds()
 	res := RunResult{
@@ -362,10 +358,60 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		}
 		return res, fmt.Errorf("%s 退出异常: %w", EngineDisplayName(req.Engine), waitErr)
 	}
-	if scanErr != nil {
-		return res, scanErr
-	}
 	return res, nil
+}
+
+type lineCallbackWriter struct {
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	maxLine int
+	closed  bool
+	onLine  func(string)
+}
+
+func (w *lineCallbackWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return len(p), nil
+	}
+	w.buf.Write(p)
+	for {
+		data := w.buf.Bytes()
+		idx := bytes.IndexByte(data, '\n')
+		if idx < 0 {
+			if w.maxLine > 0 && w.buf.Len() > w.maxLine {
+				line := strings.TrimSuffix(w.buf.String(), "\r")
+				w.buf.Reset()
+				if w.onLine != nil {
+					w.onLine(line)
+				}
+			}
+			break
+		}
+		line := strings.TrimSuffix(string(data[:idx]), "\r")
+		w.buf.Next(idx + 1)
+		if w.onLine != nil {
+			w.onLine(line)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *lineCallbackWriter) CloseAndFlush(flush bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	if flush && w.buf.Len() > 0 && w.onLine != nil {
+		line := strings.TrimSuffix(w.buf.String(), "\r")
+		w.buf.Reset()
+		if line != "" {
+			w.onLine(line)
+		}
+	}
+	w.closed = true
 }
 
 func mergeToolEvent(list []ToolEvent, incoming ToolEvent) []ToolEvent {

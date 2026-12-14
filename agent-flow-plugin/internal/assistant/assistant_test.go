@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -548,4 +549,81 @@ func hasEnvPair(env []string, key, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestRunnerCancelKillsSubprocessHoldingStdout(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	runner := NewRunner()
+	runner.ExecFactory = func(ctx context.Context, binary string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestAssistantSleepChildHelperProcess")
+		cmd.Env = append(os.Environ(), "GO_WANT_ASSISTANT_SLEEP_HELPER=1")
+		return cmd
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	startedCh := make(chan struct{}, 1)
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := runner.Run(ctx, RunRequest{
+			Engine:     EngineClaude,
+			BinaryPath: os.Args[0],
+			Prompt:     "hang-test",
+			Permission: ModeReadOnly,
+			HomeDir:    homeDir,
+			UserHome:   userHome,
+			OnEvent: func(ev StreamEvent) {
+				if ev.SessionID == "sleep-sess-1" {
+					select {
+					case startedCh <- struct{}{}:
+					default:
+					}
+				}
+			},
+		})
+		doneCh <- err
+	}()
+
+	select {
+	case <-startedCh:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for helper process startup event")
+	}
+
+	cancelAt := time.Now()
+	cancel()
+
+	select {
+	case err := <-doneCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if elapsed := time.Since(cancelAt); elapsed > 4*time.Second {
+			t.Fatalf("cancel took too long (%v), child pipe likely hung", elapsed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner.Run hung after context cancellation while child held stdout open")
+	}
+}
+
+func TestAssistantSleepChildHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_ASSISTANT_SLEEP_HELPER") != "1" {
+		return
+	}
+	if os.Getenv("GO_WANT_ASSISTANT_SLEEP_GRANDCHILD") == "1" {
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+	}
+	child := exec.Command(os.Args[0], "-test.run=TestAssistantSleepChildHelperProcess")
+	child.Env = append(os.Environ(), "GO_WANT_ASSISTANT_SLEEP_HELPER=1", "GO_WANT_ASSISTANT_SLEEP_GRANDCHILD=1")
+	child.Stdout = os.Stdout
+	child.Stderr = os.Stderr
+	_ = child.Start()
+
+	fmt.Println(`{"type":"system","session_id":"sleep-sess-1"}`)
+	time.Sleep(30 * time.Second)
+	os.Exit(0)
 }

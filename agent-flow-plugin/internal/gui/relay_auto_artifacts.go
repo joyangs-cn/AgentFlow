@@ -346,6 +346,9 @@ func (s *Server) executeRelayArtifactAnalysis(
 	onProgress func(phase, message string, extra map[string]any),
 ) relayAnalysisResult {
 	onProgress("collecting", "正在收集本轮会话上下文与本地候选文件...", nil)
+	if runCtx.Err() != nil {
+		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+	}
 
 	sessionIDs := collectUniqueSessionIDs(req.SessionID, req.SessionIDs)
 	discovered := discoverSessionLocalArtifacts(runCtx, discoverSessionArtifactsOptions{
@@ -358,6 +361,9 @@ func (s *Server) executeRelayArtifactAnalysis(
 		FilesTouched:  req.FilesTouched,
 		RemoteClient:  rc,
 	})
+	if runCtx.Err() != nil {
+		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+	}
 
 	primaryWS := strings.TrimSpace(discovered.WorkspacePath)
 	if primaryWS == "" {
@@ -367,10 +373,13 @@ func (s *Server) executeRelayArtifactAnalysis(
 		primaryWS = filepath.Clean(primaryWS)
 	}
 
-	candidates := mergeRecentWorkspaceDeliverables(discovered.Items, primaryWS, s.now())
+	candidates := mergeRecentWorkspaceDeliverables(runCtx, discovered.Items, primaryWS, s.now())
+	if runCtx.Err() != nil {
+		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+	}
 	turns := fetchSessionTurnSnippets(runCtx, rc, sessionIDs)
-	if len(turns) == 0 && len(sessionIDs) > 0 {
-		turns = collectLocalSessionTurnSnippets(s.homeDir, s.userHome, cfg, s.now, sessionIDs)
+	if len(turns) == 0 && len(sessionIDs) > 0 && runCtx.Err() == nil {
+		turns = collectLocalSessionTurnSnippets(runCtx, s.homeDir, s.userHome, cfg, s.now, sessionIDs)
 	}
 
 	if runCtx.Err() != nil {
@@ -802,6 +811,9 @@ func fetchSessionTurnSnippets(ctx context.Context, rc *remote.Client, sessionIDs
 		maxSessions = len(sessionIDs)
 	}
 	for _, sid := range sessionIDs[:maxSessions] {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
 		if len(out) >= maxAutoRelayPromptTurnsTotal {
 			break
 		}
@@ -839,13 +851,14 @@ func fetchSessionTurnSnippets(ctx context.Context, rc *remote.Client, sessionIDs
 }
 
 func collectLocalSessionTurnSnippets(
+	ctx context.Context,
 	homeDir string,
 	userHome string,
 	cfg config.Config,
 	now func() time.Time,
 	sessionIDs []string,
 ) []relayTurnSnippet {
-	if len(sessionIDs) == 0 {
+	if len(sessionIDs) == 0 || (ctx != nil && ctx.Err() != nil) {
 		return nil
 	}
 	sessionSet := make(map[string]bool, len(sessionIDs))
@@ -871,6 +884,9 @@ func collectLocalSessionTurnSnippets(
 	var out []relayTurnSnippet
 	matchedCount := 0
 	for _, item := range scanRes.Sessions {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
 		if !sessionSet[item.SessionID] {
 			continue
 		}
@@ -920,7 +936,7 @@ func collectLocalSessionTurnSnippets(
 	return out
 }
 
-func mergeRecentWorkspaceDeliverables(existing []LocalArtifactCandidate, workspacePath string, now time.Time) []LocalArtifactCandidate {
+func mergeRecentWorkspaceDeliverables(ctx context.Context, existing []LocalArtifactCandidate, workspacePath string, now time.Time) []LocalArtifactCandidate {
 	byPath := make(map[string]LocalArtifactCandidate, len(existing)+maxAutoRelayWorkspaceScanFiles)
 	for _, item := range existing {
 		if isSensitiveOrForbiddenArtifactPath(item.Path, "") {
@@ -930,12 +946,15 @@ func mergeRecentWorkspaceDeliverables(existing []LocalArtifactCandidate, workspa
 	}
 
 	ws := strings.TrimSpace(workspacePath)
-	if ws != "" {
+	if ws != "" && (ctx == nil || ctx.Err() == nil) {
 		if st, err := os.Stat(ws); err == nil && st.IsDir() {
 			cutoff := now.Add(-14 * 24 * time.Hour)
 			var wsExtras []LocalArtifactCandidate
 			const maxDepth = 4
 			_ = filepath.WalkDir(ws, func(p string, d fs.DirEntry, walkErr error) error {
+				if ctx != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if walkErr != nil {
 					return nil
 				}
