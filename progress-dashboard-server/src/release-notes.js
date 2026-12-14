@@ -1,5 +1,16 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.24',
+    date: '2026-12-14',
+    tag: 'v0.2.24',
+    summary: '团队流转新增「本地 Agent 分析并自动上传本轮移交产物」开关与未连接引导',
+    highlights: [
+      { type: 'feat', text: '发起/继续团队接力时新增「通过本地 Agent 分析并自动上传本轮产物」开关，默认记忆用户偏好并支持选择本地 AI 工具引擎' },
+      { type: 'feat', text: '流转创建后以只读模式结合交接阶段、会话摘要与工作区文件识别关键交付产物，严格拦截 .env/私钥等敏感文件后自动上传并实时推送进度（支持后台继续）' },
+      { type: 'ux', text: '本地尚未安装或未连接可用 Agent 工具时内联引导安装、一键连接或前往设置，未登录或过期时复用终端登录引导并支持一键重试' }
+    ]
+  },
+  {
     version: '0.2.23',
     date: '2026-12-14',
     tag: 'v0.2.23',
@@ -159,7 +170,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.23',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.24',
     releases: RELEASE_NOTES
   };
 }
