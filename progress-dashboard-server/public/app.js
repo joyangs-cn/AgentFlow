@@ -103,6 +103,15 @@ const state = {
   pendingCliAuth: null,
   cliAuthSubmitting: false,
   releaseNotesCache: null,
+  upgradeStatus: null,
+  upgradeCheck: null,
+  upgradeAutoChecked: false,
+  upgradeBusy: false,
+  upgradeRestartPolling: false,
+  upgradeRestartToken: 0,
+  upgradeRestartTimer: null,
+  upgradeReloadTimer: null,
+  lastUpgradeContext: null,
   toastTimer: null
 };
 
@@ -155,6 +164,7 @@ const el = {
   dropdownUserName: document.getElementById("dropdown-user-name"),
   dropdownUserScope: document.getElementById("dropdown-user-scope"),
   btnChangePassword: document.getElementById("btn-change-password"),
+  btnSystemUpgrade: document.getElementById("btn-system-upgrade"),
   btnLogout: document.getElementById("btn-logout"),
 
   defaultPwdBanner: document.getElementById("default-pwd-banner"),
@@ -164,6 +174,9 @@ const el = {
   healthPill: document.getElementById("health-pill"),
   healthText: document.getElementById("health-text"),
   btnRefresh: document.getElementById("btn-refresh"),
+  btnTopbarUpgrade: document.getElementById("btn-topbar-upgrade"),
+  topbarUpgradeLabel: document.getElementById("topbar-upgrade-label"),
+  topbarUpgradeBadge: document.getElementById("topbar-upgrade-badge"),
   btnAuth: document.getElementById("btn-auth"),
   errorBanner: document.getElementById("error-banner"),
   errorBannerText: document.getElementById("error-banner-text"),
@@ -257,6 +270,36 @@ const el = {
   btnReleaseNotesClose: document.getElementById("btn-release-notes-close"),
   btnReleaseNotesDownload: document.getElementById("btn-release-notes-download"),
   releaseNotesList: document.getElementById("release-notes-list"),
+
+  systemUpgradeModal: document.getElementById("system-upgrade-modal"),
+  btnSystemUpgradeClose: document.getElementById("btn-system-upgrade-close"),
+  upgradeRestartBanner: document.getElementById("upgrade-restart-banner"),
+  upgradeRestartSpinner: document.getElementById("upgrade-restart-spinner"),
+  upgradeRestartText: document.getElementById("upgrade-restart-text"),
+  btnUpgradeRecheckHealth: document.getElementById("btn-upgrade-recheck-health"),
+  btnUpgradeReloadNow: document.getElementById("btn-upgrade-reload-now"),
+  upgradeError: document.getElementById("upgrade-error"),
+  upgradeCapabilityNotice: document.getElementById("upgrade-capability-notice"),
+  upgradeCapabilityText: document.getElementById("upgrade-capability-text"),
+  btnUpgradeRefreshStatus: document.getElementById("btn-upgrade-refresh-status"),
+  upgradeCurrentVersion: document.getElementById("upgrade-current-version"),
+  upgradeNodeVersion: document.getElementById("upgrade-node-version"),
+  upgradeDeploymentMode: document.getElementById("upgrade-deployment-mode"),
+  upgradeDownloadsWritable: document.getElementById("upgrade-downloads-writable"),
+  upgradeActiveReleaseDir: document.getElementById("upgrade-active-release-dir"),
+  upgradeLastUpgrade: document.getElementById("upgrade-last-upgrade"),
+  upgradeSourceUrl: document.getElementById("upgrade-source-url"),
+  btnUpgradeCheck: document.getElementById("btn-upgrade-check"),
+  upgradeCheckResult: document.getElementById("upgrade-check-result"),
+  upgradeSyncDownloads: document.getElementById("upgrade-sync-downloads"),
+  upgradeSyncHint: document.getElementById("upgrade-sync-hint"),
+  btnUpgradeApply: document.getElementById("btn-upgrade-apply"),
+  upgradeUploadFile: document.getElementById("upgrade-upload-file"),
+  upgradeUploadSha256: document.getElementById("upgrade-upload-sha256"),
+  btnUpgradeUpload: document.getElementById("btn-upgrade-upload"),
+  btnUpgradeRollback: document.getElementById("btn-upgrade-rollback"),
+  upgradeRollbackHint: document.getElementById("upgrade-rollback-hint"),
+  upgradeBackupsList: document.getElementById("upgrade-backups-list"),
 
   authModal: document.getElementById("auth-modal"),
   btnAuthClose: document.getElementById("btn-auth-close"),
@@ -1199,6 +1242,8 @@ function closeModals() {
   el.orgModal.classList.add("is-hidden");
   el.cliAuthModal.classList.add("is-hidden");
   if (el.releaseNotesModal) el.releaseNotesModal.classList.add("is-hidden");
+  if (el.systemUpgradeModal) el.systemUpgradeModal.classList.add("is-hidden");
+  stopUpgradeRestartPolling();
   if (wasReleaseNotesOpen && window.location.hash === "#release-notes") {
     window.history.replaceState({}, "", `${window.location.pathname}${window.location.search}`);
   }
@@ -1395,6 +1440,24 @@ function updateAccountAndScopeUI() {
     el.dropdownUserScope.textContent = scopeLabel;
     el.btnChangePassword.classList.toggle("is-hidden", state.authMethod !== "session");
     el.btnLogout.classList.toggle("is-hidden", state.authMethod !== "session" && state.authMethod !== "api_key");
+  }
+  const canShowSystemUpgrade = Boolean(showAccount && user?.role === "super_admin");
+  if (el.btnSystemUpgrade) {
+    el.btnSystemUpgrade.classList.toggle("is-hidden", !canShowSystemUpgrade);
+  }
+  if (el.btnTopbarUpgrade) {
+    el.btnTopbarUpgrade.classList.toggle("is-hidden", !canShowSystemUpgrade);
+  }
+  if (canShowSystemUpgrade) {
+    if (!state.upgradeAutoChecked) {
+      void checkSystemUpgradeSilently();
+    } else {
+      updateTopbarUpgradeIndicator(state.upgradeCheck);
+    }
+  } else {
+    state.upgradeAutoChecked = false;
+    state.upgradeCheck = null;
+    updateTopbarUpgradeIndicator(null);
   }
 
   const showPwdWarn = Boolean(
@@ -2377,6 +2440,653 @@ function openPasswordModal() {
   el.pwdCurrent.focus();
 }
 
+/* ==================== 系统升级弹窗 (#system-upgrade-modal) ==================== */
+const UPGRADE_MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
+const UPGRADE_HEALTH_POLL_INTERVAL_MS = 1500;
+const UPGRADE_HEALTH_POLL_TIMEOUT_MS = 60000;
+
+function stripVersionPrefix(ver) {
+  return String(ver || "").trim().replace(/^v/i, "");
+}
+
+function formatUpgradeVersion(ver) {
+  const clean = stripVersionPrefix(ver);
+  return clean ? `v${clean}` : "--";
+}
+
+function formatUpgradeBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return "--";
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatDeploymentMode(mode) {
+  const raw = String(mode || "").trim();
+  if (!raw) return "--";
+  const labels = {
+    docker: "Docker 容器部署 (docker)",
+    "bare-metal": "裸机 / 主机部署 (bare-metal)",
+    launcher: "Launcher 守护托管 (launcher)",
+    "docker-launcher": "Docker Launcher 托管 (docker-launcher)",
+    standalone: "单进程直启 (standalone)",
+    direct: "单进程直启 (direct)",
+    systemd: "Systemd 托管 (systemd)"
+  };
+  return labels[raw] || raw;
+}
+
+function formatReleaseNotesText(notes) {
+  if (!notes) return "";
+  if (typeof notes === "string") return notes.trim();
+  if (Array.isArray(notes)) {
+    return notes
+      .map((item) => {
+        if (typeof item === "string") return `- ${item}`;
+        if (item && typeof item === "object") {
+          const text = item.text || item.summary || item.title || JSON.stringify(item);
+          return item.type ? `[${item.type}] ${text}` : `- ${text}`;
+        }
+        return "";
+      })
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (typeof notes === "object") {
+    return JSON.stringify(notes, null, 2);
+  }
+  return String(notes);
+}
+
+function setUpgradeError(msg = "") {
+  if (!el.upgradeError) return;
+  if (msg) {
+    el.upgradeError.textContent = msg;
+    el.upgradeError.classList.remove("is-hidden");
+  } else {
+    el.upgradeError.textContent = "";
+    el.upgradeError.classList.add("is-hidden");
+  }
+}
+
+function hasUpgradeRollbackTarget(status) {
+  if (!status || typeof status !== "object") return false;
+  if (typeof status.can_rollback === "boolean") return status.can_rollback;
+  if (
+    status.rollback_target ||
+    status.previous_release ||
+    status.previous_release_dir ||
+    status.previous_version
+  ) {
+    return true;
+  }
+  if (Array.isArray(status.releases) && status.releases.length > 1) {
+    return true;
+  }
+  if (status.last_upgrade && typeof status.last_upgrade === "object") {
+    if (typeof status.last_upgrade.can_rollback === "boolean") {
+      return status.last_upgrade.can_rollback;
+    }
+    return Boolean(
+      status.last_upgrade.from_version ||
+      status.last_upgrade.to_version ||
+      status.last_upgrade.release_dir
+    );
+  }
+  return false;
+}
+
+function syncUpgradeButtonStates() {
+  const status = state.upgradeStatus;
+  const canSelfUpgrade = Boolean(status?.can_self_upgrade);
+  const hasRollback = hasUpgradeRollbackTarget(status);
+  const disabledByBusy = Boolean(state.upgradeBusy || state.upgradeRestartPolling);
+
+  if (el.btnUpgradeRefreshStatus) {
+    el.btnUpgradeRefreshStatus.disabled = disabledByBusy;
+  }
+  if (el.btnUpgradeCheck) {
+    el.btnUpgradeCheck.disabled = disabledByBusy;
+  }
+  if (el.btnUpgradeApply) {
+    el.btnUpgradeApply.disabled = disabledByBusy || !canSelfUpgrade;
+  }
+  if (el.btnUpgradeUpload) {
+    el.btnUpgradeUpload.disabled = disabledByBusy || !canSelfUpgrade;
+  }
+  if (el.btnUpgradeRollback) {
+    el.btnUpgradeRollback.classList.toggle("is-hidden", !hasRollback);
+    el.btnUpgradeRollback.disabled = disabledByBusy || !hasRollback || !canSelfUpgrade;
+  }
+}
+
+function formatLastUpgradeSummary(lastUpgrade) {
+  if (!lastUpgrade || typeof lastUpgrade !== "object") {
+    return "暂无升级记录";
+  }
+  const fromVer = formatUpgradeVersion(lastUpgrade.from_version);
+  const toVer = formatUpgradeVersion(lastUpgrade.to_version);
+  const at = lastUpgrade.upgraded_at || lastUpgrade.at || lastUpgrade.timestamp || lastUpgrade.time;
+  const timeText = at ? formatDateTime(at) : "";
+  const actionLabel =
+    lastUpgrade.rolled_back || lastUpgrade.action === "rollback" || lastUpgrade.source === "rollback"
+      ? "回滚"
+      : "升级";
+  const parts = [`${actionLabel}：${fromVer} → ${toVer}`];
+  if (timeText && timeText !== "--") parts.push(timeText);
+  if (lastUpgrade.source || lastUpgrade.mode) parts.push(String(lastUpgrade.source || lastUpgrade.mode));
+  return parts.join(" · ");
+}
+
+function renderUpgradeStatus(status) {
+  state.upgradeStatus = status || null;
+  if (!status) {
+    syncUpgradeButtonStates();
+    return;
+  }
+
+  if (el.upgradeCurrentVersion) {
+    el.upgradeCurrentVersion.textContent = formatUpgradeVersion(status.current_version);
+  }
+  if (el.upgradeNodeVersion) {
+    el.upgradeNodeVersion.textContent = status.node_version || "--";
+  }
+  if (el.upgradeDeploymentMode) {
+    el.upgradeDeploymentMode.textContent = formatDeploymentMode(status.deployment_mode);
+  }
+  if (el.upgradeDownloadsWritable) {
+    const writable = Boolean(status.downloads_writable);
+    el.upgradeDownloadsWritable.textContent = writable ? "可写（支持同步）" : "只读（跳过同步）";
+    el.upgradeDownloadsWritable.className = `upgrade-badge ${writable ? "upgrade-badge-ok" : "upgrade-badge-warn"}`;
+  }
+  if (el.upgradeSyncHint) {
+    el.upgradeSyncHint.classList.toggle("is-hidden", Boolean(status.downloads_writable));
+  }
+  if (el.upgradeActiveReleaseDir) {
+    el.upgradeActiveReleaseDir.textContent = status.active_release_dir || status.releases_dir || "--";
+    if (status.releases_dir) {
+      el.upgradeActiveReleaseDir.title = `releases_dir: ${status.releases_dir}`;
+    }
+  }
+  if (el.upgradeLastUpgrade) {
+    el.upgradeLastUpgrade.textContent = formatLastUpgradeSummary(status.last_upgrade);
+  }
+  if (el.upgradeSourceUrl && !el.upgradeSourceUrl.value.trim() && status.upgrade_source_url) {
+    el.upgradeSourceUrl.value = status.upgrade_source_url;
+  }
+
+  if (el.upgradeCapabilityNotice) {
+    const canSelfUpgrade = Boolean(status.can_self_upgrade);
+    el.upgradeCapabilityNotice.classList.toggle("is-hidden", canSelfUpgrade);
+    if (!canSelfUpgrade && el.upgradeCapabilityText) {
+      const reason = status.can_self_upgrade_reason || status.reason || "";
+      el.upgradeCapabilityText.textContent = reason
+        ? `当前环境暂不支持网页热升级：${reason}`
+        : "当前部署模式不支持网页热升级（需要 launcher 守护进程托管且 releases 目录可写）。您仍可检查更新，或通过重建容器镜像完成升级。";
+    }
+  }
+
+  const backups = Array.isArray(status.backups) ? status.backups : [];
+  if (el.upgradeBackupsList) {
+    if (backups.length === 0) {
+      el.upgradeBackupsList.innerHTML = `<div class="upgrade-empty-text">暂无数据库备份记录</div>`;
+    } else {
+      el.upgradeBackupsList.innerHTML = backups
+        .map((b) => `
+          <div class="upgrade-backup-item">
+            <span class="upgrade-backup-name">${escapeHtml(b?.filename || "--")}</span>
+            <span class="upgrade-backup-meta tabular">
+              <span>${escapeHtml(formatUpgradeBytes(b?.size))}</span>
+              <span>${escapeHtml(b?.mtime ? formatDateTime(b.mtime) : "--")}</span>
+            </span>
+          </div>
+        `)
+        .join("");
+    }
+  }
+
+  const hasRollback = hasUpgradeRollbackTarget(status);
+  if (el.upgradeRollbackHint) {
+    if (hasRollback) {
+      const targetVer = status.previous_version || status.last_upgrade?.from_version;
+      el.upgradeRollbackHint.textContent = targetVer
+        ? `每次升级前会自动执行 SQLite 热备份；当前可回滚至上一版本（${formatUpgradeVersion(targetVer)}）。`
+        : "每次升级前会自动执行 SQLite 热备份；若新版本异常可回滚到上一版本。";
+    } else {
+      el.upgradeRollbackHint.textContent = "每次升级前会自动执行 SQLite 热备份；当前暂无可回滚的上一版本快照。";
+    }
+  }
+
+  syncUpgradeButtonStates();
+}
+
+function updateTopbarUpgradeIndicator(check) {
+  if (!el.btnTopbarUpgrade) return;
+  const hasUpdate = Boolean(check?.has_update);
+  el.btnTopbarUpgrade.classList.toggle("has-update", hasUpdate);
+  if (el.topbarUpgradeBadge) {
+    if (hasUpdate) {
+      el.topbarUpgradeBadge.textContent = check?.remote_version
+        ? formatUpgradeVersion(check.remote_version)
+        : "新";
+      el.topbarUpgradeBadge.classList.remove("is-hidden");
+    } else {
+      el.topbarUpgradeBadge.textContent = "新";
+      el.topbarUpgradeBadge.classList.add("is-hidden");
+    }
+  }
+  if (hasUpdate && check?.remote_version) {
+    el.btnTopbarUpgrade.title = `发现新版本 ${formatUpgradeVersion(check.remote_version)}，点击一键升级`;
+  } else {
+    el.btnTopbarUpgrade.title = "检查或执行系统一键升级";
+  }
+}
+
+async function checkSystemUpgradeSilently() {
+  if (state.upgradeAutoChecked || state.currentUser?.role !== "super_admin") return;
+  state.upgradeAutoChecked = true;
+  try {
+    const data = await apiFetch("/api/admin/upgrade/check");
+    if (state.currentUser?.role !== "super_admin") return;
+    const check = data?.check || data;
+    state.upgradeCheck = check || null;
+    updateTopbarUpgradeIndicator(state.upgradeCheck);
+  } catch {
+    // 静默检查失败（如离线/内网环境未配置公网源）时不打扰用户
+  }
+}
+
+function renderUpgradeCheckResult(check) {
+  state.upgradeCheck = check || null;
+  updateTopbarUpgradeIndicator(state.upgradeCheck);
+  if (!el.upgradeCheckResult) return;
+  if (!check) {
+    el.upgradeCheckResult.innerHTML = "";
+    el.upgradeCheckResult.classList.add("is-hidden");
+    return;
+  }
+
+  const hasUpdate = Boolean(check.has_update);
+  const currentVer = formatUpgradeVersion(check.current_version);
+  const remoteVer = formatUpgradeVersion(check.remote_version);
+  const sha = String(check.bundle_sha256 || "").trim();
+  const shaShort = sha ? `${sha.slice(0, 16)}…` : "--";
+  const notesText = formatReleaseNotesText(check.release_notes);
+
+  el.upgradeCheckResult.innerHTML = `
+    <div class="upgrade-check-head">
+      <span class="upgrade-check-title">${hasUpdate ? `发现新版本：${escapeHtml(currentVer)} → ${escapeHtml(remoteVer)}` : `当前已是最新版本（${escapeHtml(currentVer)}）`}</span>
+      <span class="upgrade-badge ${hasUpdate ? "upgrade-badge-info" : "upgrade-badge-ok"}">${hasUpdate ? "可升级" : "最新"}</span>
+    </div>
+    <div class="upgrade-check-meta">
+      <span>包大小：<strong class="tabular">${escapeHtml(formatUpgradeBytes(check.bundle_size))}</strong></span>
+      <span>最低 Node：<code>${escapeHtml(check.min_node_version || "--")}</code></span>
+      <span title="${escapeHtml(sha)}">SHA-256：<code>${escapeHtml(shaShort)}</code></span>
+      ${check.source_url ? `<span>升级源：<code>${escapeHtml(check.source_url)}</code></span>` : ""}
+    </div>
+    ${check.requires_container_rebuild ? `<div class="upgrade-rebuild-warn">提示：该版本标记需要重建容器镜像（requires_container_rebuild = true），请确认运行时与基础镜像兼容后再升级。</div>` : ""}
+    ${notesText ? `<pre class="upgrade-release-notes">${escapeHtml(notesText)}</pre>` : ""}
+  `;
+  el.upgradeCheckResult.classList.remove("is-hidden");
+}
+
+function resetUpgradeRestartBanner() {
+  if (!el.upgradeRestartBanner) return;
+  el.upgradeRestartBanner.classList.add("is-hidden");
+  el.upgradeRestartBanner.classList.remove("is-pending", "is-ready", "is-timeout");
+  if (el.upgradeRestartSpinner) el.upgradeRestartSpinner.classList.add("is-hidden");
+  if (el.btnUpgradeRecheckHealth) el.btnUpgradeRecheckHealth.classList.add("is-hidden");
+  if (el.btnUpgradeReloadNow) el.btnUpgradeReloadNow.classList.add("is-hidden");
+}
+
+function stopUpgradeRestartPolling() {
+  state.upgradeRestartToken += 1;
+  state.upgradeRestartPolling = false;
+  if (state.upgradeRestartTimer) {
+    clearTimeout(state.upgradeRestartTimer);
+    state.upgradeRestartTimer = null;
+  }
+  if (state.upgradeReloadTimer) {
+    clearTimeout(state.upgradeReloadTimer);
+    state.upgradeReloadTimer = null;
+  }
+}
+
+function startUpgradeRestartPolling(result, actionLabel) {
+  stopUpgradeRestartPolling();
+  const token = state.upgradeRestartToken;
+  state.upgradeRestartPolling = true;
+  state.lastUpgradeContext = { result, actionLabel };
+  syncUpgradeButtonStates();
+
+  const fromVer = formatUpgradeVersion(result?.from_version);
+  const toVer = formatUpgradeVersion(result?.to_version);
+  const targetClean = stripVersionPrefix(result?.to_version);
+  const fromClean = stripVersionPrefix(result?.from_version);
+  const versionSummary = fromVer !== "--" || toVer !== "--" ? `（${fromVer} → ${toVer}）` : "";
+
+  if (el.upgradeRestartBanner) {
+    el.upgradeRestartBanner.classList.remove("is-hidden", "is-ready", "is-timeout");
+    el.upgradeRestartBanner.classList.add("is-pending");
+  }
+  if (el.upgradeRestartSpinner) el.upgradeRestartSpinner.classList.remove("is-hidden");
+  if (el.btnUpgradeRecheckHealth) el.btnUpgradeRecheckHealth.classList.add("is-hidden");
+  if (el.btnUpgradeReloadNow) el.btnUpgradeReloadNow.classList.add("is-hidden");
+  if (el.upgradeRestartText) {
+    el.upgradeRestartText.textContent = `${actionLabel}已应用${versionSummary}，服务正在重启，正在等待 /api/health 恢复...`;
+  }
+
+  const startedAt = Date.now();
+  let attempt = 0;
+  let sawDisconnect = false;
+
+  const scheduleNext = () => {
+    if (token !== state.upgradeRestartToken) return;
+    const elapsed = Date.now() - startedAt;
+    if (elapsed >= UPGRADE_HEALTH_POLL_TIMEOUT_MS) {
+      state.upgradeRestartPolling = false;
+      if (el.upgradeRestartBanner) {
+        el.upgradeRestartBanner.classList.remove("is-pending", "is-ready");
+        el.upgradeRestartBanner.classList.add("is-timeout");
+      }
+      if (el.upgradeRestartSpinner) el.upgradeRestartSpinner.classList.add("is-hidden");
+      if (el.btnUpgradeRecheckHealth) el.btnUpgradeRecheckHealth.classList.remove("is-hidden");
+      if (el.upgradeRestartText) {
+        el.upgradeRestartText.textContent = "等待服务恢复超时（60 秒），请检查服务端进程或容器状态后点击「重新检测」。";
+      }
+      syncUpgradeButtonStates();
+      return;
+    }
+
+    state.upgradeRestartTimer = setTimeout(async () => {
+      if (token !== state.upgradeRestartToken) return;
+      attempt += 1;
+      try {
+        const res = await fetch("/api/health", {
+          cache: "no-store",
+          headers: { Accept: "application/json" }
+        });
+        let health = null;
+        try {
+          health = await res.json();
+        } catch {
+          health = null;
+        }
+        if (token !== state.upgradeRestartToken) return;
+
+        const isHealthy = res.ok && (health?.ok === true || health?.status === "ok");
+        if (!isHealthy) {
+          sawDisconnect = true;
+          scheduleNext();
+          return;
+        }
+
+        const healthVerClean = stripVersionPrefix(health?.version);
+        if (
+          targetClean &&
+          fromClean &&
+          targetClean !== fromClean &&
+          healthVerClean === fromClean &&
+          !sawDisconnect &&
+          attempt <= 2
+        ) {
+          scheduleNext();
+          return;
+        }
+
+        state.upgradeRestartPolling = false;
+        const recoveredVer = formatUpgradeVersion(health?.version || result?.to_version);
+        if (el.upgradeRestartBanner) {
+          el.upgradeRestartBanner.classList.remove("is-pending", "is-timeout");
+          el.upgradeRestartBanner.classList.add("is-ready");
+        }
+        if (el.upgradeRestartSpinner) el.upgradeRestartSpinner.classList.add("is-hidden");
+        if (el.btnUpgradeReloadNow) el.btnUpgradeReloadNow.classList.remove("is-hidden");
+        if (el.upgradeRestartText) {
+          el.upgradeRestartText.textContent = `服务已恢复运行（当前版本 ${recoveredVer}），正在刷新界面...`;
+        }
+        syncUpgradeButtonStates();
+        showToast(`${actionLabel}成功，服务已恢复运行`);
+
+        await Promise.all([
+          loadUpgradeStatus().catch(() => {}),
+          loadDashboard().catch(() => {})
+        ]);
+
+        if (token !== state.upgradeRestartToken) return;
+        state.upgradeReloadTimer = setTimeout(() => {
+          if (token === state.upgradeRestartToken) {
+            window.location.reload();
+          }
+        }, 1500);
+      } catch {
+        sawDisconnect = true;
+        scheduleNext();
+      }
+    }, UPGRADE_HEALTH_POLL_INTERVAL_MS);
+  };
+
+  scheduleNext();
+}
+
+async function handleUpgradeActionResult(result, actionLabel) {
+  const fromVer = formatUpgradeVersion(result?.from_version);
+  const toVer = formatUpgradeVersion(result?.to_version);
+  const details = [];
+  if (result?.backup_path) details.push("已完成数据库备份");
+  if (result?.downloads_synced) details.push("已同步客户端下载包");
+  const detailSuffix = details.length > 0 ? `（${details.join("，")}）` : "";
+
+  if (result?.restarting) {
+    startUpgradeRestartPolling(result, actionLabel);
+    return;
+  }
+
+  if (el.upgradeRestartBanner) {
+    el.upgradeRestartBanner.classList.remove("is-hidden", "is-pending", "is-timeout");
+    el.upgradeRestartBanner.classList.add("is-ready");
+  }
+  if (el.upgradeRestartSpinner) el.upgradeRestartSpinner.classList.add("is-hidden");
+  if (el.btnUpgradeRecheckHealth) el.btnUpgradeRecheckHealth.classList.add("is-hidden");
+  if (el.btnUpgradeReloadNow) el.btnUpgradeReloadNow.classList.remove("is-hidden");
+  if (el.upgradeRestartText) {
+    el.upgradeRestartText.textContent =
+      result?.message || `${actionLabel}完成：${fromVer} → ${toVer}${detailSuffix}`;
+  }
+  updateTopbarUpgradeIndicator(null);
+  showToast(result?.message || `${actionLabel}完成`);
+  await Promise.all([
+    loadUpgradeStatus().catch(() => {}),
+    loadDashboard().catch(() => {})
+  ]);
+}
+
+async function loadUpgradeStatus() {
+  setUpgradeError("");
+  try {
+    const data = await apiFetch("/api/admin/upgrade/status");
+    renderUpgradeStatus(data?.status || data);
+  } catch (err) {
+    setUpgradeError(err.message || "获取系统升级状态失败");
+    syncUpgradeButtonStates();
+  }
+}
+
+async function openSystemUpgradeModal() {
+  if (state.currentUser?.role !== "super_admin") {
+    showToast("仅平台超管（super_admin）可执行系统升级");
+    return;
+  }
+  closeModals();
+  state.upgradeStatus = null;
+  const cachedCheck = state.upgradeCheck;
+  syncUpgradeButtonStates();
+  setUpgradeError("");
+  resetUpgradeRestartBanner();
+  renderUpgradeCheckResult(cachedCheck);
+  if (el.upgradeSourceUrl) el.upgradeSourceUrl.value = cachedCheck?.source_url || "";
+  if (el.upgradeUploadFile) el.upgradeUploadFile.value = "";
+  if (el.upgradeUploadSha256) el.upgradeUploadSha256.value = "";
+  if (el.upgradeSyncDownloads) el.upgradeSyncDownloads.checked = true;
+  if (el.upgradeBackupsList) {
+    el.upgradeBackupsList.innerHTML = `<div class="upgrade-empty-text">正在加载备份列表...</div>`;
+  }
+
+  el.modalBackdrop.classList.remove("is-hidden");
+  el.systemUpgradeModal.classList.remove("is-hidden");
+  await loadUpgradeStatus();
+  await handleUpgradeCheck({ silentError: true });
+}
+
+async function handleUpgradeCheck(options = {}) {
+  const silentError = Boolean(options?.silentError);
+  if (state.upgradeBusy || state.upgradeRestartPolling) return;
+  setUpgradeError("");
+  state.upgradeBusy = true;
+  syncUpgradeButtonStates();
+  const prevText = el.btnUpgradeCheck.textContent;
+  el.btnUpgradeCheck.textContent = "检查中...";
+
+  try {
+    const source = el.upgradeSourceUrl?.value.trim() || "";
+    const qs = source ? `?source=${encodeURIComponent(source)}` : "";
+    const data = await apiFetch(`/api/admin/upgrade/check${qs}`);
+    const check = data?.check || data;
+    if (el.upgradeSourceUrl && !el.upgradeSourceUrl.value.trim() && check?.source_url) {
+      el.upgradeSourceUrl.value = check.source_url;
+    }
+    renderUpgradeCheckResult(check);
+  } catch (err) {
+    if (silentError) {
+      if (el.upgradeCheckResult && !state.upgradeCheck) {
+        el.upgradeCheckResult.innerHTML = `<div class="upgrade-empty-text">在线检查暂不可用（${escapeHtml(err.message || "无法连接升级源")}），纯内网部署可直接使用下方「内网离线包升级」。</div>`;
+        el.upgradeCheckResult.classList.remove("is-hidden");
+      }
+    } else {
+      setUpgradeError(err.message || "检查更新失败");
+    }
+  } finally {
+    el.btnUpgradeCheck.textContent = prevText;
+    state.upgradeBusy = false;
+    syncUpgradeButtonStates();
+  }
+}
+
+async function handleUpgradeApply() {
+  if (state.upgradeBusy || state.upgradeRestartPolling) return;
+  setUpgradeError("");
+  state.upgradeBusy = true;
+  syncUpgradeButtonStates();
+  const prevText = el.btnUpgradeApply.textContent;
+  el.btnUpgradeApply.textContent = "升级中...";
+
+  try {
+    const sourceUrl = el.upgradeSourceUrl?.value.trim() || "";
+    const syncDownloads = Boolean(el.upgradeSyncDownloads?.checked);
+    const payload = { sync_downloads: syncDownloads };
+    if (sourceUrl) {
+      payload.source_url = sourceUrl;
+    }
+    const data = await apiFetch("/api/admin/upgrade/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    await handleUpgradeActionResult(data?.result || data, "在线升级");
+  } catch (err) {
+    setUpgradeError(err.message || "在线升级失败");
+  } finally {
+    el.btnUpgradeApply.textContent = prevText;
+    state.upgradeBusy = false;
+    syncUpgradeButtonStates();
+  }
+}
+
+async function handleUpgradeUpload() {
+  if (state.upgradeBusy || state.upgradeRestartPolling) return;
+  setUpgradeError("");
+
+  const file = el.upgradeUploadFile?.files?.[0];
+  if (!file) {
+    setUpgradeError("请先选择要上传的 .tar.gz 离线发布包");
+    return;
+  }
+  if (file.size <= 0) {
+    setUpgradeError("所选文件为空，请重新选择有效的 .tar.gz 升级包");
+    return;
+  }
+  if (file.size > UPGRADE_MAX_UPLOAD_BYTES) {
+    setUpgradeError(`离线包超过 64 MB 上限（当前 ${formatUpgradeBytes(file.size)}）`);
+    return;
+  }
+
+  const expectedSha = el.upgradeUploadSha256?.value.trim() || "";
+  if (expectedSha && !/^[a-fA-F0-9]{64}$/.test(expectedSha)) {
+    setUpgradeError("SHA-256 校验值格式无效，请输入 64 位十六进制字符或留空");
+    return;
+  }
+
+  state.upgradeBusy = true;
+  syncUpgradeButtonStates();
+  const prevText = el.btnUpgradeUpload.textContent;
+  el.btnUpgradeUpload.textContent = "上传并升级中...";
+
+  try {
+    const syncDownloads = Boolean(el.upgradeSyncDownloads?.checked);
+    const arrayBuffer = await file.arrayBuffer();
+    const headers = {
+      "Content-Type": "application/gzip"
+    };
+    if (expectedSha) {
+      headers["X-Expected-SHA256"] = expectedSha;
+    }
+    const data = await apiFetch(`/api/admin/upgrade/upload?sync_downloads=${syncDownloads ? "1" : "0"}`, {
+      method: "POST",
+      headers,
+      body: arrayBuffer
+    });
+    if (el.upgradeUploadFile) el.upgradeUploadFile.value = "";
+    if (el.upgradeUploadSha256) el.upgradeUploadSha256.value = "";
+    await handleUpgradeActionResult(data?.result || data, "离线升级");
+  } catch (err) {
+    setUpgradeError(err.message || "离线包上传升级失败");
+  } finally {
+    el.btnUpgradeUpload.textContent = prevText;
+    state.upgradeBusy = false;
+    syncUpgradeButtonStates();
+  }
+}
+
+async function handleUpgradeRollback() {
+  if (state.upgradeBusy || state.upgradeRestartPolling) return;
+  setUpgradeError("");
+
+  const targetVer = state.upgradeStatus?.previous_version || state.upgradeStatus?.last_upgrade?.from_version;
+  const confirmMsg = targetVer
+    ? `确定回滚到上一版本（${formatUpgradeVersion(targetVer)}）吗？回滚后服务端将重启以恢复旧版本。`
+    : "确定回滚到上一版本吗？回滚后服务端将重启以恢复旧版本。";
+  if (!window.confirm(confirmMsg)) return;
+
+  state.upgradeBusy = true;
+  syncUpgradeButtonStates();
+  const prevText = el.btnUpgradeRollback.textContent;
+  el.btnUpgradeRollback.textContent = "回滚中...";
+
+  try {
+    const data = await apiFetch("/api/admin/upgrade/rollback", {
+      method: "POST"
+    });
+    await handleUpgradeActionResult(data?.result || data, "版本回滚");
+  } catch (err) {
+    setUpgradeError(err.message || "版本回滚失败");
+  } finally {
+    el.btnUpgradeRollback.textContent = prevText;
+    state.upgradeBusy = false;
+    syncUpgradeButtonStates();
+  }
+}
+
 /* ==================== 组织架构树视图 & 管理弹窗 ==================== */
 function flattenDepartments(nodes, prefix = "") {
   const out = [];
@@ -3333,8 +4043,21 @@ function bindEvents() {
 
   el.btnChangePassword.addEventListener("click", () => {
     el.accountDropdown.classList.add("is-hidden");
+    el.btnAccountMenu.setAttribute("aria-expanded", "false");
     openPasswordModal();
   });
+
+  if (el.btnSystemUpgrade) {
+    el.btnSystemUpgrade.addEventListener("click", () => {
+      el.accountDropdown.classList.add("is-hidden");
+      el.btnAccountMenu.setAttribute("aria-expanded", "false");
+      openSystemUpgradeModal();
+    });
+  }
+
+  if (el.btnTopbarUpgrade) {
+    el.btnTopbarUpgrade.addEventListener("click", openSystemUpgradeModal);
+  }
 
   el.btnLogout.addEventListener("click", async () => {
     el.accountDropdown.classList.add("is-hidden");
@@ -3348,6 +4071,9 @@ function bindEvents() {
     localStorage.removeItem(STORAGE_AUTH_KEY);
     state.currentUser = null;
     state.authMethod = "none";
+    state.upgradeAutoChecked = false;
+    state.upgradeCheck = null;
+    updateTopbarUpgradeIndicator(null);
     state.enterprises = [];
     state.orgTreeData = null;
     state.selectedEnterpriseId = "";
@@ -3514,6 +4240,33 @@ function bindEvents() {
   el.btnPasswordCancel.addEventListener("click", closeModals);
   el.btnOrgModalClose.addEventListener("click", closeModals);
   el.btnOrgModalCancel.addEventListener("click", closeModals);
+  if (el.btnSystemUpgradeClose) {
+    el.btnSystemUpgradeClose.addEventListener("click", closeModals);
+  }
+  if (el.btnUpgradeRefreshStatus) {
+    el.btnUpgradeRefreshStatus.addEventListener("click", loadUpgradeStatus);
+  }
+  if (el.btnUpgradeCheck) {
+    el.btnUpgradeCheck.addEventListener("click", () => handleUpgradeCheck());
+  }
+  if (el.btnUpgradeApply) {
+    el.btnUpgradeApply.addEventListener("click", handleUpgradeApply);
+  }
+  if (el.btnUpgradeUpload) {
+    el.btnUpgradeUpload.addEventListener("click", handleUpgradeUpload);
+  }
+  if (el.btnUpgradeRollback) {
+    el.btnUpgradeRollback.addEventListener("click", handleUpgradeRollback);
+  }
+  if (el.btnUpgradeRecheckHealth) {
+    el.btnUpgradeRecheckHealth.addEventListener("click", () => {
+      const ctx = state.lastUpgradeContext || { result: { restarting: true }, actionLabel: "系统升级" };
+      startUpgradeRestartPolling(ctx.result, ctx.actionLabel);
+    });
+  }
+  if (el.btnUpgradeReloadNow) {
+    el.btnUpgradeReloadNow.addEventListener("click", () => window.location.reload());
+  }
   el.modalBackdrop.addEventListener("click", closeModals);
 
   el.orgModalForm.addEventListener("submit", handleOrgModalSubmit);

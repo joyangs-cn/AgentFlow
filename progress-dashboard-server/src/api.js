@@ -13,6 +13,17 @@ import {
 import { createMcpHandler } from './mcp.js';
 import { enrichUserRecord, normalizeRole } from './rbac.js';
 import { getReleaseNotesPayload } from './release-notes.js';
+import {
+  MAX_SERVER_BUNDLE_BYTES,
+  RESTART_EXIT_CODE,
+  applyBundleBuffer,
+  applyRemoteUpgrade,
+  checkRemoteUpgrade,
+  getServerReleaseManifest,
+  getUpgradeStatus,
+  resolveServerReleaseBundle,
+  rollbackUpgrade
+} from './upgrade.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -31,7 +42,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, Authorization, X-API-Key, Mcp-Session-Id, X-Artifact-Filename, X-Artifact-Mime-Type, X-Artifact-Stage, X-Artifact-Note, X-Artifact-Round-Number',
+    'Content-Type, Authorization, X-API-Key, Mcp-Session-Id, X-Expected-SHA256, X-Artifact-Filename, X-Artifact-Mime-Type, X-Artifact-Stage, X-Artifact-Note, X-Artifact-Round-Number',
   'Access-Control-Expose-Headers': 'Mcp-Session-Id'
 };
 
@@ -722,38 +733,84 @@ function buildDownloadsManifest(config) {
       updated_at: found.stat.mtime.toISOString()
     };
   }
-  return {
+
+  const manifest = {
     version: config.version,
     binaries
   };
+
+  const patcher = resolveDownloadBinary('agent-flow-patch.exe', config);
+  if (patcher) {
+    manifest.helpers = {
+      'windows-amd64-patcher': {
+        filename: 'agent-flow-patch.exe',
+        size: patcher.stat.size,
+        sha256: getFileSha256Cached(patcher.filePath, patcher.stat),
+        url: '/downloads/agent-flow-patch.exe',
+        updated_at: patcher.stat.mtime.toISOString()
+      }
+    };
+  }
+
+  const patchesDir = path.resolve(config.downloadsDir, 'patches');
+  const chainPath = path.join(patchesDir, 'chain.json');
+  try {
+    const rawChain = fs.readFileSync(chainPath, 'utf8');
+    const parsedChain = JSON.parse(rawChain);
+    const chainPatches = parsedChain?.patches;
+    if (chainPatches && typeof chainPatches === 'object') {
+      const patches = {};
+      for (const [platform, entries] of Object.entries(chainPatches)) {
+        if (!Array.isArray(entries)) continue;
+        const validEntries = [];
+        for (const entry of entries) {
+          if (!entry || typeof entry.filename !== 'string') continue;
+          const filename = entry.filename.trim();
+          if (!filename || filename === '.' || filename === '..' || !/^[a-zA-Z0-9._-]+$/.test(filename)) {
+            continue;
+          }
+          const candidate = path.resolve(patchesDir, filename);
+          if (candidate !== patchesDir && !candidate.startsWith(patchesDir + path.sep)) {
+            continue;
+          }
+          try {
+            const st = fs.statSync(candidate);
+            if (!st.isFile()) continue;
+            validEntries.push({
+              from_version: String(entry.from_version || ''),
+              to_version: String(entry.to_version || ''),
+              from_sha256: String(entry.from_sha256 || '').toLowerCase(),
+              to_sha256: String(entry.to_sha256 || '').toLowerCase(),
+              filename,
+              size: Number.isFinite(Number(entry.size)) && Number(entry.size) > 0 ? Number(entry.size) : st.size,
+              sha256: String(entry.sha256 || '').toLowerCase() || getFileSha256Cached(candidate, st),
+              url: `/downloads/patches/${filename}`,
+              format: String(entry.format || 'afd1'),
+              created_at: String(entry.created_at || st.mtime.toISOString())
+            });
+          } catch {
+            // Skip patch entry whose file is missing on disk
+          }
+        }
+        if (validEntries.length > 0) {
+          patches[platform] = validEntries;
+        }
+      }
+      if (Object.keys(patches).length > 0) {
+        manifest.patches = patches;
+      }
+    }
+  } catch {
+    // Missing or invalid chain.json leaves manifest.patches omitted
+  }
+
+  return manifest;
 }
 
-function serveDownloadFile(req, res, pathname, config) {
-  let decoded;
-  try {
-    decoded = decodeURIComponent(pathname);
-  } catch {
-    return sendJson(res, 400, { error: 'Bad request path' });
-  }
-
-  const filename = decoded.slice('/downloads/'.length);
-  if (!filename || filename === '.' || filename === '..' || !/^[a-zA-Z0-9._-]+$/.test(filename)) {
-    return sendJson(res, 403, { error: 'Forbidden' });
-  }
-
-  const found = resolveDownloadBinary(filename, config);
-  if (!found) {
-    return sendJson(res, 404, { error: 'Binary not found' });
-  }
-  const { filePath: foundPath, stat: foundStat } = found;
-
-  const contentType = filename.toLowerCase().endsWith('.dmg')
-    ? 'application/x-apple-diskimage'
-    : 'application/octet-stream';
-
+function streamBinaryFile(req, res, filePath, stat, { filename, contentType, errorLabel = 'Failed to read file' }) {
   res.writeHead(200, {
     'Content-Type': contentType,
-    'Content-Length': foundStat.size,
+    'Content-Length': stat.size,
     'Content-Disposition': `attachment; filename="${filename}"`,
     'Cache-Control': 'public, max-age=300',
     ...CORS_HEADERS
@@ -764,15 +821,137 @@ function serveDownloadFile(req, res, pathname, config) {
     return;
   }
 
-  const stream = fs.createReadStream(foundPath);
+  const stream = fs.createReadStream(filePath);
   stream.on('error', () => {
     if (!res.headersSent) {
-      sendJson(res, 500, { error: 'Failed to read binary' });
+      sendJson(res, 500, { error: errorLabel });
     } else {
       res.destroy();
     }
   });
   stream.pipe(res);
+}
+
+function validateSafePathFilename(pathname, prefix) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return { errorStatus: 400, errorMessage: 'Bad request path' };
+  }
+  const filename = decoded.slice(prefix.length);
+  if (!filename || filename === '.' || filename === '..' || !/^[a-zA-Z0-9._-]+$/.test(filename)) {
+    return { errorStatus: 403, errorMessage: 'Forbidden' };
+  }
+  return { filename };
+}
+
+function serveDownloadFile(req, res, pathname, config) {
+  const check = validateSafePathFilename(pathname, '/downloads/');
+  if (check.errorStatus) {
+    return sendJson(res, check.errorStatus, { error: check.errorMessage });
+  }
+  const { filename } = check;
+
+  const found = resolveDownloadBinary(filename, config);
+  if (!found) {
+    return sendJson(res, 404, { error: 'Binary not found' });
+  }
+
+  const contentType = filename.toLowerCase().endsWith('.dmg')
+    ? 'application/x-apple-diskimage'
+    : 'application/octet-stream';
+
+  return streamBinaryFile(req, res, found.filePath, found.stat, {
+    filename,
+    contentType,
+    errorLabel: 'Failed to read binary'
+  });
+}
+
+function servePatchFile(req, res, pathname, config) {
+  const check = validateSafePathFilename(pathname, '/downloads/patches/');
+  if (check.errorStatus) {
+    return sendJson(res, check.errorStatus, { error: check.errorMessage });
+  }
+  const { filename } = check;
+
+  const patchesDir = path.resolve(config.downloadsDir, 'patches');
+  const candidate = path.resolve(patchesDir, filename);
+  if (candidate !== patchesDir && !candidate.startsWith(patchesDir + path.sep)) {
+    return sendJson(res, 403, { error: 'Forbidden' });
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(candidate);
+  } catch {
+    return sendJson(res, 404, { error: 'Patch file not found' });
+  }
+  if (!stat.isFile()) {
+    return sendJson(res, 404, { error: 'Patch file not found' });
+  }
+
+  try {
+    const realPatchesDir = fs.realpathSync(patchesDir);
+    const realCandidate = fs.realpathSync(candidate);
+    if (!realCandidate.startsWith(realPatchesDir + path.sep)) {
+      return sendJson(res, 403, { error: 'Forbidden' });
+    }
+  } catch {
+    return sendJson(res, 404, { error: 'Patch file not found' });
+  }
+
+  const contentType = filename.toLowerCase().endsWith('.json')
+    ? 'application/json; charset=utf-8'
+    : 'application/octet-stream';
+
+  return streamBinaryFile(req, res, candidate, stat, {
+    filename,
+    contentType,
+    errorLabel: 'Failed to read patch file'
+  });
+}
+
+async function readBinaryBody(req, maxBytes) {
+  const declaredLen = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    const err = new Error(`Payload too large (max ${Math.round(maxBytes / (1024 * 1024))}MB)`);
+    err.statusCode = 413;
+    throw err;
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) {
+      const err = new Error(`Payload too large (max ${Math.round(maxBytes / (1024 * 1024))}MB)`);
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function scheduleProcessRestart({ config, repo, reason, toVersion }) {
+  if (typeof config.onUpgradeRestart === 'function') {
+    setTimeout(() => {
+      config.onUpgradeRestart({ exitCode: RESTART_EXIT_CODE, reason, toVersion });
+    }, 50);
+    return;
+  }
+  if (config.launcherManaged || process.env.AGENTFLOW_LAUNCHER === '1') {
+    setTimeout(() => {
+      try {
+        repo?.close?.();
+      } catch {
+        // Ignore DB close error on restart
+      }
+      console.log(`[progress-dashboard-server] exiting (${RESTART_EXIT_CODE}) for ${reason} -> v${toVersion}`);
+      process.exit(RESTART_EXIT_CODE);
+    }, 100);
+  }
 }
 
 /**
@@ -908,6 +1087,7 @@ export function createApiHandler({ config, repo }) {
       // 1. Health check (always public)
       if (method === 'GET' && pathname === '/api/health') {
         return sendJson(res, 200, {
+          ok: true,
           status: 'ok',
           version: config.version,
           db_events: repo.getEventCount(),
@@ -921,6 +1101,136 @@ export function createApiHandler({ config, repo }) {
       // 1.1 Public release notes changelog
       if (method === 'GET' && pathname === '/api/release-notes') {
         return sendJson(res, 200, getReleaseNotesPayload(config.version));
+      }
+
+      // 1.2 Public server release manifest & bundle endpoints (Contract D upstream)
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/api/server-release/manifest.json') {
+        const body = JSON.stringify(getServerReleaseManifest(config));
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Length': Buffer.byteLength(body),
+          'Cache-Control': 'no-cache',
+          ...CORS_HEADERS
+        });
+        if (method === 'HEAD') {
+          res.end();
+        } else {
+          res.end(body);
+        }
+        return;
+      }
+
+      if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/api/server-release/bundle/')) {
+        const check = validateSafePathFilename(pathname, '/api/server-release/bundle/');
+        if (check.errorStatus) {
+          return sendJson(res, check.errorStatus, { error: check.errorMessage });
+        }
+        const resolved = resolveServerReleaseBundle(check.filename, config);
+        return streamBinaryFile(req, res, resolved.filePath, resolved.stat, {
+          filename: check.filename,
+          contentType: 'application/gzip',
+          errorLabel: 'Failed to read server bundle'
+        });
+      }
+
+      // 1.3 Backend self-upgrade endpoints (super_admin only)
+      if (pathname.startsWith('/api/admin/upgrade/')) {
+        const auth = resolveAdminAuth(req);
+        if (!auth.authenticated) {
+          return sendJson(res, 401, { error: 'Unauthorized: please log in or provide a valid admin API key' });
+        }
+        if (effectiveRole(auth) !== 'super_admin') {
+          return sendJson(res, 403, { error: 'Forbidden: 仅超级管理员可执行系统升级操作' });
+        }
+
+        if (method === 'GET' && pathname === '/api/admin/upgrade/status') {
+          return sendJson(res, 200, { ok: true, status: getUpgradeStatus(config) });
+        }
+
+        if (method === 'GET' && pathname === '/api/admin/upgrade/check') {
+          const check = await checkRemoteUpgrade(config, { sourceUrl: sp.get('source') || '' });
+          return sendJson(res, 200, { ok: true, check });
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/upgrade/apply') {
+          const body = await readOptionalJsonBody(req, 64 * 1024);
+          const syncDownloads = body?.sync_downloads === undefined ? true : Boolean(body.sync_downloads);
+          const result = await applyRemoteUpgrade({
+            config,
+            repo,
+            sourceUrl: body?.source_url || '',
+            syncDownloads,
+            force: Boolean(body?.force)
+          });
+          if (result.restarting) {
+            res.once('finish', () => {
+              scheduleProcessRestart({
+                config,
+                repo,
+                reason: 'online-upgrade',
+                toVersion: result.to_version
+              });
+            });
+          }
+          return sendJson(res, 200, { ok: true, result });
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/upgrade/upload') {
+          const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+          if (
+            contentType &&
+            contentType !== 'application/gzip' &&
+            contentType !== 'application/x-gzip' &&
+            contentType !== 'application/octet-stream'
+          ) {
+            return sendJson(res, 415, {
+              error: 'Unsupported Content-Type: expected application/gzip or application/octet-stream'
+            });
+          }
+          const bundleBuffer = await readBinaryBody(req, MAX_SERVER_BUNDLE_BYTES);
+          const expectedSha256 = String(req.headers['x-expected-sha256'] || '').trim();
+          const syncRaw = sp.get('sync_downloads');
+          const syncDownloads = syncRaw === '1' || syncRaw === 'true';
+          const forceRaw = sp.get('force');
+          const result = await applyBundleBuffer({
+            config,
+            repo,
+            bundleBuffer,
+            expectedSha256,
+            source: 'upload',
+            sourceUrl: sp.get('source') || '',
+            syncDownloads,
+            force: forceRaw === '1' || forceRaw === 'true'
+          });
+          if (result.restarting) {
+            res.once('finish', () => {
+              scheduleProcessRestart({
+                config,
+                repo,
+                reason: 'offline-upload',
+                toVersion: result.to_version
+              });
+            });
+          }
+          return sendJson(res, 200, { ok: true, result });
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/upgrade/rollback') {
+          const result = rollbackUpgrade({ config });
+          if (result.restarting) {
+            res.once('finish', () => {
+              scheduleProcessRestart({
+                config,
+                repo,
+                reason: 'rollback',
+                toVersion: result.to_version
+              });
+            });
+          }
+          return sendJson(res, 200, { ok: true, result });
+        }
+
+        return sendJson(res, 404, { error: `Unknown upgrade route: ${method} ${pathname}` });
       }
 
       // 1.5 Admin authentication endpoints
@@ -1923,6 +2233,10 @@ export function createApiHandler({ config, repo }) {
           res.end(body);
         }
         return;
+      }
+
+      if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/downloads/patches/')) {
+        return servePatchFile(req, res, pathname, config);
       }
 
       if ((method === 'GET' || method === 'HEAD') && pathname.startsWith('/downloads/')) {

@@ -1,0 +1,2 @@
+# Cached release binaries used to generate incremental delta patches
+.release-cache/

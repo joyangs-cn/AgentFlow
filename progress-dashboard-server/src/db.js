@@ -7742,6 +7742,34 @@ export function openDatabase(dbPath, options = {}) {
     return { ok: true, id: cleanArtId, status: 'deleted' };
   }
 
+  /**
+   * Create a consistent hot SQLite backup at destPath using VACUUM INTO.
+   */
+  function backupTo(destPath) {
+    const cleanDest = String(destPath ?? '').trim();
+    if (!cleanDest) {
+      throw new Error('destPath is required for database backup');
+    }
+    const resolved = path.resolve(cleanDest);
+    if (dbPath !== ':memory:' && !String(dbPath).startsWith('file:')) {
+      const liveDb = path.resolve(dbPath);
+      if (resolved === liveDb || resolved === `${liveDb}-wal` || resolved === `${liveDb}-shm`) {
+        throw new Error('Cannot backup database onto live database file');
+      }
+    }
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+    const escaped = resolved.replace(/'/g, "''");
+    db.exec(`VACUUM INTO '${escaped}'`);
+    const stat = fs.statSync(resolved);
+    return {
+      path: resolved,
+      size: stat.size
+    };
+  }
+
   function close() {
     db.close();
     if (autoCreatedArtifactsDir) {
@@ -7756,6 +7784,7 @@ export function openDatabase(dbPath, options = {}) {
   return {
     db,
     close,
+    backupTo,
     ingestEvents,
     getEventCount,
     resolveUserScope,

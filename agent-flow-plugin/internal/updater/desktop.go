@@ -17,12 +17,20 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/installer"
 )
+
+const windowsPatcherHelperKey = "windows-amd64-patcher"
+
+var startWindowsPatcherCmd = func(cmd *exec.Cmd) error {
+	return cmd.Start()
+}
 
 // DesktopCheckOptions configures checking for a desktop release via /downloads/manifest.json.
 type DesktopCheckOptions struct {
 	ServerURL      string
 	CurrentVersion string
+	TargetPath     string
 	GOOS           string
 	GOARCH         string
 	HTTPClient     *http.Client
@@ -42,6 +50,11 @@ type DesktopCheckResult struct {
 	UpToDate        bool   `json:"up_to_date"`
 	CanAutoInstall  bool   `json:"can_auto_install"`
 	ManifestFound   bool   `json:"manifest_found"`
+	UpdateMode      string `json:"update_mode,omitempty"`
+	DeltaHops       int    `json:"delta_hops,omitempty"`
+	DeltaTotalSize  int64  `json:"delta_total_size,omitempty"`
+	PatcherURL      string `json:"patcher_url,omitempty"`
+	PatcherSHA256   string `json:"patcher_sha256,omitempty"`
 }
 
 // UpdateProgress reports live progress during an in-app update.
@@ -167,9 +180,14 @@ func DesktopPlatformFor(goos, goarch string) (platformKey string, filename strin
 
 // CheckDesktopUpdate queries ${ServerURL}/downloads/manifest.json for the latest desktop release.
 func CheckDesktopUpdate(ctx context.Context, opts DesktopCheckOptions) (DesktopCheckResult, error) {
+	res, _, _, err := checkDesktopUpdate(ctx, opts)
+	return res, err
+}
+
+func checkDesktopUpdate(ctx context.Context, opts DesktopCheckOptions) (DesktopCheckResult, PatchChainPlan, string, error) {
 	platformKey, defaultFilename, err := DesktopPlatformFor(opts.GOOS, opts.GOARCH)
 	if err != nil {
-		return DesktopCheckResult{}, err
+		return DesktopCheckResult{}, PatchChainPlan{}, "", err
 	}
 
 	serverURL := strings.TrimRight(strings.TrimSpace(opts.ServerURL), "/")
@@ -191,11 +209,11 @@ func CheckDesktopUpdate(ctx context.Context, opts DesktopCheckOptions) (DesktopC
 
 	manifest, found, err := fetchManifest(ctx, client, serverURL+"/downloads/manifest.json")
 	if err != nil {
-		return res, err
+		return res, PatchChainPlan{}, "", err
 	}
 	res.ManifestFound = found
 	if !found {
-		return res, errors.New("服务端暂未开放版本清单 (/downloads/manifest.json)")
+		return res, PatchChainPlan{}, "", errors.New("服务端暂未开放版本清单 (/downloads/manifest.json)")
 	}
 
 	res.RemoteVersion = strings.TrimSpace(manifest.Version)
@@ -204,11 +222,7 @@ func CheckDesktopUpdate(ctx context.Context, opts DesktopCheckOptions) (DesktopC
 			res.Filename = entry.Filename
 		}
 		if entry.URL != "" {
-			if strings.HasPrefix(entry.URL, "http://") || strings.HasPrefix(entry.URL, "https://") {
-				res.DownloadURL = entry.URL
-			} else {
-				res.DownloadURL = serverURL + "/" + strings.TrimLeft(entry.URL, "/")
-			}
+			res.DownloadURL = resolveManifestURL(serverURL, entry.URL)
 		}
 		res.RemoteSHA256 = strings.ToLower(strings.TrimSpace(entry.SHA256))
 		res.RemoteSize = entry.Size
@@ -221,7 +235,43 @@ func CheckDesktopUpdate(ctx context.Context, opts DesktopCheckOptions) (DesktopC
 		res.HasUpdate = cmp > 0
 		res.UpToDate = !res.HasUpdate
 	}
-	return res, nil
+
+	var plan PatchChainPlan
+	var targetBin string
+	if platformKey == "windows-amd64" || platformKey == "linux-amd64" {
+		res.UpdateMode = "full"
+		if resolvedTarget, tErr := resolveDesktopBinaryTarget(opts.TargetPath); tErr == nil {
+			targetBin = resolvedTarget
+			if curSHA, shaErr := fileSHA256(targetBin); shaErr == nil && curSHA != "" && res.RemoteSHA256 != "" {
+				if resolvedPlan, ok, _ := ResolvePatchChain(
+					manifest.Patches[platformKey],
+					curSHA,
+					res.RemoteSHA256,
+					res.RemoteSize,
+					defaultMaxPatchHops,
+					defaultPatchSizeRatioLim,
+				); ok {
+					plan = resolvedPlan
+					res.UpdateMode = "delta"
+					res.DeltaHops = len(resolvedPlan.Hops)
+					res.DeltaTotalSize = resolvedPlan.TotalPatchSize
+				}
+			}
+		}
+	}
+
+	if platformKey == "windows-amd64" && manifest.Helpers != nil {
+		if helper, ok := manifest.Helpers[windowsPatcherHelperKey]; ok {
+			rawURL := strings.TrimSpace(helper.URL)
+			if rawURL == "" && strings.TrimSpace(helper.Filename) != "" {
+				rawURL = "/downloads/" + strings.TrimLeft(strings.TrimSpace(helper.Filename), "/")
+			}
+			res.PatcherURL = resolveManifestURL(serverURL, rawURL)
+			res.PatcherSHA256 = strings.ToLower(strings.TrimSpace(helper.SHA256))
+		}
+	}
+
+	return res, plan, targetBin, nil
 }
 
 // ApplyDesktopUpdate downloads, verifies, installs, and schedules restart for the desktop client.
@@ -243,14 +293,20 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		goarch = runtime.GOARCH
 	}
 
+	serverURL := strings.TrimRight(strings.TrimSpace(opts.ServerURL), "/")
+	if serverURL == "" {
+		serverURL = config.DefaultServerURL
+	}
+
 	client := opts.HTTPClient
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
 	}
 
-	check, err := CheckDesktopUpdate(ctx, DesktopCheckOptions{
-		ServerURL:      opts.ServerURL,
+	check, plan, targetBin, err := checkDesktopUpdate(ctx, DesktopCheckOptions{
+		ServerURL:      serverURL,
 		CurrentVersion: opts.CurrentVersion,
+		TargetPath:     opts.TargetPath,
 		GOOS:           goos,
 		GOARCH:         goarch,
 		HTTPClient:     client,
@@ -302,28 +358,71 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		}
 	}()
 
-	emit(UpdateProgress{
-		Status:        "downloading",
-		Percent:       0,
-		TotalBytes:    check.RemoteSize,
-		RemoteVersion: check.RemoteVersion,
-		Message:       fmt.Sprintf("正在下载 v%s (%s)...", check.RemoteVersion, check.Filename),
-	})
+	var written int64
+	var dlSHA string
+	usedDelta := false
+	emittedFallback := false
 
-	written, dlSHA, err := downloadWithProgress(ctx, client, check.DownloadURL, dlPath, check.RemoteSize, func(done, total int64, pct int) {
+	if (goos == "windows" || goos == "linux") && check.UpdateMode == "delta" && len(plan.Hops) > 0 && targetBin != "" {
 		emit(UpdateProgress{
-			Status:          "downloading",
-			Percent:         pct,
-			DownloadedBytes: done,
-			TotalBytes:      total,
-			RemoteVersion:   check.RemoteVersion,
-			Message:         fmt.Sprintf("正在下载 v%s (%d%%)...", check.RemoteVersion, pct),
+			Status:        "downloading",
+			Percent:       0,
+			TotalBytes:    check.DeltaTotalSize,
+			RemoteVersion: check.RemoteVersion,
+			Message:       fmt.Sprintf("正在增量更新 v%s (%d 跳差分)...", check.RemoteVersion, check.DeltaHops),
 		})
-	})
-	if err != nil {
-		emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
-		return DesktopApplyResult{Check: check}, err
+		written, dlSHA, err = ApplyPatchChain(ctx, client, serverURL, targetBin, plan, dlPath, func(done, total int64, pct int) {
+			emit(UpdateProgress{
+				Status:          "downloading",
+				Percent:         pct,
+				DownloadedBytes: done,
+				TotalBytes:      total,
+				RemoteVersion:   check.RemoteVersion,
+				Message:         fmt.Sprintf("正在增量更新 v%s (%d%%)...", check.RemoteVersion, pct),
+			})
+		})
+		if err == nil && written > 0 {
+			usedDelta = true
+		} else {
+			_ = os.Remove(dlPath)
+			emittedFallback = true
+			emit(UpdateProgress{
+				Status:        "downloading",
+				Percent:       0,
+				TotalBytes:    check.RemoteSize,
+				RemoteVersion: check.RemoteVersion,
+				Message:       fmt.Sprintf("增量更新失败，已切换完整下载 v%s...", check.RemoteVersion),
+			})
+		}
 	}
+
+	if !usedDelta {
+		if !emittedFallback {
+			emit(UpdateProgress{
+				Status:        "downloading",
+				Percent:       0,
+				TotalBytes:    check.RemoteSize,
+				RemoteVersion: check.RemoteVersion,
+				Message:       fmt.Sprintf("正在下载 v%s (%s)...", check.RemoteVersion, check.Filename),
+			})
+		}
+
+		written, dlSHA, err = downloadWithProgress(ctx, client, check.DownloadURL, dlPath, check.RemoteSize, func(done, total int64, pct int) {
+			emit(UpdateProgress{
+				Status:          "downloading",
+				Percent:         pct,
+				DownloadedBytes: done,
+				TotalBytes:      total,
+				RemoteVersion:   check.RemoteVersion,
+				Message:         fmt.Sprintf("正在下载 v%s (%d%%)...", check.RemoteVersion, pct),
+			})
+		})
+		if err != nil {
+			emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
+			return DesktopApplyResult{Check: check}, err
+		}
+	}
+
 	if written == 0 {
 		err := errors.New("下载的安装包为空")
 		emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
@@ -400,11 +499,41 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		}, nil
 
 	case "windows", "linux":
-		targetBin, err := resolveDesktopBinaryTarget(opts.TargetPath)
-		if err != nil {
-			emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
-			return DesktopApplyResult{Check: check}, err
+		if targetBin == "" {
+			targetBin, err = resolveDesktopBinaryTarget(opts.TargetPath)
+			if err != nil {
+				emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
+				return DesktopApplyResult{Check: check}, err
+			}
 		}
+
+		if goos == "windows" {
+			expectedSHA := strings.ToLower(strings.TrimSpace(check.RemoteSHA256))
+			if expectedSHA == "" {
+				expectedSHA = dlSHA
+			}
+			handedOff, handoffErr := tryWindowsPatcherHandoff(ctx, client, check, targetBin, dlPath, expectedSHA, stageDir, opts)
+			if handoffErr == nil && handedOff {
+				removeDL = false // Staged binary must remain on disk until the detached patcher finishes replacing targetBin.
+				msg := fmt.Sprintf("v%s 更新已就绪，正在重启并完成替换...", check.RemoteVersion)
+				emit(UpdateProgress{
+					Status:          "restarting",
+					Percent:         100,
+					DownloadedBytes: written,
+					TotalBytes:      written,
+					RemoteVersion:   check.RemoteVersion,
+					Message:         msg,
+				})
+				return DesktopApplyResult{
+					Check:      check,
+					TargetPath: targetBin,
+					Updated:    true,
+					Restarting: !opts.SkipRestart,
+					Message:    msg,
+				}, nil
+			}
+		}
+
 		if err := installBinaryFromDownloadedFile(dlPath, targetBin, goos); err != nil {
 			emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
 			return DesktopApplyResult{Check: check, TargetPath: targetBin}, err
@@ -709,4 +838,206 @@ func shortHexPrefix(s string) string {
 		return s[:12]
 	}
 	return s
+}
+
+type windowsPatcherArgsOptions struct {
+	PID            int
+	WaitTimeout    string
+	TargetPath     string
+	StagedPath     string
+	ExpectedSHA256 string
+	AlsoSyncGUI    string
+	AlsoSyncCLI    string
+	RelaunchPath   string
+	SkipRestart    bool
+	LogPath        string
+}
+
+func buildWindowsPatcherArgs(opts windowsPatcherArgsOptions) []string {
+	waitTimeout := strings.TrimSpace(opts.WaitTimeout)
+	if waitTimeout == "" {
+		waitTimeout = "8s"
+	}
+	args := []string{
+		"replace",
+		"--pid", strconv.Itoa(opts.PID),
+		"--wait-timeout", waitTimeout,
+		"--target", opts.TargetPath,
+		"--staged", opts.StagedPath,
+		"--expected-sha256", opts.ExpectedSHA256,
+	}
+	if guiPath := strings.TrimSpace(opts.AlsoSyncGUI); guiPath != "" && !samePathForOS(guiPath, opts.TargetPath, "windows") {
+		args = append(args, "--also-sync-gui", guiPath)
+	}
+	if cliPath := strings.TrimSpace(opts.AlsoSyncCLI); cliPath != "" && !samePathForOS(cliPath, opts.TargetPath, "windows") {
+		args = append(args, "--also-sync-cli", cliPath)
+	}
+	if opts.SkipRestart {
+		args = append(args, "--no-relaunch")
+	} else {
+		relaunchPath := strings.TrimSpace(opts.RelaunchPath)
+		if relaunchPath == "" {
+			relaunchPath = opts.TargetPath
+		}
+		args = append(args, "--relaunch", relaunchPath, "--relaunch-args", "--open,--tab,settings")
+	}
+	if logPath := strings.TrimSpace(opts.LogPath); logPath != "" {
+		args = append(args, "--log", logPath)
+	}
+	return args
+}
+
+func tryWindowsPatcherHandoff(
+	ctx context.Context,
+	client *http.Client,
+	check DesktopCheckResult,
+	targetBin, stagedPath, expectedSHA, stageDir string,
+	opts DesktopApplyOptions,
+) (bool, error) {
+	patcherPath, err := obtainWindowsPatcher(ctx, client, check, targetBin, stageDir)
+	if err != nil {
+		return false, err
+	}
+
+	args := buildWindowsPatcherArgs(windowsPatcherArgsOptions{
+		PID:            os.Getpid(),
+		WaitTimeout:    "8s",
+		TargetPath:     targetBin,
+		StagedPath:     stagedPath,
+		ExpectedSHA256: expectedSHA,
+		AlsoSyncGUI:    installer.StableGUIBinaryPath(opts.UserHome, opts.HomeDir),
+		AlsoSyncCLI:    installer.StableBinaryPath(opts.UserHome, opts.HomeDir),
+		RelaunchPath:   targetBin,
+		SkipRestart:    opts.SkipRestart,
+		LogPath:        filepath.Join(stageDir, "patcher.log"),
+	})
+
+	cmd := exec.Command(patcherPath, args...)
+	configureDetachedNoWindowCmd(cmd)
+	if err := startWindowsPatcherCmd(cmd); err != nil {
+		_ = os.Remove(patcherPath)
+		return false, err
+	}
+	return true, nil
+}
+
+func obtainWindowsPatcher(
+	ctx context.Context,
+	client *http.Client,
+	check DesktopCheckResult,
+	targetBin, stageDir string,
+) (string, error) {
+	cleanupStalePatchers(stageDir)
+
+	var localCandidates []string
+	if strings.TrimSpace(targetBin) != "" {
+		localCandidates = append(localCandidates, filepath.Join(filepath.Dir(targetBin), "agent-flow-patch.exe"))
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil && resolved != "" {
+			exe = resolved
+		}
+		cand := filepath.Join(filepath.Dir(exe), "agent-flow-patch.exe")
+		if len(localCandidates) == 0 || !samePathForOS(cand, localCandidates[0], "windows") {
+			localCandidates = append(localCandidates, cand)
+		}
+	}
+
+	destPath := filepath.Join(stageDir, fmt.Sprintf("agent-flow-patch.%d.exe", time.Now().UnixNano()))
+	wantSHA := strings.ToLower(strings.TrimSpace(check.PatcherSHA256))
+
+	if wantSHA != "" {
+		for _, cand := range localCandidates {
+			if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() && info.Size() > 0 {
+				if gotSHA, hashErr := fileSHA256(cand); hashErr == nil && strings.EqualFold(gotSHA, wantSHA) {
+					if copyErr := copyExecutableFile(cand, destPath); copyErr == nil {
+						return destPath, nil
+					}
+				}
+			}
+		}
+	}
+
+	if patcherURL := strings.TrimSpace(check.PatcherURL); patcherURL != "" {
+		written, dlSHA, dlErr := downloadWithProgress(ctx, client, patcherURL, destPath, 0, nil)
+		if dlErr != nil {
+			_ = os.Remove(destPath)
+			return "", dlErr
+		}
+		if written == 0 {
+			_ = os.Remove(destPath)
+			return "", errors.New("downloaded windows patcher helper is empty")
+		}
+		if wantSHA != "" && !strings.EqualFold(dlSHA, wantSHA) {
+			_ = os.Remove(destPath)
+			return "", fmt.Errorf("windows patcher helper sha256 mismatch: got %s, want %s", shortHexPrefix(dlSHA), shortHexPrefix(wantSHA))
+		}
+		if err := os.Chmod(destPath, 0o755); err != nil {
+			_ = os.Remove(destPath)
+			return "", err
+		}
+		return destPath, nil
+	}
+
+	for _, cand := range localCandidates {
+		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() && info.Size() > 0 {
+			if copyErr := copyExecutableFile(cand, destPath); copyErr == nil {
+				return destPath, nil
+			}
+		}
+	}
+	return "", errors.New("windows patcher helper unavailable")
+}
+
+func copyExecutableFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dst)
+		return err
+	}
+	return os.Chmod(dst, 0o755)
+}
+
+func cleanupStalePatchers(stageDir string) {
+	entries, err := os.ReadDir(stageDir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-1 * time.Hour)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "agent-flow-patch.") || !strings.HasSuffix(name, ".exe") {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(stageDir, name))
+		}
+	}
+}
+
+func samePathForOS(a, b, goos string) bool {
+	ca := filepath.Clean(strings.TrimSpace(a))
+	cb := filepath.Clean(strings.TrimSpace(b))
+	if strings.EqualFold(goos, "windows") {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
 }

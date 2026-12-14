@@ -46,8 +46,10 @@ type Result struct {
 }
 
 type manifestResponse struct {
-	Version  string                   `json:"version"`
-	Binaries map[string]manifestEntry `json:"binaries"`
+	Version  string                        `json:"version"`
+	Binaries map[string]manifestEntry      `json:"binaries"`
+	Helpers  map[string]manifestEntry      `json:"helpers,omitempty"`
+	Patches  map[string][]ManifestPatchEntry `json:"patches,omitempty"`
 }
 
 type manifestEntry struct {
@@ -145,11 +147,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 				res.Filename = entry.Filename
 			}
 			if entry.URL != "" {
-				if strings.HasPrefix(entry.URL, "http://") || strings.HasPrefix(entry.URL, "https://") {
-					res.DownloadURL = entry.URL
-				} else {
-					res.DownloadURL = serverURL + "/" + strings.TrimLeft(entry.URL, "/")
-				}
+				res.DownloadURL = resolveManifestURL(serverURL, entry.URL)
 			}
 			res.RemoteSHA256 = strings.ToLower(strings.TrimSpace(entry.SHA256))
 		}

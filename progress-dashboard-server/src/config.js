@@ -111,15 +111,25 @@ function parseBooleanFlag(value, defaultValue = true) {
   return defaultValue;
 }
 
-function resolveArtifactsDir(rawArtifactsDir, dbPath) {
-  const explicit = String(rawArtifactsDir ?? '').trim();
+function resolveDbSidecarDir(rawDir, dbPath, dirName, tmpPrefix) {
+  const explicit = String(rawDir ?? '').trim();
   if (explicit) {
     return path.resolve(explicit);
   }
   if (dbPath === ':memory:' || String(dbPath || '').startsWith('file:')) {
-    return path.join(os.tmpdir(), `model-reporter-artifacts-${process.pid}`);
+    return path.join(os.tmpdir(), `${tmpPrefix}-${process.pid}`);
   }
-  return path.join(path.dirname(dbPath), 'share-artifacts');
+  return path.join(path.dirname(dbPath), dirName);
+}
+
+function normalizeUpgradeSourceUrl(rawUrl) {
+  const clean = String(rawUrl ?? '').trim().replace(/\/+$/, '');
+  return clean || 'https://agent-reporter.modelpk.cn';
+}
+
+function parsePositiveInt(value, defaultValue) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? Math.floor(num) : defaultValue;
 }
 
 /**
@@ -130,9 +140,7 @@ export function loadConfig(overrides = {}) {
   const portRaw = overrides.port ?? env.PORT ?? 8787;
   const port = Number.isFinite(Number(portRaw)) ? Number(portRaw) : 8787;
 
-  const ttlRaw = overrides.sessionTtlHours ?? env.SESSION_TTL_HOURS ?? 168;
-  const sessionTtlHours =
-    Number.isFinite(Number(ttlRaw)) && Number(ttlRaw) > 0 ? Math.floor(Number(ttlRaw)) : 168;
+  const sessionTtlHours = parsePositiveInt(overrides.sessionTtlHours ?? env.SESSION_TTL_HOURS, 168);
 
   const authEnabled = parseBooleanFlag(overrides.authEnabled ?? env.AUTH_ENABLED, true);
   const adminUsername = String(overrides.adminUsername ?? env.ADMIN_USERNAME ?? 'admin').trim() || 'admin';
@@ -145,14 +153,50 @@ export function loadConfig(overrides = {}) {
     : 'admin123';
 
   const dbPath = resolveDbPath(overrides.dbPath ?? env.DB_PATH ?? '');
-  const artifactsDir = resolveArtifactsDir(overrides.artifactsDir ?? env.ARTIFACTS_DIR ?? '', dbPath);
+  const artifactsDir = resolveDbSidecarDir(
+    overrides.artifactsDir ?? env.ARTIFACTS_DIR ?? '',
+    dbPath,
+    'share-artifacts',
+    'model-reporter-artifacts'
+  );
+  const serverReleasesDir = resolveDbSidecarDir(
+    overrides.serverReleasesDir ?? env.SERVER_RELEASES_DIR ?? '',
+    dbPath,
+    'releases',
+    'model-reporter-releases'
+  );
+  const serverBackupsDir = resolveDbSidecarDir(
+    overrides.serverBackupsDir ?? env.SERVER_BACKUPS_DIR ?? '',
+    dbPath,
+    'backups',
+    'model-reporter-backups'
+  );
+  const packageRoot = overrides.packageRoot ? path.resolve(overrides.packageRoot) : PACKAGE_ROOT;
 
   return {
-    version: VERSION,
+    version: String(overrides.version ?? VERSION),
     port,
     host: String(overrides.host ?? env.HOST ?? '127.0.0.1'),
     dbPath,
     artifactsDir,
+    serverReleasesDir,
+    serverBackupsDir,
+    upgradeSourceUrl: normalizeUpgradeSourceUrl(
+      overrides.upgradeSourceUrl ?? env.UPGRADE_SOURCE_URL ?? 'https://agent-reporter.modelpk.cn'
+    ),
+    selfUpgradeEnabled: parseBooleanFlag(overrides.selfUpgradeEnabled ?? env.SELF_UPGRADE_ENABLED, true),
+    upgradeHealthTimeoutMs: parsePositiveInt(
+      overrides.upgradeHealthTimeoutMs ?? env.UPGRADE_HEALTH_TIMEOUT_MS,
+      15000
+    ),
+    launcherManaged: parseBooleanFlag(overrides.launcherManaged ?? env.AGENTFLOW_LAUNCHER, false),
+    deploymentMode: String(overrides.deploymentMode ?? env.DEPLOYMENT_MODE ?? '').trim(),
+    nodeVersion: String(overrides.nodeVersion ?? '').trim(),
+    serverReleaseMinNodeVersion:
+      String(
+        overrides.serverReleaseMinNodeVersion ?? env.SERVER_RELEASE_MIN_NODE_VERSION ?? '22.0.0'
+      ).trim() || '22.0.0',
+    onUpgradeRestart: typeof overrides.onUpgradeRestart === 'function' ? overrides.onUpgradeRestart : null,
     ingestApiKey: String(overrides.ingestApiKey ?? env.INGEST_API_KEY ?? '').trim(),
     adminApiKey: String(overrides.adminApiKey ?? env.ADMIN_API_KEY ?? '').trim(),
     authEnabled,
@@ -160,10 +204,10 @@ export function loadConfig(overrides = {}) {
     adminPassword,
     adminPasswordIsDefault: !hasExplicitPassword,
     sessionTtlHours,
-    publicDir: path.resolve(overrides.publicDir ?? env.PUBLIC_DIR ?? path.join(PACKAGE_ROOT, 'public')),
+    publicDir: path.resolve(overrides.publicDir ?? env.PUBLIC_DIR ?? path.join(packageRoot, 'public')),
     downloadsDir: path.resolve(
-      overrides.downloadsDir ?? env.DOWNLOADS_DIR ?? path.join(PACKAGE_ROOT, 'downloads')
+      overrides.downloadsDir ?? env.DOWNLOADS_DIR ?? path.join(packageRoot, 'downloads')
     ),
-    packageRoot: PACKAGE_ROOT
+    packageRoot
   };
 }

@@ -7572,8 +7572,16 @@
 
     if (detail) {
       if (chk?.has_update) {
-        const sizeMB = chk.remote_size ? ` · ${(chk.remote_size / (1024 * 1024)).toFixed(1)} MB` : '';
-        detail.textContent = `服务端最新版本：v${chk.remote_version}（${chk.filename || '-'}${sizeMB}）`;
+        if (chk.update_mode === 'delta') {
+          const hops = Number(chk.delta_hops || 1);
+          const deltaBytes = Number(chk.delta_total_size || 0);
+          const rawMB = deltaBytes / (1024 * 1024);
+          const mb = deltaBytes > 0 ? (rawMB >= 0.1 ? rawMB.toFixed(1) : Math.max(0.01, rawMB).toFixed(2)) : '0.0';
+          detail.textContent = `服务端最新版本：v${chk.remote_version}（增量更新 · ${hops} 跳差分 · ${mb} MB）`;
+        } else {
+          const sizeMB = chk.remote_size ? ` · ${(chk.remote_size / (1024 * 1024)).toFixed(1)} MB` : '';
+          detail.textContent = `服务端最新版本：v${chk.remote_version}（${chk.filename || '-'}${sizeMB}）`;
+        }
       } else if (chk?.remote_version) {
         detail.textContent = `当前 v${st.version || chk.current_version} 已与服务端版本 v${chk.remote_version} 同步`;
       } else {

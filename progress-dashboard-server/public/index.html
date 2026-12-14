@@ -981,6 +981,15 @@
             <span>刷新</span>
           </button>
 
+          <button type="button" id="btn-topbar-upgrade" class="btn btn-secondary btn-topbar-upgrade is-hidden" title="检查或执行系统一键升级">
+            <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 19V5" />
+              <polyline points="5 12 12 5 19 12" />
+            </svg>
+            <span id="topbar-upgrade-label">升级</span>
+            <span id="topbar-upgrade-badge" class="topbar-upgrade-badge is-hidden">新</span>
+          </button>
+
           <button type="button" id="btn-auth" class="btn btn-ghost is-hidden" title="配置管理访问密钥">
             <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
@@ -1007,6 +1016,7 @@
                 <span id="dropdown-user-scope" class="dropdown-scope-text">全部企业</span>
               </div>
               <button type="button" id="btn-change-password" class="dropdown-item" role="menuitem">修改密码</button>
+              <button type="button" id="btn-system-upgrade" class="dropdown-item is-hidden" role="menuitem">系统升级</button>
               <button type="button" id="btn-logout" class="dropdown-item dropdown-item-danger" role="menuitem">退出登录</button>
             </div>
           </div>
@@ -1666,6 +1676,139 @@
       <div class="rn-modal-footer">
         <button type="button" id="btn-release-notes-download" class="btn btn-primary btn-sm">下载最新版客户端</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ==================== 系统升级弹窗 (#system-upgrade-modal) ==================== -->
+  <div id="system-upgrade-modal" class="modal modal-upgrade is-hidden" role="dialog" aria-modal="true" aria-labelledby="system-upgrade-title">
+    <div class="modal-header">
+      <div>
+        <h2 id="system-upgrade-title" class="modal-title">系统升级与版本运维</h2>
+        <p class="modal-subtitle">仅平台超管（super_admin）可用 · 支持在线检查升级、内网离线包升级、数据库热备份与版本回滚</p>
+      </div>
+      <button type="button" id="btn-system-upgrade-close" class="icon-btn" aria-label="关闭系统升级弹窗">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="modal-body upgrade-modal-body">
+      <div id="upgrade-restart-banner" class="alert-banner upgrade-restart-banner is-hidden" role="status" aria-live="polite">
+        <div class="alert-content">
+          <span id="upgrade-restart-spinner" class="upgrade-spinner" aria-hidden="true"></span>
+          <span id="upgrade-restart-text">服务正在重启，正在等待恢复...</span>
+        </div>
+        <div class="alert-actions">
+          <button type="button" id="btn-upgrade-recheck-health" class="btn btn-sm btn-secondary is-hidden">重新检测</button>
+          <button type="button" id="btn-upgrade-reload-now" class="btn btn-sm btn-primary is-hidden">立即刷新</button>
+        </div>
+      </div>
+
+      <div id="upgrade-error" class="login-error is-hidden" role="alert"></div>
+
+      <div id="upgrade-capability-notice" class="alert-banner alert-warn is-hidden" role="status">
+        <div class="alert-content">
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            <line x1="12" y1="9" x2="12" y2="13" />
+            <line x1="12" y1="17" x2="12.01" y2="17" />
+          </svg>
+          <span id="upgrade-capability-text">当前部署模式不支持网页热升级，请通过容器镜像重建或主机升级脚本完成升级。</span>
+        </div>
+      </div>
+
+      <section class="upgrade-section">
+        <div class="upgrade-section-head">
+          <h3 class="upgrade-section-title">运行环境与版本状态</h3>
+          <button type="button" id="btn-upgrade-refresh-status" class="btn btn-ghost btn-sm">刷新状态</button>
+        </div>
+        <div id="upgrade-status-grid" class="upgrade-status-grid">
+          <div class="upgrade-stat-item">
+            <span class="upgrade-stat-label">当前版本</span>
+            <strong id="upgrade-current-version" class="upgrade-stat-value tabular">--</strong>
+          </div>
+          <div class="upgrade-stat-item">
+            <span class="upgrade-stat-label">Node 运行时</span>
+            <strong id="upgrade-node-version" class="upgrade-stat-value tabular">--</strong>
+          </div>
+          <div class="upgrade-stat-item">
+            <span class="upgrade-stat-label">部署模式</span>
+            <strong id="upgrade-deployment-mode" class="upgrade-stat-value">--</strong>
+          </div>
+          <div class="upgrade-stat-item">
+            <span class="upgrade-stat-label">Downloads 目录权限</span>
+            <div class="upgrade-stat-value">
+              <span id="upgrade-downloads-writable" class="upgrade-badge upgrade-badge-neutral">--</span>
+            </div>
+          </div>
+          <div class="upgrade-stat-item upgrade-stat-wide">
+            <span class="upgrade-stat-label">当前发布目录</span>
+            <code id="upgrade-active-release-dir" class="upgrade-stat-code">--</code>
+          </div>
+          <div class="upgrade-stat-item upgrade-stat-wide">
+            <span class="upgrade-stat-label">最近升级记录</span>
+            <span id="upgrade-last-upgrade" class="upgrade-stat-meta">暂无升级记录</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="upgrade-section">
+        <div class="upgrade-section-head">
+          <h3 class="upgrade-section-title">在线检查与一键升级</h3>
+        </div>
+        <div class="form-group">
+          <label class="field-label" for="upgrade-source-url">上游升级源地址</label>
+          <div class="upgrade-input-row">
+            <input type="url" id="upgrade-source-url" class="text-input" placeholder="https://agent-reporter.modelpk.cn" autocomplete="off" />
+            <button type="button" id="btn-upgrade-check" class="btn btn-secondary">检查更新</button>
+          </div>
+        </div>
+
+        <div id="upgrade-check-result" class="upgrade-check-result is-hidden"></div>
+
+        <label class="upgrade-checkbox-row" for="upgrade-sync-downloads">
+          <input type="checkbox" id="upgrade-sync-downloads" checked />
+          <span>同步更新本地客户端下载包与增量补丁</span>
+          <span id="upgrade-sync-hint" class="upgrade-sync-hint is-hidden">（当前 downloads 只读，将自动跳过）</span>
+        </label>
+
+        <div class="upgrade-section-actions">
+          <button type="button" id="btn-upgrade-apply" class="btn btn-primary">一键在线升级</button>
+        </div>
+      </section>
+
+      <section class="upgrade-section">
+        <div class="upgrade-section-head">
+          <h3 class="upgrade-section-title">内网离线包升级</h3>
+          <span class="upgrade-section-hint">上传 .tar.gz 服务端发布包（最大 64 MB）</span>
+        </div>
+        <div class="upgrade-upload-grid">
+          <div class="form-group">
+            <label class="field-label" for="upgrade-upload-file">离线发布包 (.tar.gz)</label>
+            <input type="file" id="upgrade-upload-file" class="text-input upgrade-file-input" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" />
+          </div>
+          <div class="form-group">
+            <label class="field-label" for="upgrade-upload-sha256">SHA-256 校验值（可选）</label>
+            <input type="text" id="upgrade-upload-sha256" class="text-input upgrade-mono-input" placeholder="可选：64 位十六进制 SHA-256" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <div class="upgrade-section-actions">
+          <button type="button" id="btn-upgrade-upload" class="btn btn-secondary">上传离线包并升级</button>
+        </div>
+      </section>
+
+      <section class="upgrade-section">
+        <div class="upgrade-section-head">
+          <h3 class="upgrade-section-title">数据库备份与版本回滚</h3>
+          <button type="button" id="btn-upgrade-rollback" class="btn btn-sm btn-secondary btn-danger-inline is-hidden" disabled>回滚上一版本</button>
+        </div>
+        <p id="upgrade-rollback-hint" class="upgrade-section-sub">每次升级前会自动执行 SQLite 热备份；若新版本异常可回滚到上一版本。</p>
+        <div id="upgrade-backups-list" class="upgrade-backups-list">
+          <div class="upgrade-empty-text">正在加载备份列表...</div>
+        </div>
+      </section>
     </div>
   </div>
 

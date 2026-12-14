@@ -9,4 +9,4 @@ services:
       - .env
     volumes:
       - ./data:/app/data
-      - ./downloads:/app/downloads:ro
+      - ./downloads:/app/downloads
