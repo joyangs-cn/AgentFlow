@@ -506,6 +506,243 @@ func TestRelayAutoArtifactsAuthErrorBroadcast(t *testing.T) {
 	}
 }
 
+func TestRelayAnalyzeArtifactsPreviewNotInstalled(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: "http://127.0.0.1:18787",
+		APIKey:    "mr_pat_test_preview_unavail",
+	})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+	srv.assistant.detectEngines = func(string, []installer.DoctorItem, assistant.MCPConfig) []assistant.EngineInfo {
+		return []assistant.EngineInfo{
+			{ID: assistant.EngineClaude, Name: "Claude Code", Command: "claude", Available: false},
+		}
+	}
+
+	resp := doLocalRequest(t, ts, http.MethodPost, "/api/local/relay/analyze-artifacts", map[string]any{
+		"engine": "claude-code",
+		"mode":   "relay",
+	})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when engine unavailable, got %d", resp.StatusCode)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["code"] != "engine_not_installed" {
+		t.Fatalf("expected code=engine_not_installed, got %+v", payload)
+	}
+}
+
+func TestRelayAnalyzeArtifactsPreviewSuccessNoUpload(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	wsDir := t.TempDir()
+
+	prdFile := filepath.Join(wsDir, "docs", "prd.md")
+	envFile := filepath.Join(wsDir, ".env")
+	if err := os.MkdirAll(filepath.Dir(prdFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(prdFile, []byte("# Preview PRD\nValidated content.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envFile, []byte("SECRET_TOKEN=nope\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var upMu sync.Mutex
+	var uploadPaths []string
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/artifacts") {
+			upMu.Lock()
+			uploadPaths = append(uploadPaths, r.URL.Path)
+			upMu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"session": map[string]any{
+					"session_id":     "sess-preview-1",
+					"workspace_path": wsDir,
+				},
+				"events": []map[string]any{
+					{
+						"prompt":           "输出 docs/prd.md 需求文档",
+						"response_summary": "已完成 docs/prd.md",
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_preview_ok",
+	})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+	srv.assistant.detectEngines = func(string, []installer.DoctorItem, assistant.MCPConfig) []assistant.EngineInfo {
+		return []assistant.EngineInfo{
+			{
+				ID:            assistant.EngineClaude,
+				Name:          "Claude Code",
+				Command:       "claude",
+				BinaryPath:    "/usr/local/bin/claude",
+				Available:     true,
+				HookInstalled: true,
+			},
+		}
+	}
+
+	planPayload, _ := json.Marshal(relayArtifactPlan{
+		Summary: "已识别需求文档 1 份",
+		Artifacts: []relayArtifactPlanItem{
+			{Path: "docs/prd.md", Note: "本轮产品需求文档"},
+			{Path: envFile, Note: "敏感文件应拦截"},
+		},
+	})
+
+	srv.assistant.runner.ExecFactory = func(ctx context.Context, binary string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestGUIRelayAutoArtifactsHelperProcess")
+		cmd.Env = append(
+			os.Environ(),
+			"GO_WANT_RELAY_AUTO_HELPER=1",
+			"RELAY_HELPER_JSON="+string(planPayload),
+		)
+		return cmd
+	}
+
+	sseCh, cancelSSE := subscribeTestSSE(t, ts)
+	defer cancelSSE()
+
+	resp := doLocalRequest(t, ts, http.MethodPost, "/api/local/relay/analyze-artifacts", map[string]any{
+		"session_id":     "sess-preview-1",
+		"session_ids":    []string{"sess-preview-1"},
+		"workspace_path": wsDir,
+		"stage":          "product",
+		"title":          "需求交接测试",
+		"handoff_note":   "请确认 PRD 交付产物",
+		"mode":           "relay",
+		"engine":         "claude-code",
+	})
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted, got %d", resp.StatusCode)
+	}
+
+	var doneData map[string]any
+	deadline := time.After(8 * time.Second)
+	for doneData == nil {
+		select {
+		case ev := <-sseCh:
+			if ev.Event == "relay_analyze_done" {
+				doneData = ev.Data
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for relay_analyze_done SSE event")
+		}
+	}
+
+	if doneData["status"] != "done" {
+		t.Fatalf("expected status=done, got %+v", doneData)
+	}
+	rawRecs, _ := doneData["recommended"].([]any)
+	if len(rawRecs) != 1 {
+		t.Fatalf("expected 1 recommended artifact (with .env filtered out), got %d: %+v", len(rawRecs), doneData)
+	}
+	rec0, _ := rawRecs[0].(map[string]any)
+	if filepath.ToSlash(fmt.Sprint(rec0["rel_path"])) != "docs/prd.md" {
+		t.Fatalf("expected rel_path=docs/prd.md, got %+v", rec0)
+	}
+	if rec0["note"] != "本轮产品需求文档" || rec0["ai_recommended"] != true {
+		t.Fatalf("unexpected recommended artifact metadata: %+v", rec0)
+	}
+
+	upMu.Lock()
+	defer upMu.Unlock()
+	if len(uploadPaths) != 0 {
+		t.Fatalf("expected ZERO remote upload calls during preview analyze, got %+v", uploadPaths)
+	}
+}
+
+func TestRelayAnalyzeArtifactsPreviewAuthError(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	wsDir := t.TempDir()
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer remoteSrv.Close()
+
+	_ = config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_test_preview_auth_err",
+	})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+	srv.assistant.detectEngines = func(string, []installer.DoctorItem, assistant.MCPConfig) []assistant.EngineInfo {
+		return []assistant.EngineInfo{
+			{
+				ID:            assistant.EngineClaude,
+				Name:          "Claude Code",
+				Command:       "claude",
+				BinaryPath:    "/usr/local/bin/claude",
+				Available:     true,
+				HookInstalled: true,
+			},
+		}
+	}
+	srv.assistant.runner.ExecFactory = func(ctx context.Context, binary string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestGUIRelayAutoArtifactsHelperProcess")
+		cmd.Env = append(
+			os.Environ(),
+			"GO_WANT_RELAY_AUTO_HELPER=1",
+			"RELAY_HELPER_AUTH_ERROR=1",
+		)
+		return cmd
+	}
+
+	sseCh, cancelSSE := subscribeTestSSE(t, ts)
+	defer cancelSSE()
+
+	resp := doLocalRequest(t, ts, http.MethodPost, "/api/local/relay/analyze-artifacts", map[string]any{
+		"workspace_path": wsDir,
+		"engine":         "claude-code",
+		"mode":           "relay",
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 Accepted, got %d", resp.StatusCode)
+	}
+
+	var doneData map[string]any
+	deadline := time.After(8 * time.Second)
+	for doneData == nil {
+		select {
+		case ev := <-sseCh:
+			if ev.Event == "relay_analyze_done" {
+				doneData = ev.Data
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for relay_analyze_done SSE event")
+		}
+	}
+	if doneData["status"] != "error" || doneData["auth_required"] != true {
+		t.Fatalf("expected status=error & auth_required=true, got %+v", doneData)
+	}
+}
+
 func TestGUIRelayAutoArtifactsHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_RELAY_AUTO_HELPER") != "1" {
 		return

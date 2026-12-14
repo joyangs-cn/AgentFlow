@@ -884,7 +884,7 @@
     </aside>
   </div>
 
-  <!-- Share / Relay Modal (Tab 1: Team Relay, Tab 2: Public Read-Only Share Link) -->
+  <!-- Share / Relay Wizard Modal (3 steps for Team MCP Relay, 2 steps for Read-Only Share Link) -->
   <div id="share-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
     <div class="modal-panel relay-modal-panel" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
       <header class="modal-header">
@@ -894,26 +894,40 @@
         </div>
         <button type="button" id="share-modal-close-btn" class="btn btn-ghost btn-sm">关闭</button>
       </header>
-      <div class="subtab-bar modal-subtabs">
-        <button type="button" class="subtab-btn is-active" data-share-tab="relay">团队接力</button>
-        <button type="button" class="subtab-btn" data-share-tab="link">只读外链</button>
-      </div>
+
+      <nav id="share-wizard-stepper" class="relay-stepper" aria-label="接力步骤">
+        <button type="button" class="relay-step-pill is-active" data-wizard-step="1">
+          <span class="relay-step-num">1</span>
+          <span class="relay-step-label">方式与说明</span>
+        </button>
+        <span class="relay-step-sep" aria-hidden="true"></span>
+        <button type="button" class="relay-step-pill" data-wizard-step="2">
+          <span class="relay-step-num">2</span>
+          <span class="relay-step-label">识别与上传产物</span>
+        </button>
+        <span id="share-wizard-step3-sep" class="relay-step-sep" aria-hidden="true"></span>
+        <button type="button" id="share-wizard-step3-pill" class="relay-step-pill" data-wizard-step="3">
+          <span class="relay-step-num">3</span>
+          <span class="relay-step-label">选择目标人员</span>
+        </button>
+      </nav>
+
       <div class="modal-body">
-        <!-- Session Picker (when opened directly via "+ 发起接力") -->
-        <div id="share-session-picker-box" class="relay-session-picker is-hidden">
-          <div class="relay-picker-head">
-            <span class="field-label" style="margin-bottom:0;">选择要接力的项目或会话</span>
-            <input type="search" id="share-session-picker-search" class="input input-sm relay-picker-search" placeholder="搜索项目、工具、路径或会话标题..." />
+        <!-- Step 1: Session, Mode, Stage, Title & Preset Handoff Description -->
+        <div id="share-step-1" class="relay-wizard-step">
+          <!-- Session Picker (when opened directly via "+ 发起接力") -->
+          <div id="share-session-picker-box" class="relay-session-picker is-hidden">
+            <div class="relay-picker-head">
+              <span class="field-label" style="margin-bottom:0;">选择要接力的项目或会话</span>
+              <input type="search" id="share-session-picker-search" class="input input-sm relay-picker-search" placeholder="搜索项目、工具、路径或会话标题..." />
+            </div>
+            <div id="share-session-picker-list" class="relay-picker-list"></div>
           </div>
-          <div id="share-session-picker-list" class="relay-picker-list"></div>
-        </div>
 
-        <!-- Compact Attached Summary Pill (when opened from session/project or continue relay) -->
-        <div id="share-attached-summary" class="relay-attached-summary is-hidden"></div>
-        <div id="share-bundle-preview" class="share-bundle-preview is-hidden"></div>
+          <!-- Compact Attached Summary Pill (when opened from session/project or continue relay) -->
+          <div id="share-attached-summary" class="relay-attached-summary is-hidden"></div>
+          <div id="share-bundle-preview" class="share-bundle-preview is-hidden"></div>
 
-        <!-- Tab 1: Team Relay -->
-        <div id="share-pane-relay">
           <div id="share-relay-upstream-banner" class="relay-upstream-banner is-hidden"></div>
           <div id="share-relay-session-wrap" class="is-hidden" style="margin-bottom:12px;">
             <label class="field-label" for="share-relay-session-select">本轮关联会话（沿用上游或选择我已同步的会话）</label>
@@ -921,16 +935,37 @@
           </div>
 
           <div class="relay-modal-section">
-            <div class="relay-section-head">
-              <span class="field-label" style="margin-bottom:0;">交给谁</span>
-              <input type="search" id="share-recipient-filter" class="input input-sm relay-recipient-filter" placeholder="快速筛选同事或部门..." />
+            <div class="field-label">接力方式</div>
+            <div id="share-mode-cards" class="relay-mode-grid" role="radiogroup" aria-label="接力方式">
+              <button type="button" class="relay-mode-card is-active" data-share-mode="relay" aria-pressed="true">
+                <div class="relay-mode-card-top">
+                  <strong>团队 MCP 接力</strong>
+                  <span class="badge badge-primary">3 步</span>
+                </div>
+                <div class="relay-mode-card-desc">定向移交同事或部门，生成 MCP 接力提示词继承完整上下文</div>
+              </button>
+              <button type="button" class="relay-mode-card" data-share-mode="link" aria-pressed="false">
+                <div class="relay-mode-card-top">
+                  <strong>免登录只读外链</strong>
+                  <span class="badge badge-muted">2 步</span>
+                </div>
+                <div class="relay-mode-card-desc">生成脱敏只读分享链接，无需选人，确认产物后直接生成</div>
+              </button>
             </div>
-            <div id="share-colleagues-list" class="recipient-chips-group">加载同事列表中...</div>
-            <div id="share-departments-list" class="recipient-chips-group" style="margin-top:6px;"></div>
+          </div>
+
+          <div id="share-link-expiry-wrap" class="relay-modal-section is-hidden">
+            <label class="field-label" for="share-link-expiry">外链有效期</label>
+            <select id="share-link-expiry" class="input input-sm">
+              <option value="24">24 小时</option>
+              <option value="168" selected>7 天</option>
+              <option value="720">30 天</option>
+              <option value="0">永久有效</option>
+            </select>
           </div>
 
           <div class="relay-modal-section">
-            <div class="field-label">阶段</div>
+            <div class="field-label">接力阶段</div>
             <div id="share-relay-stage-pills" class="stage-pills-row" role="group" aria-label="交接阶段">
               <button type="button" class="stage-pill is-active" data-stage="general">通用</button>
               <button type="button" class="stage-pill" data-stage="product">产品</button>
@@ -955,151 +990,101 @@
           </div>
 
           <div class="relay-modal-section">
-            <label class="field-label" for="share-relay-note">交接说明</label>
-            <textarea id="share-relay-note" class="textarea" rows="2" placeholder="向接力同事或 AI 说明已完成部分、阻塞点或下一步要求..."></textarea>
+            <div class="relay-note-head">
+              <label class="field-label" style="margin-bottom:0;" for="share-relay-note">接力描述（已按阶段预设，可自由修改）</label>
+              <button type="button" id="share-apply-stage-template-btn" class="btn btn-ghost btn-xs">重置为当前阶段预设模板</button>
+            </div>
+            <textarea id="share-relay-note" class="textarea" rows="5" placeholder="向接力同事或 AI 说明已完成部分、待接力事项与重点关注点..."></textarea>
           </div>
 
-          <div id="share-relay-auto-art-card" class="relay-auto-art-card">
-            <div class="relay-auto-art-head">
-              <div class="relay-auto-art-text">
-                <div class="relay-auto-art-title-row">
-                  <span class="relay-auto-art-title">通过本地 Agent 分析并自动上传本轮产物</span>
-                  <span id="share-relay-auto-art-badge" class="badge badge-muted is-hidden"></span>
-                </div>
-                <p class="relay-auto-art-desc">开启后，流转时将以只读模式调用本地 AI 工具分析本轮会话与工作区，自动识别关键交付物并上传。</p>
-              </div>
-              <label class="ui-switch ui-switch-sm" aria-label="开启本地 Agent 自动分析并上传本轮产物">
-                <input type="checkbox" id="share-relay-auto-art-toggle" />
-                <span class="ui-switch-slider"></span>
-              </label>
-            </div>
-            <div id="share-relay-auto-art-body" class="relay-auto-art-body is-hidden">
-              <div id="share-relay-agent-engine-row" class="relay-auto-art-engine-row is-hidden">
-                <label class="field-label-inline" for="share-relay-agent-engine">本地 Agent</label>
-                <select id="share-relay-agent-engine" class="input input-sm"></select>
-                <button type="button" id="share-relay-agent-login-btn" class="btn btn-ghost btn-xs is-hidden" title="打开本地终端登录所选 Agent">终端登录</button>
-              </div>
-              <div id="share-relay-agent-guide" class="relay-auto-art-guide is-hidden"></div>
-            </div>
-          </div>
-
-          <details id="share-relay-attachments-fold" class="relay-attachments-fold">
-            <summary id="share-relay-attachments-summary" class="relay-attachments-summary">附带会话产物或本地文件（已自动识别 0 个）</summary>
-            <div class="relay-attachments-body">
-              <div id="share-relay-local-artifacts-box" class="local-artifacts-box">
-                <div class="local-artifacts-head">
-                  <div class="row-gap">
-                    <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
-                    <span id="share-relay-local-count" class="badge badge-muted">0</span>
-                  </div>
-                  <div class="row-gap">
-                    <button type="button" id="share-relay-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
-                    <button type="button" id="share-relay-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
-                  </div>
-                </div>
-                <div id="share-relay-local-artifacts-list" class="local-artifacts-list">
-                  <div class="muted-meta">正在扫描当前会话关联产物...</div>
-                </div>
-              </div>
-              <div id="share-relay-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽其他本地文件">
-                <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
-                <input type="file" id="share-relay-files-input" multiple class="is-hidden" />
-              </div>
-              <div id="share-relay-staged-list" class="staged-artifact-list"></div>
-            </div>
-          </details>
-
-          <div class="modal-actions-inline">
-            <button type="button" id="share-relay-submit-btn" class="btn btn-primary btn-sm">发起团队接力</button>
-          </div>
-
-          <div id="share-relay-auto-art-progress" class="relay-auto-art-progress is-hidden">
-            <div class="relay-auto-art-progress-head">
-              <div class="relay-auto-art-progress-title-row">
-                <span id="share-relay-auto-art-spinner" class="relay-auto-art-spinner" aria-hidden="true"></span>
-                <strong id="share-relay-auto-art-progress-title">正在通过本地 Agent 分析本轮移交产物...</strong>
-              </div>
-              <span id="share-relay-auto-art-progress-engine" class="badge badge-info"></span>
-            </div>
-            <p id="share-relay-auto-art-progress-detail" class="relay-auto-art-progress-detail muted-meta">正在收集会话上下文与候选文件...</p>
-            <div id="share-relay-auto-art-progress-actions" class="relay-auto-art-progress-actions">
-              <button type="button" id="share-relay-auto-art-bg-btn" class="btn btn-secondary btn-xs">后台继续并查看接力</button>
-              <button type="button" id="share-relay-auto-art-retry-btn" class="btn btn-primary btn-xs is-hidden">重试分析</button>
-              <button type="button" id="share-relay-auto-art-abort-btn" class="btn btn-danger-outline btn-xs">停止分析</button>
-            </div>
-          </div>
-
-          <div id="share-relay-result" class="share-result-box is-hidden">
-            <div class="row-between">
-              <strong id="share-relay-result-title">已创建接力！复制下方 MCP 提示词发送给同事：</strong>
-              <button type="button" id="share-copy-mcp-btn" class="btn btn-primary btn-xs">复制 MCP 接力提示词</button>
-            </div>
-            <pre id="share-mcp-prompt-out" class="code-box"></pre>
-          </div>
-        </div>
-
-        <!-- Tab 2: Public Read-Only Link -->
-        <div id="share-pane-link" class="is-hidden">
-          <div class="form-grid-2">
-            <div>
-              <label class="field-label" for="share-link-expiry">外链有效期</label>
-              <select id="share-link-expiry" class="input input-sm">
-                <option value="24">24 小时</option>
-                <option value="168" selected>7 天</option>
-                <option value="720">30 天</option>
-                <option value="0">永久有效</option>
-              </select>
-            </div>
-            <div>
-              <label class="field-label" for="share-link-title">外链标题（可选）</label>
-              <input type="text" id="share-link-title" class="input input-sm" placeholder="默认使用会话标题" />
-            </div>
-          </div>
-          <div style="margin-top:12px;">
-            <label class="field-label" for="share-link-note">外链说明（可选）</label>
-            <input type="text" id="share-link-note" class="input input-sm" placeholder="仅限只读查看已脱敏会话记录" />
-          </div>
-          <details id="share-link-attachments-fold" class="relay-attachments-fold" style="margin-top:12px;">
-            <summary id="share-link-attachments-summary" class="relay-attachments-summary">附带会话产物或本地文件（已自动识别 0 个）</summary>
-            <div class="relay-attachments-body">
-              <div id="share-link-local-artifacts-box" class="local-artifacts-box">
-                <div class="local-artifacts-head">
-                  <div class="row-gap">
-                    <span class="local-artifacts-title">自动识别的当前会话本地产物</span>
-                    <span id="share-link-local-count" class="badge badge-muted">0</span>
-                  </div>
-                  <div class="row-gap">
-                    <button type="button" id="share-link-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
-                    <button type="button" id="share-link-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
-                  </div>
-                </div>
-                <div id="share-link-local-artifacts-list" class="local-artifacts-list">
-                  <div class="muted-meta">正在扫描当前会话关联产物...</div>
-                </div>
-              </div>
-              <div id="share-link-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽外链附带产物">
-                <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
-                <input type="file" id="share-link-files-input" multiple class="is-hidden" />
-              </div>
-              <div id="share-link-staged-list" class="staged-artifact-list"></div>
-            </div>
-          </details>
-          <div class="modal-actions-inline">
-            <button type="button" id="share-link-submit-btn" class="btn btn-primary btn-sm">生成只读分享链接</button>
-          </div>
-          <div id="share-link-created-box" class="share-result-box is-hidden">
-            <div class="field-label">只读外链已生成：</div>
-            <div class="input-with-btn">
-              <input type="text" id="share-link-url-out" class="input input-sm flex-1 mono" readonly />
-              <button type="button" id="share-copy-url-btn" class="btn btn-primary btn-sm">复制链接</button>
-            </div>
-          </div>
-          <div style="margin-top:16px;">
+          <div id="share-existing-links-wrap" class="relay-modal-section is-hidden">
             <div class="field-label">该会话已生成的有效外链</div>
             <div id="share-existing-links-list" class="mini-links-list"></div>
           </div>
         </div>
+
+        <!-- Step 2: Analyze Local Artifacts (Manual Trigger) & Upload -->
+        <div id="share-step-2" class="relay-wizard-step is-hidden">
+          <div id="share-analyze-card" class="relay-analyze-card">
+            <div class="relay-analyze-head">
+              <div>
+                <div class="relay-analyze-title-row">
+                  <span class="relay-analyze-title">本地 Agent 智能识别本轮产物</span>
+                  <span id="share-relay-auto-art-badge" class="badge badge-muted is-hidden"></span>
+                </div>
+                <p class="relay-analyze-desc">点击后以只读模式分析本轮阶段、说明与会话内容，自动勾选关键交付物并填写备注供您确认（不会直接发起流转）。</p>
+              </div>
+            </div>
+            <div id="share-analyze-controls-row" class="relay-analyze-controls">
+              <select id="share-relay-agent-engine" class="input input-sm" aria-label="选择本地 Agent 工具"></select>
+              <button type="button" id="share-analyze-artifacts-btn" class="btn btn-primary btn-sm">⚡ 智能识别本轮产物</button>
+              <button type="button" id="share-relay-agent-login-btn" class="btn btn-ghost btn-xs is-hidden" title="打开本地终端登录所选 Agent">终端登录</button>
+            </div>
+            <div id="share-relay-agent-guide" class="relay-auto-art-guide is-hidden"></div>
+            <div id="share-analyze-progress" class="relay-analyze-progress is-hidden">
+              <div class="relay-analyze-progress-left">
+                <span class="relay-auto-art-spinner" aria-hidden="true"></span>
+                <span id="share-analyze-progress-text" class="muted-meta">正在分析本轮会话与工作区产物...</span>
+              </div>
+              <button type="button" id="share-analyze-abort-btn" class="btn btn-danger-outline btn-xs">停止识别</button>
+            </div>
+            <div id="share-analyze-summary" class="relay-analyze-summary is-hidden"></div>
+          </div>
+
+          <div id="share-local-artifacts-box" class="local-artifacts-box" style="margin-top:12px;">
+            <div class="local-artifacts-head">
+              <div class="row-gap">
+                <span class="local-artifacts-title">本地候选产物（可勾选、修改备注或补充）</span>
+                <span id="share-local-count" class="badge badge-muted">0</span>
+              </div>
+              <div class="row-gap">
+                <button type="button" id="share-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+                <button type="button" id="share-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+              </div>
+            </div>
+            <div id="share-local-artifacts-list" class="local-artifacts-list">
+              <div class="muted-meta">正在扫描当前会话关联产物...</div>
+            </div>
+          </div>
+
+          <div id="share-dropzone" class="artifact-dropzone" style="margin-top:10px;" tabindex="0" role="button" aria-label="选择或拖拽其他本地文件">
+            <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+            <input type="file" id="share-files-input" multiple class="is-hidden" />
+          </div>
+          <div id="share-staged-list" class="staged-artifact-list"></div>
+        </div>
+
+        <!-- Step 3: Org-Tree Recipient Picker (Team MCP Relay only) -->
+        <div id="share-step-3" class="relay-wizard-step is-hidden">
+          <div id="share-selected-recipients-bar" class="recipient-selected-bar">
+            <span class="muted-meta">未指定对象（留空默认全团队可见）</span>
+          </div>
+
+          <div id="share-recent-recipients-wrap" class="recipient-recent-wrap is-hidden"></div>
+
+          <div class="relay-org-toolbar">
+            <input type="search" id="share-recipient-filter" class="input input-sm flex-1" placeholder="搜索同事姓名、邮箱或部门..." />
+            <button type="button" id="share-org-tree-toggle-all-btn" class="btn btn-secondary btn-xs">展开全部</button>
+          </div>
+
+          <div id="share-org-tree" class="org-tree">
+            <div class="muted-meta" style="padding:12px;">加载组织架构与同事列表中...</div>
+          </div>
+
+          <div id="share-step3-summary" class="relay-step3-summary"></div>
+        </div>
       </div>
+
+      <footer id="share-wizard-footer" class="modal-footer relay-wizard-footer">
+        <div class="relay-wizard-footer-left">
+          <button type="button" id="share-wizard-prev-btn" class="btn btn-secondary btn-sm is-hidden">← 上一步</button>
+          <span id="share-wizard-footer-hint" class="muted-meta"></span>
+        </div>
+        <div class="row-gap">
+          <button type="button" id="share-wizard-next-btn" class="btn btn-primary btn-sm">下一步 →</button>
+          <button type="button" id="share-wizard-submit-btn" class="btn btn-primary btn-sm is-hidden">发起团队接力</button>
+        </div>
+      </footer>
     </div>
   </div>
 

@@ -46,6 +46,47 @@
     ops: '发布运维',
   };
 
+  const STAGE_HANDOFF_TEMPLATES = {
+    product: [
+      '本轮已完成需求梳理与方案定稿，现移交进入下一阶段。',
+      '- 已完成：业务目标、核心流程及边界条件已明确',
+      '- 待接力：请结合附带 PRD 与会话上下文推进设计 / 技术评审',
+      '- 重点关注：核心异常流程与权限范围请优先确认',
+    ].join('\n'),
+    design: [
+      '本轮已完成交互流程与视觉设计方案。',
+      '- 已完成：核心页面布局、交互状态与规范说明已输出',
+      '- 待接力：请对照设计稿与附带产物进入开发实现',
+      '- 重点关注：空态/报错态及关键交互细节',
+    ].join('\n'),
+    dev: [
+      '本轮已完成核心功能开发与本地自测。',
+      '- 已完成：主要模块/接口改动与自测验证已收敛',
+      '- 待接力：请重点开展联调、测试回归与边界验收',
+      '- 重点关注：配置变更、数据结构变动及已知限制',
+    ].join('\n'),
+    qa: [
+      '本轮已完成功能验证与缺陷整理。',
+      '- 已完成：主流程与异常场景回归、问题清单已汇总',
+      '- 待接力：请开发排查修复阻塞问题，或推进发布准备',
+      '- 重点关注：高优问题的复现路径与验收标准',
+    ].join('\n'),
+    ops: [
+      '本轮已完成上线部署 / 运维排查与核验。',
+      '- 已完成：变更记录、环境配置与验证结论已整理',
+      '- 待接力：请继续跟进线上监控观察或后续优化项',
+      '- 重点关注：回滚预案、关键环境变量与告警指标',
+    ].join('\n'),
+    general: [
+      '本轮已完成阶段性调研与处理，现将完整上下文移交继续推进。',
+      '- 已完成：当前进展与排查结论见会话记录及附带产物',
+      '- 待接力：请基于本轮上下文继续执行下一步工作',
+      '- 重点关注：未决事项与阻塞点请优先核对',
+    ].join('\n'),
+  };
+
+  const RECENT_RELAY_USERS_KEY = 'agentflow_recent_relay_users';
+
   function formatLocalYMD(dt) {
     const y = dt.getFullYear();
     const m = String(dt.getMonth() + 1).padStart(2, '0');
@@ -128,6 +169,8 @@
       colleagues: null,
     },
     shareModal: {
+      step: 1, // 1 | 2 | 3
+      mode: 'relay', // 'relay' | 'link'
       pickerMode: false,
       pickerQuery: '',
       pickerSessions: [],
@@ -151,16 +194,18 @@
       selectedUserIds: new Set(),
       selectedDeptIds: new Set(),
       recipientQuery: '',
+      expandedDeptIds: new Set(),
+      orgTreeInitDone: false,
       titleEdited: false,
-      linkTitleEdited: false,
+      noteEditedByUser: false,
       localArtifacts: [],
-      selectedRelayPaths: new Map(),
-      selectedLinkPaths: new Map(),
-      relayFiles: [],
-      linkFiles: [],
-      autoArtifactsEnabled: false,
-      autoArtifactsEngine: '',
-      autoArtifactsJob: null,
+      selectedPaths: new Map(),
+      stagedFiles: [],
+      analyzeEngine: '',
+      analyzeJob: null,
+      analyzeSummary: '',
+      analyzeError: '',
+      submitting: false,
     },
     deleteModal: {
       sessionIds: [],
@@ -659,6 +704,26 @@
         payload = {};
       }
       handleAppUpdateProgress(payload);
+    });
+
+    es.addEventListener('relay_analyze_progress', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      handleRelayAnalyzeProgress(payload);
+    });
+
+    es.addEventListener('relay_analyze_done', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      handleRelayAnalyzeDone(payload);
     });
 
     es.addEventListener('relay_artifacts_progress', (ev) => {
@@ -3956,9 +4021,10 @@
     listEl.innerHTML = list
       .map((item, idx) => {
         const checked = !item.too_large && selectedMap.has(item.path);
-        const noteVal = checked ? selectedMap.get(item.path)?.note || '' : '';
+        const noteVal = checked ? selectedMap.get(item.path)?.note || item.ai_note || '' : '';
         const srcCls = item.source === 'session_artifact' ? 'badge-source-artifact' : 'badge-source-touched';
         const srcLabel = item.source_label || (item.source === 'session_artifact' ? '会话产物' : '变更文件');
+        const aiBadgeHtml = item.ai_recommended ? '<span class="badge badge-ai-rec">AI 推荐</span>' : '';
         return `
           <div class="local-artifact-row ${checked ? 'is-selected' : ''}" data-local-art-idx="${idx}">
             <label class="local-artifact-main">
@@ -3966,6 +4032,7 @@
                 <input type="checkbox" class="local-artifact-cb" data-local-art-idx="${idx}" ${checked ? 'checked' : ''} ${item.too_large ? 'disabled' : ''} />
                 <div class="local-artifact-info">
                   <div class="local-artifact-name-line">
+                    ${aiBadgeHtml}
                     <span class="badge ${srcCls}">${escapeHtml(srcLabel)}</span>
                     <span class="local-artifact-name">${escapeHtml(item.name)}</span>
                   </div>
@@ -3993,7 +4060,8 @@
         const item = list[idx];
         if (!item || item.too_large) return;
         if (cb.checked) {
-          selectedMap.set(item.path, { item, note: selectedMap.get(item.path)?.note || '' });
+          const prevNote = selectedMap.get(item.path)?.note;
+          selectedMap.set(item.path, { item, note: prevNote !== undefined ? prevNote : item.ai_note || '' });
         } else {
           selectedMap.delete(item.path);
         }
@@ -5141,7 +5209,7 @@
     renderShareAttachedSummary();
   }
 
-  function setShareModalStage(stage) {
+  function setShareModalStage(stage, { forceTemplate = false } = {}) {
     const val = STAGE_LABELS[stage] ? stage : 'general';
     state.shareModal.stage = val;
     const sel = qs('share-relay-stage');
@@ -5149,23 +5217,132 @@
     document.querySelectorAll('#share-relay-stage-pills [data-stage]').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.stage === val);
     });
+
+    const noteEl = qs('share-relay-note');
+    if (noteEl && (forceTemplate || !state.shareModal.noteEditedByUser)) {
+      noteEl.value = STAGE_HANDOFF_TEMPLATES[val] || STAGE_HANDOFF_TEMPLATES.general;
+      if (forceTemplate) {
+        state.shareModal.noteEditedByUser = false;
+      }
+    }
+    const tplBtn = qs('share-apply-stage-template-btn');
+    if (tplBtn) {
+      const stageName = STAGE_LABELS[val] || '当前阶段';
+      tplBtn.textContent = state.shareModal.noteEditedByUser
+        ? `应用「${stageName}」预设模板`
+        : `重置为「${stageName}」模板`;
+    }
+  }
+
+  function setShareModalMode(mode) {
+    const m = mode === 'link' ? 'link' : 'relay';
+    state.shareModal.mode = m;
+    document.querySelectorAll('#share-mode-cards [data-share-mode]').forEach((btn) => {
+      const active = btn.dataset.shareMode === m;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    qs('share-link-expiry-wrap')?.classList.toggle('is-hidden', m !== 'link');
+    qs('share-existing-links-wrap')?.classList.toggle('is-hidden', m !== 'link');
+    qs('share-wizard-step3-sep')?.classList.toggle('is-hidden', m === 'link');
+    qs('share-wizard-step3-pill')?.classList.toggle('is-hidden', m === 'link');
+    if (m === 'link' && state.shareModal.step === 3) {
+      state.shareModal.step = 2;
+    }
+    renderShareWizardStep();
+  }
+
+  function getSelectedArtifactsCount() {
+    return state.shareModal.selectedPaths.size + (state.shareModal.stagedFiles || []).length;
   }
 
   function updateShareAttachmentsSummary() {
-    const totalFound = (state.shareModal.localArtifacts || []).length;
-    const relaySelected =
-      state.shareModal.selectedRelayPaths.size + (state.shareModal.relayFiles || []).length;
-    const linkSelected =
-      state.shareModal.selectedLinkPaths.size + (state.shareModal.linkFiles || []).length;
+    renderShareWizardFooter();
+  }
 
-    const relaySum = qs('share-relay-attachments-summary');
-    if (relaySum) {
-      relaySum.textContent = `附带会话产物或本地文件（已自动识别 ${totalFound} 个${relaySelected > 0 ? ` · 已选 ${relaySelected}` : ''}）`;
+  function validateShareStep1() {
+    if (
+      state.shareModal.pickerMode &&
+      !state.shareModal.sessionId &&
+      (!state.shareModal.sessionIds || state.shareModal.sessionIds.length === 0)
+    ) {
+      showToast('请先选择要接力的项目或会话', 'error');
+      return false;
     }
-    const linkSum = qs('share-link-attachments-summary');
-    if (linkSum) {
-      linkSum.textContent = `附带会话产物或本地文件（已自动识别 ${totalFound} 个${linkSelected > 0 ? ` · 已选 ${linkSelected}` : ''}）`;
+    return true;
+  }
+
+  function renderShareWizardFooter() {
+    const step = state.shareModal.step || 1;
+    const mode = state.shareModal.mode || 'relay';
+    const maxStep = mode === 'link' ? 2 : 3;
+
+    const prevBtn = qs('share-wizard-prev-btn');
+    const nextBtn = qs('share-wizard-next-btn');
+    const submitBtn = qs('share-wizard-submit-btn');
+    const hintEl = qs('share-wizard-footer-hint');
+
+    if (prevBtn) prevBtn.classList.toggle('is-hidden', step <= 1);
+    if (nextBtn) nextBtn.classList.toggle('is-hidden', step >= maxStep);
+    if (submitBtn) {
+      submitBtn.classList.toggle('is-hidden', step < maxStep);
+      if (!state.shareModal.submitting) {
+        submitBtn.textContent = mode === 'link' ? '生成只读分享链接' : '发起团队接力';
+      }
     }
+
+    if (hintEl) {
+      if (step === 1) {
+        const pickedCount = (state.shareModal.sessionIds || []).length;
+        hintEl.textContent =
+          pickedCount > 0
+            ? `已关联 ${pickedCount} 个会话 · ${STAGE_LABELS[state.shareModal.stage] || '通用协作'}`
+            : '请先选择要接力的会话或项目';
+      } else if (step === 2) {
+        const artCount = getSelectedArtifactsCount();
+        hintEl.textContent = artCount > 0 ? `已选 ${artCount} 个本轮产物随流转上传` : '无附件可直接进入下一步';
+      } else {
+        const deptCount = state.shareModal.selectedDeptIds.size;
+        const userCount = state.shareModal.selectedUserIds.size;
+        if (deptCount === 0 && userCount === 0) {
+          hintEl.textContent = '未指定人员（默认全团队可见）';
+        } else {
+          const parts = [];
+          if (deptCount > 0) parts.push(`${deptCount} 个部门`);
+          if (userCount > 0) parts.push(`${userCount} 位同事`);
+          hintEl.textContent = `已选接收方：${parts.join('、')}`;
+        }
+      }
+    }
+  }
+
+  function renderShareWizardStep() {
+    const mode = state.shareModal.mode || 'relay';
+    const maxStep = mode === 'link' ? 2 : 3;
+    const step = Math.max(1, Math.min(maxStep, Number(state.shareModal.step || 1)));
+    state.shareModal.step = step;
+
+    [1, 2, 3].forEach((n) => {
+      qs(`share-step-${n}`)?.classList.toggle('is-hidden', n !== step);
+    });
+
+    document.querySelectorAll('#share-wizard-stepper [data-wizard-step]').forEach((pill) => {
+      const n = Number(pill.dataset.wizardStep);
+      pill.classList.toggle('is-active', n === step);
+      pill.classList.toggle('is-done', n < step);
+    });
+
+    if (step === 2) {
+      renderShareAnalyzeCard();
+      renderShareAnalyzeProgress();
+    } else if (step === 3 && mode === 'relay') {
+      renderModalRecipientTree();
+      renderShareStep3Summary();
+    }
+
+    renderShareWizardFooter();
+    const modalBody = document.querySelector('#share-modal-backdrop .modal-body');
+    if (modalBody) modalBody.scrollTop = 0;
   }
 
   function renderShareSessionPicker() {
@@ -5354,15 +5531,13 @@
       if (!state.shareModal.titleEdited && qs('share-relay-title')) {
         qs('share-relay-title').value = '';
       }
-      if (!state.shareModal.linkTitleEdited && qs('share-link-title')) {
-        qs('share-link-title').value = '';
-      }
       if (qs('share-modal-subtitle')) {
         qs('share-modal-subtitle').textContent = '从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）';
       }
       renderShareSessionPicker();
       const box = qs('share-existing-links-list');
       if (box) box.innerHTML = '<span class="muted-meta">请先选择一个项目或会话查看有效外链。</span>';
+      renderShareWizardFooter();
       loadModalLocalArtifacts();
       return;
     }
@@ -5394,9 +5569,6 @@
     if (!state.shareModal.titleEdited && qs('share-relay-title')) {
       qs('share-relay-title').value = autoTitle;
     }
-    if (!state.shareModal.linkTitleEdited && qs('share-link-title')) {
-      qs('share-link-title').value = autoTitle;
-    }
     if (qs('share-modal-subtitle')) {
       qs('share-modal-subtitle').textContent =
         state.shareModal.shareScope === 'project'
@@ -5405,6 +5577,7 @@
     }
 
     renderShareSessionPicker();
+    renderShareWizardFooter();
     const remoteIds = picked.filter((s) => s.hasRemote && s.session_id).map((s) => s.session_id);
     if (remoteIds.length > 0) {
       loadExistingSessionLinks(remoteIds[0], remoteIds);
@@ -5427,45 +5600,47 @@
     state.shareModal.filesTouched = Array.isArray(cfg.filesTouched) ? cfg.filesTouched.slice() : [];
   }
 
-  function renderModalLocalArtifactsLists() {
-    renderLocalArtifactCandidates({
-      listId: 'share-relay-local-artifacts-list',
-      countId: 'share-relay-local-count',
-      selectAllBtnId: 'share-relay-local-select-all-btn',
-      items: state.shareModal.localArtifacts,
-      selectedMap: state.shareModal.selectedRelayPaths,
-      onChange: updateShareAttachmentsSummary,
+  function sortLocalArtifactsForDisplay(items) {
+    const list = Array.isArray(items) ? items.slice() : [];
+    list.sort((a, b) => {
+      const ai = a.ai_recommended ? 0 : 1;
+      const bi = b.ai_recommended ? 0 : 1;
+      if (ai !== bi) return ai - bi;
+      return 0;
     });
+    return list;
+  }
+
+  function renderModalLocalArtifactsLists() {
+    state.shareModal.localArtifacts = sortLocalArtifactsForDisplay(state.shareModal.localArtifacts);
     renderLocalArtifactCandidates({
-      listId: 'share-link-local-artifacts-list',
-      countId: 'share-link-local-count',
-      selectAllBtnId: 'share-link-local-select-all-btn',
+      listId: 'share-local-artifacts-list',
+      countId: 'share-local-count',
+      selectAllBtnId: 'share-local-select-all-btn',
       items: state.shareModal.localArtifacts,
-      selectedMap: state.shareModal.selectedLinkPaths,
+      selectedMap: state.shareModal.selectedPaths,
       onChange: updateShareAttachmentsSummary,
     });
     updateShareAttachmentsSummary();
   }
 
   async function loadModalLocalArtifacts() {
-    const relayListEl = qs('share-relay-local-artifacts-list');
-    const linkListEl = qs('share-link-local-artifacts-list');
+    const listEl = qs('share-local-artifacts-list');
     if (
       state.shareModal.pickerMode &&
       !state.shareModal.sessionId &&
       (!state.shareModal.sessionIds || state.shareModal.sessionIds.length === 0)
     ) {
       state.shareModal.localArtifacts = [];
-      if (relayListEl) relayListEl.innerHTML = '<div class="muted-meta">请先在上方选择一个会话以扫描本地产物。</div>';
-      if (linkListEl) linkListEl.innerHTML = '<div class="muted-meta">请先在上方选择一个会话以扫描本地产物。</div>';
-      if (qs('share-relay-local-count')) qs('share-relay-local-count').textContent = '0';
-      if (qs('share-link-local-count')) qs('share-link-local-count').textContent = '0';
+      if (listEl) listEl.innerHTML = '<div class="muted-meta">请先在第一步选择一个会话以扫描本地产物。</div>';
+      if (qs('share-local-count')) qs('share-local-count').textContent = '0';
+      const btn = qs('share-local-select-all-btn');
+      if (btn) btn.disabled = true;
       updateShareAttachmentsSummary();
       return;
     }
 
-    if (relayListEl) relayListEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
-    if (linkListEl) linkListEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
+    if (listEl) listEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
     try {
       const res = await apiFetch('/api/local/sessions/artifacts', {
         method: 'POST',
@@ -5475,25 +5650,29 @@
           files_touched: state.shareModal.filesTouched,
         },
       });
-      const items = Array.isArray(res.items) ? res.items : [];
+      const prevRecs = new Map();
+      for (const prev of state.shareModal.localArtifacts || []) {
+        if (prev.ai_recommended) prevRecs.set(prev.path, prev);
+      }
+      const items = (Array.isArray(res.items) ? res.items : []).map((it) => {
+        const rec = prevRecs.get(it.path);
+        return rec ? { ...it, ai_recommended: true, ai_note: rec.ai_note || '' } : it;
+      });
+      const existingPaths = new Set(items.map((it) => it.path));
+      for (const [p, rec] of prevRecs.entries()) {
+        if (!existingPaths.has(p)) items.unshift(rec);
+      }
       state.shareModal.localArtifacts = items;
       const validPaths = new Set(items.filter((it) => !it.too_large).map((it) => it.path));
-      for (const k of Array.from(state.shareModal.selectedRelayPaths.keys())) {
-        if (!validPaths.has(k)) state.shareModal.selectedRelayPaths.delete(k);
-      }
-      for (const k of Array.from(state.shareModal.selectedLinkPaths.keys())) {
-        if (!validPaths.has(k)) state.shareModal.selectedLinkPaths.delete(k);
+      for (const k of Array.from(state.shareModal.selectedPaths.keys())) {
+        if (!validPaths.has(k)) state.shareModal.selectedPaths.delete(k);
       }
       renderModalLocalArtifactsLists();
     } catch (err) {
       state.shareModal.localArtifacts = [];
-      const errHtml = `<div class="muted-meta">扫描本地产物失败：${escapeHtml(err.message)}</div>`;
-      if (relayListEl) relayListEl.innerHTML = errHtml;
-      if (linkListEl) linkListEl.innerHTML = errHtml;
-      const rBtn = qs('share-relay-local-select-all-btn');
-      const lBtn = qs('share-link-local-select-all-btn');
-      if (rBtn) rBtn.disabled = true;
-      if (lBtn) lBtn.disabled = true;
+      if (listEl) listEl.innerHTML = `<div class="muted-meta">扫描本地产物失败：${escapeHtml(err.message)}</div>`;
+      const btn = qs('share-local-select-all-btn');
+      if (btn) btn.disabled = true;
       updateShareAttachmentsSummary();
     }
   }
@@ -5565,14 +5744,14 @@
     const unconnectedAvailableEngines = engines.filter((e) => e.available && !e.hook_installed);
 
     let desiredId = String(
-      state.shareModal.autoArtifactsEngine ||
+      state.shareModal.analyzeEngine ||
         state.assistant.config?.relay_auto_analyze_engine ||
         state.assistant.selectedEngine ||
         state.assistant.config?.default_engine ||
         ''
     ).trim();
     let selectedEngine = engines.find((e) => e.id === desiredId) || null;
-    if (!selectedEngine || (!selectedEngine.available && availableEngines.length > 0 && !state.shareModal.autoArtifactsEngine)) {
+    if (!selectedEngine || (!selectedEngine.available && availableEngines.length > 0 && !state.shareModal.analyzeEngine)) {
       const pickedId = pickPreferredAssistantEngine(engines, desiredId);
       selectedEngine = engines.find((e) => e.id === pickedId) || engines[0] || null;
     }
@@ -5604,19 +5783,14 @@
     };
   }
 
-  async function persistRelayAutoArtifactPreference() {
-    const enabled = Boolean(state.shareModal.autoArtifactsEnabled);
-    const engine = String(state.shareModal.autoArtifactsEngine || '').trim();
+  async function persistRelayAnalyzeEnginePreference() {
+    const engine = String(state.shareModal.analyzeEngine || '').trim();
     if (!state.assistant.config) state.assistant.config = {};
-    state.assistant.config.relay_auto_analyze_artifacts = enabled;
     state.assistant.config.relay_auto_analyze_engine = engine;
     try {
       const res = await apiFetch('/api/local/assistant/config', {
         method: 'PUT',
-        body: {
-          relay_auto_analyze_artifacts: enabled,
-          relay_auto_analyze_engine: engine,
-        },
+        body: { relay_auto_analyze_engine: engine },
       });
       if (res?.config) {
         state.assistant.config = res.config;
@@ -5626,62 +5800,49 @@
     }
   }
 
-  function renderShareRelayAutoArtifactsCard() {
-    const card = qs('share-relay-auto-art-card');
-    const toggle = qs('share-relay-auto-art-toggle');
+  function renderShareAnalyzeCard() {
+    const card = qs('share-analyze-card');
     const badge = qs('share-relay-auto-art-badge');
-    const body = qs('share-relay-auto-art-body');
-    const engRow = qs('share-relay-agent-engine-row');
     const engSel = qs('share-relay-agent-engine');
+    const analyzeBtn = qs('share-analyze-artifacts-btn');
     const loginBtn = qs('share-relay-agent-login-btn');
     const guide = qs('share-relay-agent-guide');
-    if (!card || !toggle || !body) return;
-
-    const enabled = Boolean(state.shareModal.autoArtifactsEnabled);
-    toggle.checked = enabled;
-    body.classList.toggle('is-hidden', !enabled);
+    if (!card) return;
 
     const info = getRelayAgentReadiness();
     const needsAttention =
-      enabled &&
-      (info.readiness === 'not_connected' ||
-        info.readiness === 'hooked_no_cli' ||
-        info.readiness === 'cli_unconnected' ||
-        info.readiness === 'selected_not_installed');
+      info.readiness === 'not_connected' ||
+      info.readiness === 'hooked_no_cli' ||
+      info.readiness === 'cli_unconnected' ||
+      info.readiness === 'selected_not_installed';
 
-    card.classList.toggle('is-enabled', enabled && !needsAttention);
+    card.classList.toggle('is-ready', info.readiness === 'ready');
     card.classList.toggle('is-warning', needsAttention);
 
     if (badge) {
-      if (!enabled) {
-        badge.classList.add('is-hidden');
+      badge.classList.remove('is-hidden');
+      if (info.readiness === 'loading') {
+        badge.className = 'badge badge-muted';
+        badge.textContent = '检测本地工具中...';
+      } else if (info.readiness === 'ready') {
+        badge.className = 'badge badge-success';
+        badge.textContent = `✓ ${info.selectedEngine?.name || '本地 Agent'} 已连接`;
+      } else if (info.readiness === 'cli_unconnected') {
+        badge.className = 'badge badge-warn';
+        badge.textContent = '未连接 AgentFlow';
+      } else if (info.readiness === 'hooked_no_cli' || info.readiness === 'selected_not_installed') {
+        badge.className = 'badge badge-warn';
+        badge.textContent = 'CLI 未就绪';
       } else {
-        badge.classList.remove('is-hidden');
-        if (info.readiness === 'loading') {
-          badge.className = 'badge badge-muted';
-          badge.textContent = '检测本地工具中...';
-        } else if (info.readiness === 'ready') {
-          badge.className = 'badge badge-success';
-          badge.textContent = `✓ ${info.selectedEngine?.name || '本地 Agent'} 已连接`;
-        } else if (info.readiness === 'cli_unconnected') {
-          badge.className = 'badge badge-warn';
-          badge.textContent = '未连接 AgentFlow';
-        } else if (info.readiness === 'hooked_no_cli' || info.readiness === 'selected_not_installed') {
-          badge.className = 'badge badge-warn';
-          badge.textContent = 'CLI 未就绪';
-        } else {
-          badge.className = 'badge badge-danger';
-          badge.textContent = '未连接本地 Agent';
-        }
+        badge.className = 'badge badge-danger';
+        badge.textContent = '未连接本地 Agent';
       }
     }
 
-    if (!enabled) return;
-
     if (engSel && info.engines.length > 0) {
       const selectedId = info.selectedEngine?.id || '';
-      if (selectedId && !state.shareModal.autoArtifactsEngine) {
-        state.shareModal.autoArtifactsEngine = selectedId;
+      if (selectedId && !state.shareModal.analyzeEngine) {
+        state.shareModal.analyzeEngine = selectedId;
       }
       engSel.innerHTML = info.engines
         .map((eng) => {
@@ -5696,9 +5857,15 @@
           return `<option value="${escapeHtml(eng.id)}"${sel}>${escapeHtml(eng.name)} (${escapeHtml(eng.command)} · ${statusTag})</option>`;
         })
         .join('');
+      engSel.classList.toggle('is-hidden', info.availableEngines.length === 0);
+    } else if (engSel) {
+      engSel.classList.add('is-hidden');
     }
-    if (engRow) {
-      engRow.classList.toggle('is-hidden', info.availableEngines.length === 0);
+
+    const running = state.shareModal.analyzeJob?.status === 'running';
+    if (analyzeBtn) {
+      analyzeBtn.disabled = running;
+      analyzeBtn.textContent = running ? '正在智能识别...' : '⚡ 智能识别本轮产物';
     }
     if (loginBtn) {
       const canLogin = Boolean(info.selectedEngine && info.selectedEngine.available);
@@ -5710,11 +5877,10 @@
 
     if (!guide) return;
     if (info.readiness === 'loading') {
-      guide.innerHTML = `<div class="muted-meta">正在检测本地已安装与已连接的 Agent 工具...</div>`;
+      guide.innerHTML = '<div class="muted-meta">正在检测本地已安装与已连接的 Agent 工具...</div>';
       guide.classList.remove('is-hidden');
       return;
     }
-
     if (info.readiness === 'ready') {
       guide.innerHTML = '';
       guide.classList.add('is-hidden');
@@ -5730,7 +5896,7 @@
           : cur?.id || '';
       guide.innerHTML = `
         <div class="relay-auto-art-guide-title">本地检测到 ${escapeHtml(cur?.name || 'AI 工具')}，但尚未与 AgentFlow 建立工具连接</div>
-        <div>建议先一键连接本地 Agent 工具以完整关联会话上下文（或直接前往「设置」管理连接）。</div>
+        <div>建议先一键连接本地 Agent 工具以完整关联会话上下文（点击上方按钮仍可尝试识别，或先连接后使用）。</div>
         <div class="relay-auto-art-guide-actions">
           ${canQuickConnect ? `<button type="button" class="btn btn-primary btn-xs" data-relay-connect-hooks="${escapeHtml(quickTargetIds)}">一键连接本地工具</button>` : ''}
           <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置连接</button>
@@ -5763,7 +5929,7 @@
       const cmds = info.connectedOnlyEngines.map((e) => e.command).join(' / ');
       guide.innerHTML = `
         <div class="relay-auto-art-guide-title">已连接 ${escapeHtml(names)}，但未检测到可执行的本地 CLI（${escapeHtml(cmds)}）</div>
-        <div>自动分析本轮产物需要调用本地 Agent CLI 工具，请先按指引启用 CLI 命令后再试。</div>
+        <div>智能识别本轮产物需要调用本地 Agent CLI 工具，请先按指引启用 CLI 命令后再试。</div>
         <div class="relay-auto-art-guide-actions">
           <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(firstHooked?.id || '')}">查看 CLI 启用引导</button>
           <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置管理</button>
@@ -5774,12 +5940,11 @@
       return;
     }
 
-    // not_connected: no local CLI available and no connected agent tool
     const pendingNames = info.pendingHookTargets.map((item) => agentLabel(item.target)).join('、');
     const pendingTargetIds = info.pendingHookTargets.map((item) => item.target).join(',');
     guide.innerHTML = `
       <div class="relay-auto-art-guide-title">本地尚未连接可用的 Agent 工具</div>
-      <div>需安装并连接至少一款本地 AI CLI 工具（Claude Code / Codex / Antigravity / Cursor / CodeBuddy），才可通过本地 Agent 分析并自动上传本轮移交产物。${pendingNames ? `（已检测到 ${escapeHtml(pendingNames)}，可先连接）` : ''}</div>
+      <div>需安装并连接至少一款本地 AI CLI 工具（Claude Code / Codex / Antigravity / Cursor / CodeBuddy），才可使用智能识别本轮产物；也可直接下方手动选择或拖拽文件上传。${pendingNames ? `（已检测到 ${escapeHtml(pendingNames)}，可先连接）` : ''}</div>
       <div class="relay-auto-art-guide-actions">
         <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(info.engines[0]?.id || '')}">连接 / 安装本地 Agent</button>
         ${pendingTargetIds ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-connect-hooks="${escapeHtml(pendingTargetIds)}">一键连接已检测工具</button>` : ''}
@@ -5790,122 +5955,165 @@
     guide.classList.remove('is-hidden');
   }
 
-  function renderShareRelayAutoArtifactsProgress() {
-    const box = qs('share-relay-auto-art-progress');
-    const titleEl = qs('share-relay-auto-art-progress-title');
-    const engEl = qs('share-relay-auto-art-progress-engine');
-    const detailEl = qs('share-relay-auto-art-progress-detail');
-    const bgBtn = qs('share-relay-auto-art-bg-btn');
-    const retryBtn = qs('share-relay-auto-art-retry-btn');
-    const abortBtn = qs('share-relay-auto-art-abort-btn');
-    const submitBtn = qs('share-relay-submit-btn');
-    if (!box) return;
+  function renderShareAnalyzeProgress() {
+    const progEl = qs('share-analyze-progress');
+    const progText = qs('share-analyze-progress-text');
+    const sumEl = qs('share-analyze-summary');
+    const job = state.shareModal.analyzeJob;
 
-    const job = state.shareModal.autoArtifactsJob;
-    if (submitBtn) {
-      submitBtn.classList.toggle('is-hidden', Boolean(job));
-    }
-    if (!job) {
-      box.classList.add('is-hidden');
-      box.classList.remove('is-error', 'is-done');
-      return;
-    }
-
-    box.classList.remove('is-hidden');
-    const isErr = job.status === 'error' || job.status === 'aborted';
-    const isDone = job.status === 'done';
-    box.classList.toggle('is-error', isErr);
-    box.classList.toggle('is-done', isDone);
-
-    if (titleEl) {
-      if (job.status === 'error') {
-        titleEl.textContent = '接力已创建，但本地 Agent 自动分析产物失败';
-      } else if (job.status === 'aborted') {
-        titleEl.textContent = '接力已创建，已停止本地 Agent 产物分析';
-      } else if (job.phase === 'uploading') {
-        titleEl.textContent = '接力已创建，正在自动上传识别到的本轮产物...';
-      } else if (job.phase === 'analyzing') {
-        titleEl.textContent = '接力已创建，正在通过本地 Agent 分析本轮移交产物...';
-      } else {
-        titleEl.textContent = '接力已创建，正在准备本轮上下文与候选文件...';
+    if (progEl) {
+      const running = job?.status === 'running';
+      progEl.classList.toggle('is-hidden', !running);
+      if (running && progText) {
+        progText.textContent = job.message || '正在分析本轮会话与工作区产物...';
       }
     }
-    if (engEl) {
-      engEl.textContent = job.engineName || job.engine || '本地 Agent';
-    }
-    if (detailEl) {
-      detailEl.textContent = job.detail || '正在处理中...';
-    }
-    if (bgBtn) {
-      bgBtn.textContent = isErr ? '直接查看接力' : '后台继续并查看接力';
-    }
-    if (retryBtn) {
-      retryBtn.classList.toggle('is-hidden', !isErr);
-    }
-    if (abortBtn) {
-      abortBtn.classList.toggle('is-hidden', isErr || isDone);
+
+    if (sumEl) {
+      if (job?.status === 'running') {
+        sumEl.classList.add('is-hidden');
+      } else if (state.shareModal.analyzeError) {
+        sumEl.className = 'relay-analyze-summary is-error';
+        sumEl.textContent = state.shareModal.analyzeError;
+        sumEl.classList.remove('is-hidden');
+      } else if (state.shareModal.analyzeSummary) {
+        sumEl.className = 'relay-analyze-summary';
+        sumEl.textContent = state.shareModal.analyzeSummary;
+        sumEl.classList.remove('is-hidden');
+      } else {
+        sumEl.classList.add('is-hidden');
+      }
     }
   }
 
-  async function startRelayAutoArtifactsJob(shareId, payload, opts = {}) {
-    const trackInModal = opts.trackInModal !== false && isShareModalOpen();
-    const body = { ...payload, share_id: shareId };
+  async function startRelayAnalyzePreview() {
+    if (!validateShareStep1()) return;
+    if ((state.assistant.engines || []).length === 0) {
+      await loadAssistantStatus(false);
+    }
+    const info = getRelayAgentReadiness();
+    if (!info.selectedEngine || !info.selectedEngine.available) {
+      openEngineInstallModal(
+        info.selectedEngine || info.connectedOnlyEngines[0] || info.engines[0] || '',
+        { action: 'relay_analyze_preview' }
+      );
+      return;
+    }
+
+    state.shareModal.analyzeError = '';
+    state.shareModal.analyzeSummary = '';
+    const engineId = info.selectedEngine.id;
     try {
-      const res = await apiFetch('/api/local/remote/shares/auto-artifacts', {
+      const res = await apiFetch('/api/local/relay/analyze-artifacts', {
         method: 'POST',
-        body,
+        body: {
+          session_id: state.shareModal.sessionId,
+          session_ids: state.shareModal.sessionIds,
+          workspace_path: state.shareModal.workspacePath,
+          files_touched: state.shareModal.filesTouched,
+          stage: state.shareModal.stage || 'general',
+          title: (qs('share-relay-title')?.value || '').trim(),
+          handoff_note: (qs('share-relay-note')?.value || '').trim(),
+          mode: state.shareModal.mode || 'relay',
+          engine: engineId,
+        },
       });
-      const job = {
+      state.shareModal.analyzeJob = {
         jobId: res.job_id || '',
-        shareId,
-        engine: res.engine || body.engine || '',
-        engineName: res.engine_name || agentLabel(res.engine || body.engine || ''),
-        stageVal: opts.stageVal || body.stage || 'general',
-        manualUploadedCount: Number(opts.manualUploadedCount || 0),
-        payload: body,
+        engine: res.engine || engineId,
+        engineName: res.engine_name || info.selectedEngine.name,
         status: 'running',
-        phase: 'collecting',
-        detail: `已启动 ${res.engine_name || '本地 Agent'}，正在收集会话上下文与候选文件...`,
-        shortLabel: 'Agent 分析产物中...',
+        message: `已启动 ${res.engine_name || info.selectedEngine.name}，正在收集会话上下文与候选文件...`,
       };
-      state.relay.autoArtifactJobs.set(shareId, job);
-      if (trackInModal) {
-        state.shareModal.autoArtifactsJob = job;
-        renderShareRelayAutoArtifactsProgress();
-      }
-      if (state.activeTab === 'relay') {
-        renderRelayList();
-      }
-      return job;
+      renderShareAnalyzeCard();
+      renderShareAnalyzeProgress();
     } catch (err) {
       if (err?.data?.code === 'engine_not_installed') {
-        openEngineInstallModal(err.data.engine || body.engine, {
-          action: 'relay_auto_artifacts',
-          shareId,
-          payload: body,
-          stageVal: opts.stageVal || body.stage || 'general',
-          manualUploadedCount: Number(opts.manualUploadedCount || 0),
-        });
-        return null;
+        openEngineInstallModal(err.data.engine || engineId, { action: 'relay_analyze_preview' });
+        return;
       }
-      if (trackInModal) {
-        state.shareModal.autoArtifactsJob = {
-          jobId: '',
-          shareId,
-          engine: body.engine || '',
-          engineName: agentLabel(body.engine || ''),
-          stageVal: opts.stageVal || body.stage || 'general',
-          manualUploadedCount: Number(opts.manualUploadedCount || 0),
-          payload: body,
-          status: 'error',
-          phase: 'error',
-          detail: err.message || '启动本地 Agent 分析失败',
-        };
-        renderShareRelayAutoArtifactsProgress();
-      }
-      showToast(`接力已创建，但启动本地 Agent 分析失败: ${err.message}`, 'error');
-      return null;
+      state.shareModal.analyzeJob = null;
+      state.shareModal.analyzeError = `启动智能识别失败：${err.message}`;
+      renderShareAnalyzeCard();
+      renderShareAnalyzeProgress();
+      showToast(`启动智能识别失败: ${err.message}`, 'error');
     }
+  }
+
+  function handleRelayAnalyzeProgress(payload) {
+    const job = state.shareModal.analyzeJob;
+    if (!job || (payload?.job_id && job.jobId && payload.job_id !== job.jobId)) return;
+    job.message = String(payload.message || job.message || '正在分析本轮移交产物...');
+    renderShareAnalyzeProgress();
+  }
+
+  function handleRelayAnalyzeDone(payload) {
+    const job = state.shareModal.analyzeJob;
+    if (!job || (payload?.job_id && job.jobId && payload.job_id !== job.jobId)) return;
+
+    const status = String(payload.status || 'done');
+    state.shareModal.analyzeJob = null;
+
+    if (status === 'aborted') {
+      state.shareModal.analyzeError = '';
+      state.shareModal.analyzeSummary = '已停止本地 Agent 智能识别，您可手动勾选或拖拽上传产物。';
+      renderShareAnalyzeCard();
+      renderShareAnalyzeProgress();
+      return;
+    }
+
+    if (status === 'error') {
+      const errMsg = String(payload.error || '本地 Agent 识别产物失败');
+      state.shareModal.analyzeError = `识别失败：${errMsg}`;
+      renderShareAnalyzeCard();
+      renderShareAnalyzeProgress();
+      showToast(`产物智能识别失败：${errMsg}`, 'error');
+      if (payload.auth_required || looksLikeEngineAuthError(errMsg)) {
+        openEngineLoginModal(payload.engine || job.engine || state.assistant.selectedEngine, {
+          errorDetail: errMsg,
+          pendingAction: { action: 'relay_analyze_preview' },
+        });
+      }
+      return;
+    }
+
+    // status === 'done' -> merge recommended items & pre-check them for review
+    const recommended = Array.isArray(payload.recommended) ? payload.recommended : [];
+    const byPath = new Map();
+    for (const item of state.shareModal.localArtifacts || []) {
+      byPath.set(item.path, { ...item, ai_recommended: false });
+    }
+    for (const rec of recommended) {
+      const prev = byPath.get(rec.path) || {};
+      const merged = {
+        ...prev,
+        ...rec,
+        ai_recommended: true,
+        ai_note: rec.note || prev.ai_note || '',
+      };
+      byPath.set(rec.path, merged);
+      const prevCheckedNote = state.shareModal.selectedPaths.get(rec.path)?.note;
+      state.shareModal.selectedPaths.set(rec.path, {
+        item: merged,
+        note: rec.note || prevCheckedNote || '',
+      });
+    }
+
+    state.shareModal.localArtifacts = Array.from(byPath.values());
+    renderModalLocalArtifactsLists();
+
+    if (recommended.length > 0) {
+      state.shareModal.analyzeSummary = `${payload.summary ? `${payload.summary} · ` : ''}已为您勾选 ${recommended.length} 个推荐产物并生成备注，请核对或微调。`;
+      showToast(`已识别并自动勾选 ${recommended.length} 个本轮产物`, 'success');
+    } else {
+      state.shareModal.analyzeSummary =
+        payload.summary || '分析完成，本轮未发现需要作为独立附件上传的交付产物。';
+      showToast('分析完成，未发现需要额外上传的交付产物', 'info');
+    }
+    state.shareModal.analyzeError = '';
+    renderShareAnalyzeCard();
+    renderShareAnalyzeProgress();
+    renderShareWizardFooter();
   }
 
   function handleRelayArtifactsProgress(payload) {
@@ -5914,29 +6122,13 @@
     const existing = state.relay.autoArtifactJobs.get(shareId) || {};
     const phase = String(payload.phase || existing.phase || 'analyzing');
     const detail = String(payload.message || existing.detail || '正在分析本轮移交产物...');
-    let shortLabel = 'Agent 分析产物中...';
-    if (phase === 'uploading' && payload.uploaded_index && payload.total_selected) {
-      shortLabel = `上传产物 (${payload.uploaded_index}/${payload.total_selected})`;
-    } else if (phase === 'uploading') {
-      shortLabel = 'Agent 上传产物中...';
-    }
-    const updated = {
+    state.relay.autoArtifactJobs.set(shareId, {
       ...existing,
-      jobId: payload.job_id || existing.jobId || '',
       shareId,
-      engine: payload.engine || existing.engine || '',
-      engineName: payload.engine_name || existing.engineName || '',
-      status: 'running',
       phase,
-      detail,
       message: detail,
-      shortLabel,
-    };
-    state.relay.autoArtifactJobs.set(shareId, updated);
-    if (state.shareModal.autoArtifactsJob && state.shareModal.autoArtifactsJob.shareId === shareId) {
-      state.shareModal.autoArtifactsJob = updated;
-      renderShareRelayAutoArtifactsProgress();
-    }
+      shortLabel: phase === 'uploading' ? 'Agent 上传产物中...' : 'Agent 分析产物中...',
+    });
     if (state.activeTab === 'relay' && state.relay.subTab === 'sent') {
       renderRelayList();
     }
@@ -5945,114 +6137,527 @@
   async function handleRelayArtifactsDone(payload) {
     const shareId = String(payload?.share_id || '').trim();
     if (!shareId) return;
-    const prevJob = state.relay.autoArtifactJobs.get(shareId) || state.shareModal.autoArtifactsJob || null;
     state.relay.autoArtifactJobs.delete(shareId);
+    if (state.activeTab === 'relay') {
+      await loadRelayTab();
+    }
+  }
 
-    const status = String(payload.status || 'done');
-    const uploaded = Array.isArray(payload.uploaded) ? payload.uploaded : [];
-    const uploadedCount = Number(payload.uploaded_count ?? uploaded.length ?? 0);
-    const manualCount = Number(prevJob?.manualUploadedCount || 0);
-    const stageVal = prevJob?.stageVal || '';
-    const waitingInModal = Boolean(
-      isShareModalOpen() &&
-        state.shareModal.autoArtifactsJob &&
-        state.shareModal.autoArtifactsJob.shareId === shareId
-    );
+  function loadRecentRelayUserIds() {
+    try {
+      const raw = localStorage.getItem(RECENT_RELAY_USERS_KEY);
+      const parsed = JSON.parse(raw || '[]');
+      return Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
 
-    if (status === 'error') {
-      const errMsg = String(payload.error || '本地 Agent 分析产物失败');
-      const authNeeded = Boolean(payload.auth_required || looksLikeEngineAuthError(errMsg));
-      if (waitingInModal) {
-        state.shareModal.autoArtifactsJob = {
-          ...(prevJob || { shareId }),
-          status: 'error',
-          phase: 'error',
-          detail: errMsg,
-        };
-        renderShareRelayAutoArtifactsProgress();
+  function saveRecentRelayUserIds(pickedIds) {
+    const clean = (Array.isArray(pickedIds) ? pickedIds : []).map(String).filter(Boolean);
+    if (clean.length === 0) return;
+    const merged = [...clean];
+    for (const old of loadRecentRelayUserIds()) {
+      if (!merged.includes(old)) merged.push(old);
+    }
+    try {
+      localStorage.setItem(RECENT_RELAY_USERS_KEY, JSON.stringify(merged.slice(0, 6)));
+    } catch {
+      // ignore storage quota
+    }
+  }
+
+  function buildColleaguesOrgTree(departments, users) {
+    const deptById = new Map();
+    const childrenByParent = new Map();
+    const usersByDept = new Map();
+
+    for (const d of departments) {
+      const id = String(d.id);
+      deptById.set(id, { ...d, id, children: [], users: [], totalUsers: 0 });
+    }
+    for (const node of deptById.values()) {
+      const pid = node.parent_id && deptById.has(String(node.parent_id)) ? String(node.parent_id) : '';
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+      childrenByParent.get(pid).push(node);
+    }
+
+    const unassigned = [];
+    for (const u of users) {
+      const did = u.department_id && deptById.has(String(u.department_id)) ? String(u.department_id) : '';
+      if (did) {
+        if (!usersByDept.has(did)) usersByDept.set(did, []);
+        usersByDept.get(did).push(u);
+      } else {
+        unassigned.push(u);
       }
-      showToast(`本地 Agent 产物分析失败：${errMsg}`, 'error');
-      if (authNeeded && prevJob?.payload) {
-        openEngineLoginModal(payload.engine || prevJob.engine || state.assistant.selectedEngine, {
-          errorDetail: errMsg,
-          pendingAction: {
-            action: 'relay_auto_artifacts',
-            shareId,
-            payload: prevJob.payload,
-            stageVal,
-            manualUploadedCount: manualCount,
+    }
+
+    const sortDepts = (arr) =>
+      arr.sort((a, b) => {
+        const sa = Number(a.sort_order ?? 0);
+        const sb = Number(b.sort_order ?? 0);
+        if (sa !== sb) return sa - sb;
+        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN');
+      });
+
+    const deptAncestorsById = new Map();
+    const attach = (node, ancestors) => {
+      deptAncestorsById.set(node.id, new Set(ancestors));
+      node.users = (usersByDept.get(node.id) || []).slice().sort((a, b) =>
+        String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), 'zh-Hans-CN')
+      );
+      const kids = sortDepts(childrenByParent.get(node.id) || []);
+      node.children = kids;
+      let total = node.users.length;
+      const nextAnc = [...ancestors, node.id];
+      for (const ch of kids) {
+        attach(ch, nextAnc);
+        total += ch.totalUsers;
+      }
+      node.totalUsers = total;
+    };
+
+    const roots = sortDepts(childrenByParent.get('') || []);
+    for (const r of roots) {
+      attach(r, []);
+    }
+    if (unassigned.length > 0) {
+      roots.push({
+        id: '__unassigned__',
+        name: '未分配部门',
+        isVirtual: true,
+        children: [],
+        users: unassigned.sort((a, b) =>
+          String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), 'zh-Hans-CN')
+        ),
+        totalUsers: unassigned.length,
+      });
+    }
+
+    return { roots, deptById, deptAncestorsById };
+  }
+
+  function getUserInheritedDeptId(user, deptAncestorsById, selectedDeptIds) {
+    if (!user?.department_id) return '';
+    const did = String(user.department_id);
+    if (selectedDeptIds.has(did)) return did;
+    const ancestors = deptAncestorsById.get(did);
+    if (ancestors) {
+      for (const aid of ancestors) {
+        if (selectedDeptIds.has(aid)) return aid;
+      }
+    }
+    return '';
+  }
+
+  function renderShareStep3Summary() {
+    const el = qs('share-step3-summary');
+    if (!el) return;
+    const stageText = STAGE_LABELS[state.shareModal.stage] || '通用协作';
+    const artCount = getSelectedArtifactsCount();
+    const deptCount = state.shareModal.selectedDeptIds.size;
+    const userCount = state.shareModal.selectedUserIds.size;
+    const targetText =
+      deptCount === 0 && userCount === 0
+        ? '全团队成员可见'
+        : [deptCount > 0 ? `${deptCount} 个部门` : '', userCount > 0 ? `${userCount} 位同事` : ''].filter(Boolean).join(' + ');
+    el.innerHTML = `
+      <span>阶段：<strong>${escapeHtml(stageText)}</strong></span>
+      <span>·</span>
+      <span>产物：<strong>${artCount} 个</strong></span>
+      <span>·</span>
+      <span>接收方：<strong>${escapeHtml(targetText)}</strong></span>
+    `;
+  }
+
+  function renderModalRecipientTree() {
+    const data = state.remote.colleagues || {};
+    const users = Array.isArray(data.users) ? data.users : [];
+    const depts = Array.isArray(data.departments) ? data.departments : [];
+    const needle = (state.shareModal.recipientQuery || '').trim().toLowerCase();
+
+    const { roots, deptById, deptAncestorsById } = buildColleaguesOrgTree(depts, users);
+    state.shareModal._orgDeptById = deptById;
+    state.shareModal._orgDeptAncestors = deptAncestorsById;
+
+    // Smart initial expand: current user's dept ancestry + roots (or expand all if <= 12 users)
+    if (!state.shareModal.orgTreeInitDone && (users.length > 0 || depts.length > 0)) {
+      state.shareModal.orgTreeInitDone = true;
+      state.shareModal.expandedDeptIds.clear();
+      if (users.length <= 12) {
+        for (const id of deptById.keys()) state.shareModal.expandedDeptIds.add(id);
+        state.shareModal.expandedDeptIds.add('__unassigned__');
+      } else {
+        for (const r of roots) state.shareModal.expandedDeptIds.add(r.id);
+        const viewerEmpId = String(
+          state.sessions.viewer?.employee_id || state.remote.viewer?.employee_id || state.status?.employee?.id || ''
+        ).trim();
+        const me = viewerEmpId ? users.find((u) => String(u.employee_id || '') === viewerEmpId) : null;
+        if (me?.department_id) {
+          const did = String(me.department_id);
+          state.shareModal.expandedDeptIds.add(did);
+          const anc = deptAncestorsById.get(did);
+          if (anc) {
+            for (const aid of anc) state.shareModal.expandedDeptIds.add(aid);
+          }
+        }
+      }
+    }
+
+    // 1. Selected summary pills bar
+    const selectedBar = qs('share-selected-recipients-bar');
+    if (selectedBar) {
+      const pills = [];
+      for (const did of state.shareModal.selectedDeptIds) {
+        const d = deptById.get(did);
+        if (d) {
+          pills.push(
+            `<span class="recipient-selected-pill is-dept">部门: ${escapeHtml(d.name)}<button type="button" class="recipient-pill-remove" data-remove-dept="${escapeHtml(did)}" aria-label="移除">×</button></span>`
+          );
+        }
+      }
+      for (const uid of state.shareModal.selectedUserIds) {
+        const u = users.find((x) => String(x.id) === uid);
+        if (u) {
+          pills.push(
+            `<span class="recipient-selected-pill">${escapeHtml(u.display_name || u.username)}<button type="button" class="recipient-pill-remove" data-remove-user="${escapeHtml(uid)}" aria-label="移除">×</button></span>`
+          );
+        }
+      }
+      if (pills.length === 0) {
+        selectedBar.innerHTML = '<span class="muted-meta">未指定对象（留空默认全团队可见）</span>';
+      } else {
+        selectedBar.innerHTML = `${pills.join('')}<button type="button" class="btn btn-ghost btn-xs" data-clear-recipients="1">清空</button>`;
+      }
+    }
+
+    // 2. Recent relay colleagues
+    const recentWrap = qs('share-recent-recipients-wrap');
+    if (recentWrap) {
+      const userById = new Map(users.map((u) => [String(u.id), u]));
+      const recentUsers = loadRecentRelayUserIds()
+        .map((id) => userById.get(id))
+        .filter(Boolean)
+        .slice(0, 6);
+      if (recentUsers.length === 0) {
+        recentWrap.innerHTML = '';
+        recentWrap.classList.add('is-hidden');
+      } else {
+        recentWrap.innerHTML = `
+          <span class="recipient-recent-label">最近接力：</span>
+          ${recentUsers
+            .map((u) => {
+              const idStr = String(u.id);
+              const sel = state.shareModal.selectedUserIds.has(idStr);
+              return `<button type="button" class="recipient-chip ${sel ? 'is-selected' : ''}" data-pick-user="${escapeHtml(idStr)}">${sel ? '✓ ' : ''}${escapeHtml(u.display_name || u.username)}</button>`;
+            })
+            .join('')}
+        `;
+        recentWrap.classList.remove('is-hidden');
+      }
+    }
+
+    // 3. Toggle all button label
+    const toggleAllBtn = qs('share-org-tree-toggle-all-btn');
+    if (toggleAllBtn) {
+      const expandableCount = deptById.size + (roots.some((r) => r.id === '__unassigned__') ? 1 : 0);
+      const allExpanded = expandableCount > 0 && state.shareModal.expandedDeptIds.size >= expandableCount;
+      toggleAllBtn.textContent = allExpanded ? '收起全部' : '展开全部';
+    }
+
+    // 4. Org tree render
+    const treeEl = qs('share-org-tree');
+    if (!treeEl) return;
+    if (users.length === 0 && depts.length === 0) {
+      treeEl.innerHTML = '<div class="muted-meta" style="padding:12px;">暂无可选同事或部门（留空默认全团队可见）</div>';
+      renderShareStep3Summary();
+      renderShareWizardFooter();
+      return;
+    }
+
+    const userMatches = (u) => {
+      if (!needle) return true;
+      const hay = [u.display_name, u.username, u.email, u.employee_id, u.department_name]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(needle);
+    };
+
+    const filterNode = (node) => {
+      const deptMatch = needle ? String(node.name || '').toLowerCase().includes(needle) : false;
+      const matchedUsers = deptMatch ? node.users : node.users.filter(userMatches);
+      const matchedChildren = [];
+      for (const ch of node.children) {
+        const sub = deptMatch ? { ...ch, _forceIncludeAll: true } : filterNode(ch);
+        if (sub) matchedChildren.push(sub);
+      }
+      if (node._forceIncludeAll) {
+        return { ...node, matchedUsers: node.users, matchedChildren: node.children.map((c) => filterNode({ ...c, _forceIncludeAll: true })) };
+      }
+      if (!needle || deptMatch || matchedUsers.length > 0 || matchedChildren.length > 0) {
+        return { ...node, matchedUsers, matchedChildren };
+      }
+      return null;
+    };
+
+    const visibleRoots = roots.map(filterNode).filter(Boolean);
+    if (visibleRoots.length === 0) {
+      treeEl.innerHTML = '<div class="muted-meta" style="padding:12px;">没有匹配的部门或同事</div>';
+      renderShareStep3Summary();
+      renderShareWizardFooter();
+      return;
+    }
+
+    const renderUserRow = (u) => {
+      const idStr = String(u.id);
+      const directSel = state.shareModal.selectedUserIds.has(idStr);
+      const inheritedFromId = getUserInheritedDeptId(u, deptAncestorsById, state.shareModal.selectedDeptIds);
+      const inherited = Boolean(inheritedFromId);
+      const checked = directSel || inherited;
+      const name = u.display_name || u.username || idStr;
+      const avatarChar = Array.from(name)[0] || '?';
+      const meta = [u.email || u.username, u.role && u.role !== 'employee' ? u.role : '']
+        .filter(Boolean)
+        .join(' · ');
+      return `
+        <label class="org-tree-user ${checked ? 'is-selected' : ''}" data-org-user-row="${escapeHtml(idStr)}">
+          <div class="org-tree-user-left">
+            <input type="checkbox" class="tree-cb" data-pick-user-cb="${escapeHtml(idStr)}" ${checked ? 'checked' : ''} ${inherited ? 'disabled' : ''} />
+            <span class="org-tree-avatar">${escapeHtml(avatarChar)}</span>
+            <span class="org-tree-user-name">${escapeHtml(name)}</span>
+            ${meta ? `<span class="org-tree-user-meta">${escapeHtml(meta)}</span>` : ''}
+          </div>
+          ${inherited ? '<span class="badge badge-success">已随部门包含</span>' : ''}
+        </label>
+      `;
+    };
+
+    const renderDeptNode = (node) => {
+      const safeId = escapeHtml(node.id);
+      const isExpanded = Boolean(needle) || state.shareModal.expandedDeptIds.has(node.id);
+      const deptSelected = !node.isVirtual && state.shareModal.selectedDeptIds.has(node.id);
+      const childrenHtml = isExpanded
+        ? `
+          <div class="org-tree-dept-children">
+            ${(node.matchedChildren || []).map(renderDeptNode).join('')}
+            ${(node.matchedUsers || []).map(renderUserRow).join('')}
+            ${(node.matchedChildren || []).length === 0 && (node.matchedUsers || []).length === 0 ? '<div class="muted-meta" style="padding:4px 8px;">该部门暂无成员</div>' : ''}
+          </div>
+        `
+        : '';
+
+      return `
+        <div class="org-tree-dept" data-org-dept="${safeId}">
+          <div class="org-tree-dept-head">
+            <button type="button" class="org-tree-dept-toggle" data-toggle-dept="${safeId}" aria-expanded="${isExpanded ? 'true' : 'false'}">
+              <span class="org-tree-caret">${isExpanded ? '▼' : '▶'}</span>
+              <span>${escapeHtml(node.name)}</span>
+              <span class="org-tree-dept-count">(${node.totalUsers})</span>
+            </button>
+            ${
+              !node.isVirtual
+                ? `<label class="org-tree-dept-pick"><input type="checkbox" class="tree-cb" data-pick-dept-cb="${safeId}" ${deptSelected ? 'checked' : ''} /><span>选整部门</span></label>`
+                : ''
+            }
+          </div>
+          ${childrenHtml}
+        </div>
+      `;
+    };
+
+    treeEl.innerHTML = visibleRoots.map(renderDeptNode).join('');
+    renderShareStep3Summary();
+    renderShareWizardFooter();
+  }
+
+  async function loadColleaguesForModal() {
+    try {
+      const data = await apiFetch('/api/local/remote/colleagues');
+      state.remote.colleagues = data;
+      renderModalRecipientTree();
+    } catch (err) {
+      const treeEl = qs('share-org-tree');
+      if (treeEl) treeEl.innerHTML = `<div class="muted-meta" style="padding:12px;">加载组织架构失败: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function submitShareWizard() {
+    if (state.shareModal.submitting) return;
+    if (!validateShareStep1()) {
+      state.shareModal.step = 1;
+      renderShareWizardStep();
+      return;
+    }
+
+    const submitBtn = qs('share-wizard-submit-btn');
+    const origText = submitBtn ? submitBtn.textContent : '';
+    const mode = state.shareModal.mode || 'relay';
+    const stageVal = state.shareModal.stage || qs('share-relay-stage')?.value || 'general';
+    const titleVal = (qs('share-relay-title')?.value || '').trim();
+    const noteVal = (qs('share-relay-note')?.value || '').trim();
+    const localEntries = Array.from(state.shareModal.selectedPaths.values());
+    const manualEntries = state.shareModal.stagedFiles || [];
+    const totalFiles = localEntries.length + manualEntries.length;
+
+    state.shareModal.submitting = true;
+    if (submitBtn) submitBtn.disabled = true;
+
+    try {
+      const syncOk = await ensureModalPickedSessionSynced(submitBtn);
+      if (!syncOk) return;
+
+      if (mode === 'link') {
+        const hours = Number(qs('share-link-expiry')?.value || 168);
+        if (submitBtn) submitBtn.textContent = '正在生成外链...';
+        const res = await apiFetch('/api/local/remote/share-links', {
+          method: 'POST',
+          body: {
+            session_id: state.shareModal.sessionId,
+            session_ids: state.shareModal.sessionIds,
+            share_scope: state.shareModal.shareScope,
+            project_key: state.shareModal.projectKey,
+            project_name: state.shareModal.projectName,
+            agent_types: state.shareModal.agentTypes,
+            title: titleVal,
+            note: noteVal,
+            expires_in_hours: hours,
           },
         });
-      }
-      if (state.activeTab === 'relay') {
-        loadRelayTab();
-      }
-      return;
-    }
+        const link = res.link || res;
+        let uploadedCount = 0;
+        const uploadErrors = [];
 
-    if (status === 'aborted') {
-      if (waitingInModal) {
-        state.shareModal.autoArtifactsJob = {
-          ...(prevJob || { shareId }),
-          status: 'aborted',
-          phase: 'aborted',
-          detail: uploadedCount > 0 ? `已停止分析（此前已自动上传 ${uploadedCount} 个产物）。` : '已停止本地 Agent 产物分析，可直接查看已创建的接力。',
-        };
-        renderShareRelayAutoArtifactsProgress();
+        if (totalFiles > 0 && link.id) {
+          if (localEntries.length > 0) {
+            const localRes = await uploadLocalArtifactPaths(localEntries, {
+              endpoint: '/api/local/remote/share-links/artifacts/from-path',
+              idField: 'link_id',
+              idValue: link.id,
+              stage: stageVal,
+              startIndex: 0,
+              totalCount: totalFiles,
+              onProgress: (idx, total) => {
+                if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              },
+            });
+            uploadedCount += localRes.uploaded.length;
+            uploadErrors.push(...localRes.errors);
+          }
+          if (manualEntries.length > 0) {
+            const upRes = await uploadStagedArtifacts(manualEntries, {
+              endpoint: '/api/local/remote/share-links/artifacts',
+              idParam: 'link_id',
+              idValue: link.id,
+              stage: stageVal,
+              startIndex: localEntries.length,
+              totalCount: totalFiles,
+              onProgress: (idx, total) => {
+                if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              },
+            });
+            uploadedCount += upRes.uploaded.length;
+            uploadErrors.push(...upRes.errors);
+          }
+        }
+
+        if (uploadErrors.length > 0) {
+          showToast(`只读外链已生成，已跳转至「只读外链」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+        } else if (uploadedCount > 0) {
+          showToast(`只读外链已生成（附带 ${uploadedCount} 个产物），已跳转至「只读外链」`, 'success');
+        } else {
+          showToast('只读分享外链已生成，已跳转至「只读外链」', 'success');
+        }
+        await navigateAfterShareCreated({
+          subTab: 'links',
+          highlightId: link.id || '',
+        });
+        return;
       }
-      showToast(
-        uploadedCount > 0
-          ? `已停止产物分析（已上传 ${uploadedCount} 个产物）`
-          : '已停止本地 Agent 产物分析',
-        'info'
-      );
-      if (state.activeTab === 'relay') {
-        loadRelayTab();
+
+      // Team MCP Relay mode
+      const userIds = Array.from(state.shareModal.selectedUserIds).map((v) => Number(v) || v);
+      const deptIds = Array.from(state.shareModal.selectedDeptIds).map((v) => Number(v) || v);
+      if (submitBtn) submitBtn.textContent = '正在创建接力...';
+      const body = {
+        session_id: state.shareModal.sessionId,
+        session_ids: state.shareModal.sessionIds,
+        share_scope: state.shareModal.shareScope,
+        project_key: state.shareModal.projectKey,
+        project_name: state.shareModal.projectName,
+        agent_types: state.shareModal.agentTypes,
+        title: titleVal,
+        stage: stageVal,
+        handoff_note: noteVal,
+        user_ids: userIds,
+        department_ids: deptIds,
+      };
+      if (state.shareModal.parentShare?.id) {
+        body.parent_share_id = state.shareModal.parentShare.id;
       }
-      return;
-    }
+      const res = await apiFetch('/api/local/remote/shares', {
+        method: 'POST',
+        body,
+      });
+      const share = res.share || res;
+      saveRecentRelayUserIds(Array.from(state.shareModal.selectedUserIds));
 
-    // status === 'done'
-    const namesPreview = uploaded
-      .slice(0, 3)
-      .map((u) => u.name)
-      .filter(Boolean)
-      .join('、');
-    const suffix = uploaded.length > 3 ? ` 等 ${uploadedCount} 个` : '';
-    const totalCount = uploadedCount + manualCount;
-    const uploadErrs = Array.isArray(payload.upload_errors) ? payload.upload_errors : [];
+      let uploadedCount = 0;
+      const uploadErrors = [];
+      if (totalFiles > 0 && share.id) {
+        if (localEntries.length > 0) {
+          const localRes = await uploadLocalArtifactPaths(localEntries, {
+            endpoint: '/api/local/remote/shares/artifacts/from-path',
+            idField: 'share_id',
+            idValue: share.id,
+            stage: stageVal,
+            startIndex: 0,
+            totalCount: totalFiles,
+            onProgress: (idx, total) => {
+              if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+            },
+          });
+          uploadedCount += localRes.uploaded.length;
+          uploadErrors.push(...localRes.errors);
+        }
+        if (manualEntries.length > 0) {
+          const upRes = await uploadStagedArtifacts(manualEntries, {
+            endpoint: '/api/local/remote/shares/artifacts',
+            idParam: 'share_id',
+            idValue: share.id,
+            stage: stageVal,
+            startIndex: localEntries.length,
+            totalCount: totalFiles,
+            onProgress: (idx, total) => {
+              if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+            },
+          });
+          uploadedCount += upRes.uploaded.length;
+          uploadErrors.push(...upRes.errors);
+        }
+      }
 
-    if (uploadErrs.length > 0 && uploadedCount > 0) {
-      showToast(
-        `本地 Agent 已自动上传 ${uploadedCount} 个产物（${namesPreview}${suffix}），另有 ${uploadErrs.length} 个上传失败`,
-        'warn'
-      );
-    } else if (uploadedCount > 0) {
-      showToast(
-        `本地 Agent 已识别并自动上传 ${uploadedCount} 个本轮产物：${namesPreview}${suffix}${manualCount > 0 ? `（含手动附件共 ${totalCount} 个）` : ''}`,
-        'success'
-      );
-    } else if (manualCount > 0) {
-      showToast(`本地 Agent 分析完成，本轮未发现额外产物（已附带手动上传的 ${manualCount} 个产物）`, 'success');
-    } else {
-      showToast(
-        payload.summary
-          ? `本地 Agent 分析完成（无新增附件）：${payload.summary}`
-          : '本地 Agent 分析完成，本轮未发现需要额外上传的独立产物',
-        'info'
-      );
-    }
-
-    if (waitingInModal) {
-      state.shareModal.autoArtifactsJob = null;
-      renderShareRelayAutoArtifactsProgress();
+      if (uploadErrors.length > 0) {
+        showToast(`接力已创建，已跳转至「我发起的」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+      } else if (uploadedCount > 0) {
+        showToast(`团队接力已创建（附带 ${uploadedCount} 个交付产物），已跳转至「我发起的」`, 'success');
+      } else {
+        showToast('团队接力已创建，已跳转至「我发起的」，可直接点击「复制提示词」', 'success');
+      }
       await navigateAfterShareCreated({
         subTab: 'sent',
-        highlightId: shareId,
+        highlightId: share.id || '',
         stageVal,
       });
-    } else if (state.activeTab === 'relay') {
-      await loadRelayTab();
+    } catch (err) {
+      showToast(`${mode === 'link' ? '生成外链失败' : '发起接力失败'}: ${err.message}`, 'error');
+    } finally {
+      state.shareModal.submitting = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+      renderShareWizardFooter();
     }
   }
 
@@ -6100,12 +6705,14 @@
     const initialStage = parentShare
       ? parentShare.next_stage || nextRelayStage(parentShare.stage)
       : opts.stage || 'general';
-    const savedAutoArtifacts = Boolean(state.assistant.config?.relay_auto_analyze_artifacts);
-    const savedAutoEngine = String(
+    const initialMode = opts.defaultTab === 'link' ? 'link' : 'relay';
+    const savedEngine = String(
       state.assistant.config?.relay_auto_analyze_engine || state.assistant.selectedEngine || ''
     ).trim();
 
     state.shareModal = {
+      step: 1,
+      mode: initialMode,
       pickerMode,
       pickerQuery: '',
       pickerSessions: [],
@@ -6129,16 +6736,18 @@
       selectedUserIds: new Set(),
       selectedDeptIds: new Set(),
       recipientQuery: '',
+      expandedDeptIds: new Set(),
+      orgTreeInitDone: false,
       titleEdited: false,
-      linkTitleEdited: false,
+      noteEditedByUser: false,
       localArtifacts: [],
-      selectedRelayPaths: new Map(),
-      selectedLinkPaths: new Map(),
-      relayFiles: [],
-      linkFiles: [],
-      autoArtifactsEnabled: savedAutoArtifacts,
-      autoArtifactsEngine: savedAutoEngine,
-      autoArtifactsJob: null,
+      selectedPaths: new Map(),
+      stagedFiles: [],
+      analyzeEngine: savedEngine,
+      analyzeJob: null,
+      analyzeSummary: '',
+      analyzeError: '',
+      submitting: false,
     };
 
     const banner = qs('share-relay-upstream-banner');
@@ -6156,8 +6765,6 @@
       }
     }
 
-    setShareModalStage(initialStage);
-
     qs('share-modal-title').textContent = parentShare ? '继续接力' : '发起接力';
     qs('share-modal-subtitle').textContent = pickerMode
       ? '从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）'
@@ -6169,30 +6776,18 @@
 
     if (qs('share-session-picker-search')) qs('share-session-picker-search').value = '';
     if (qs('share-recipient-filter')) qs('share-recipient-filter').value = '';
-    qs('share-relay-title').value = title || '';
-    qs('share-relay-note').value = '';
-    const resultTitleEl = qs('share-relay-result-title');
-    if (resultTitleEl) {
-      resultTitleEl.textContent = '已创建接力！复制下方 MCP 提示词发送给同事：';
-    }
-    qs('share-relay-result').classList.add('is-hidden');
-    qs('share-link-title').value = opts.title || parentShare?.title || '';
-    qs('share-link-note').value = '';
-    qs('share-link-created-box').classList.add('is-hidden');
+    if (qs('share-relay-title')) qs('share-relay-title').value = title || '';
 
-    // Keep attachment folds collapsed by default for ultra-minimal modal
-    if (qs('share-relay-attachments-fold')) qs('share-relay-attachments-fold').open = false;
-    if (qs('share-link-attachments-fold')) qs('share-link-attachments-fold').open = false;
+    setShareModalStage(initialStage, { forceTemplate: true });
+    setShareModalMode(initialMode);
 
-    renderStagedArtifactsList('share-relay-staged-list', state.shareModal.relayFiles, updateShareAttachmentsSummary);
-    renderStagedArtifactsList('share-link-staged-list', state.shareModal.linkFiles, updateShareAttachmentsSummary);
+    renderStagedArtifactsList('share-staged-list', state.shareModal.stagedFiles, updateShareAttachmentsSummary);
     renderShareAttachedSummary();
     renderShareSessionPicker();
-    updateShareAttachmentsSummary();
-    renderShareRelayAutoArtifactsCard();
-    renderShareRelayAutoArtifactsProgress();
+    renderShareAnalyzeCard();
+    renderShareAnalyzeProgress();
+    renderShareWizardStep();
 
-    switchShareModalTab(opts.defaultTab === 'link' ? 'link' : 'relay');
     const modalBackdrop = qs('share-modal-backdrop');
     if (modalBackdrop) {
       modalBackdrop.classList.remove('is-hidden');
@@ -6205,14 +6800,10 @@
       loadModalLocalArtifacts(),
       loadAssistantStatus(false).then(() => {
         if (!isShareModalOpen()) return;
-        const cfgEnabled = Boolean(state.assistant.config?.relay_auto_analyze_artifacts);
-        if (!state.shareModal.autoArtifactsToggledInSession) {
-          state.shareModal.autoArtifactsEnabled = cfgEnabled;
+        if (!state.shareModal.analyzeEngine && state.assistant.config?.relay_auto_analyze_engine) {
+          state.shareModal.analyzeEngine = state.assistant.config.relay_auto_analyze_engine;
         }
-        if (!state.shareModal.autoArtifactsEngine && state.assistant.config?.relay_auto_analyze_engine) {
-          state.shareModal.autoArtifactsEngine = state.assistant.config.relay_auto_analyze_engine;
-        }
-        renderShareRelayAutoArtifactsCard();
+        renderShareAnalyzeCard();
       }),
     ];
     if (pickerMode) {
@@ -6226,82 +6817,19 @@
   }
 
   function closeShareModal() {
-    state.shareModal.autoArtifactsJob = null;
-    renderShareRelayAutoArtifactsProgress();
+    const activeJob = state.shareModal.analyzeJob;
+    if (activeJob?.jobId && activeJob.status === 'running') {
+      apiFetch('/api/local/relay/analyze-artifacts/abort', {
+        method: 'POST',
+        body: { job_id: activeJob.jobId },
+      }).catch(() => {});
+    }
+    state.shareModal.analyzeJob = null;
+    renderShareAnalyzeProgress();
     const modalBackdrop = qs('share-modal-backdrop');
     if (!modalBackdrop) return;
     modalBackdrop.classList.add('is-hidden');
     modalBackdrop.setAttribute('aria-hidden', 'true');
-  }
-
-  function switchShareModalTab(tab) {
-    document.querySelectorAll('[data-share-tab]').forEach((btn) => {
-      btn.classList.toggle('is-active', btn.dataset.shareTab === tab);
-    });
-    qs('share-pane-relay').classList.toggle('is-hidden', tab !== 'relay');
-    qs('share-pane-link').classList.toggle('is-hidden', tab !== 'link');
-  }
-
-  function renderModalRecipientChips() {
-    const data = state.remote.colleagues || {};
-    const users = Array.isArray(data.users) ? data.users : [];
-    const depts = Array.isArray(data.departments) ? data.departments : [];
-    const needle = (state.shareModal.recipientQuery || '').trim().toLowerCase();
-
-    const usersEl = qs('share-colleagues-list');
-    if (usersEl) {
-      const filteredUsers = needle
-        ? users.filter((u) => {
-            const hay = [u.display_name, u.username, u.department_name].join(' ').toLowerCase();
-            return hay.includes(needle);
-          })
-        : users;
-      if (users.length === 0) {
-        usersEl.innerHTML = '<span class="muted-meta">暂无可选同事（留空默认全团队可见）</span>';
-      } else if (filteredUsers.length === 0) {
-        usersEl.innerHTML = '<span class="muted-meta">没有匹配的同事</span>';
-      } else {
-        usersEl.innerHTML = filteredUsers
-          .map((u) => {
-            const idStr = String(u.id);
-            const selected = state.shareModal.selectedUserIds.has(idStr);
-            const label = `${u.display_name || u.username}${u.department_name ? ` · ${u.department_name}` : ''}`;
-            return `<button type="button" class="recipient-chip ${selected ? 'is-selected' : ''}" data-pick-user="${escapeHtml(idStr)}">${selected ? '✓ ' : ''}${escapeHtml(label)}</button>`;
-          })
-          .join('');
-      }
-    }
-
-    const deptsEl = qs('share-departments-list');
-    if (deptsEl) {
-      const filteredDepts = needle
-        ? depts.filter((d) => String(d.name || '').toLowerCase().includes(needle))
-        : depts;
-      if (depts.length === 0) {
-        deptsEl.innerHTML = '';
-      } else if (filteredDepts.length === 0) {
-        deptsEl.innerHTML = '';
-      } else {
-        deptsEl.innerHTML = filteredDepts
-          .map((d) => {
-            const idStr = String(d.id);
-            const selected = state.shareModal.selectedDeptIds.has(idStr);
-            return `<button type="button" class="recipient-chip recipient-chip-dept ${selected ? 'is-selected' : ''}" data-pick-dept="${escapeHtml(idStr)}">${selected ? '✓ ' : ''}部门: ${escapeHtml(d.name)}</button>`;
-          })
-          .join('');
-      }
-    }
-  }
-
-  async function loadColleaguesForModal() {
-    try {
-      const data = await apiFetch('/api/local/remote/colleagues');
-      state.remote.colleagues = data;
-      renderModalRecipientChips();
-    } catch (err) {
-      qs('share-colleagues-list').innerHTML = `<span class="muted-meta">加载失败: ${escapeHtml(err.message)}</span>`;
-      qs('share-departments-list').innerHTML = '';
-    }
   }
 
   async function ensureModalPickedSessionSynced(btnEl) {
@@ -7222,10 +7750,41 @@
       if (ids.length > 0) openDeleteModal(ids);
     });
 
-    // Share / Relay Modal events
+    // Share / Relay Modal events (dynamic 2/3-step wizard)
     qs('share-modal-close-btn')?.addEventListener('click', closeShareModal);
-    document.querySelectorAll('[data-share-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => switchShareModalTab(btn.dataset.shareTab));
+    qs('share-wizard-stepper')?.addEventListener('click', (ev) => {
+      const pill = ev.target.closest('[data-wizard-step]');
+      if (!pill) return;
+      const targetStep = Number(pill.dataset.wizardStep || 1);
+      const maxStep = state.shareModal.mode === 'link' ? 2 : 3;
+      if (targetStep < 1 || targetStep > maxStep) return;
+      if (targetStep > 1 && !validateShareStep1()) return;
+      state.shareModal.step = targetStep;
+      renderShareWizardStep();
+    });
+    qs('share-wizard-prev-btn')?.addEventListener('click', () => {
+      const cur = Number(state.shareModal.step || 1);
+      if (cur > 1) {
+        state.shareModal.step = cur - 1;
+        renderShareWizardStep();
+      }
+    });
+    qs('share-wizard-next-btn')?.addEventListener('click', () => {
+      const cur = Number(state.shareModal.step || 1);
+      const maxStep = state.shareModal.mode === 'link' ? 2 : 3;
+      if (cur === 1 && !validateShareStep1()) return;
+      if (cur < maxStep) {
+        state.shareModal.step = cur + 1;
+        renderShareWizardStep();
+      }
+    });
+    qs('share-wizard-submit-btn')?.addEventListener('click', () => {
+      submitShareWizard();
+    });
+    qs('share-mode-cards')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-share-mode]');
+      if (!btn) return;
+      setShareModalMode(btn.dataset.shareMode);
     });
     qs('share-session-picker-search')?.addEventListener('input', (ev) => {
       state.shareModal.pickerQuery = ev.target.value;
@@ -7283,33 +7842,24 @@
     qs('share-relay-title')?.addEventListener('input', () => {
       state.shareModal.titleEdited = true;
     });
-    qs('share-link-title')?.addEventListener('input', () => {
-      state.shareModal.linkTitleEdited = true;
+    qs('share-relay-note')?.addEventListener('input', () => {
+      state.shareModal.noteEditedByUser = true;
+      const tplBtn = qs('share-apply-stage-template-btn');
+      if (tplBtn) {
+        const stageName = STAGE_LABELS[state.shareModal.stage] || '当前阶段';
+        tplBtn.textContent = `应用「${stageName}」预设模板`;
+      }
     });
-    qs('share-recipient-filter')?.addEventListener('input', (ev) => {
-      state.shareModal.recipientQuery = ev.target.value;
-      renderModalRecipientChips();
-    });
-    qs('share-colleagues-list')?.addEventListener('click', (ev) => {
-      const chip = ev.target.closest('[data-pick-user]');
-      if (!chip) return;
-      const id = String(chip.dataset.pickUser);
-      if (state.shareModal.selectedUserIds.has(id)) state.shareModal.selectedUserIds.delete(id);
-      else state.shareModal.selectedUserIds.add(id);
-      renderModalRecipientChips();
-    });
-    qs('share-departments-list')?.addEventListener('click', (ev) => {
-      const chip = ev.target.closest('[data-pick-dept]');
-      if (!chip) return;
-      const id = String(chip.dataset.pickDept);
-      if (state.shareModal.selectedDeptIds.has(id)) state.shareModal.selectedDeptIds.delete(id);
-      else state.shareModal.selectedDeptIds.add(id);
-      renderModalRecipientChips();
+    qs('share-apply-stage-template-btn')?.addEventListener('click', () => {
+      const stageVal = state.shareModal.stage || qs('share-relay-stage')?.value || 'general';
+      setShareModalStage(stageVal, { forceTemplate: true });
+      showToast('已重置为当前阶段预设描述', 'info');
     });
     qs('share-relay-stage-pills')?.addEventListener('click', (ev) => {
       const pill = ev.target.closest('[data-stage]');
       if (!pill) return;
       setShareModalStage(pill.dataset.stage);
+      renderShareWizardFooter();
     });
     qs('share-relay-session-select')?.addEventListener('change', (ev) => {
       const val = ev.target.value;
@@ -7332,78 +7882,64 @@
       loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
       loadModalLocalArtifacts();
     });
-    qs('share-relay-local-select-all-btn')?.addEventListener('click', () => {
+    // Step 2: Local artifacts & manual AI recognition trigger
+    qs('share-local-select-all-btn')?.addEventListener('click', () => {
       const selectable = (state.shareModal.localArtifacts || []).filter((it) => !it.too_large);
-      const selMap = state.shareModal.selectedRelayPaths;
+      const selMap = state.shareModal.selectedPaths;
       const allSelected = selectable.length > 0 && selectable.every((it) => selMap.has(it.path));
       if (allSelected) {
         selMap.clear();
       } else {
         selectable.forEach((it) => {
-          if (!selMap.has(it.path)) selMap.set(it.path, { item: it, note: '' });
+          if (!selMap.has(it.path)) {
+            selMap.set(it.path, {
+              item: it,
+              note: it.ai_recommended && it.ai_note ? it.ai_note : '',
+            });
+          }
         });
       }
       renderModalLocalArtifactsLists();
     });
-    qs('share-relay-local-rescan-btn')?.addEventListener('click', () => loadModalLocalArtifacts());
-    qs('share-link-local-select-all-btn')?.addEventListener('click', () => {
-      const selectable = (state.shareModal.localArtifacts || []).filter((it) => !it.too_large);
-      const selMap = state.shareModal.selectedLinkPaths;
-      const allSelected = selectable.length > 0 && selectable.every((it) => selMap.has(it.path));
-      if (allSelected) {
-        selMap.clear();
-      } else {
-        selectable.forEach((it) => {
-          if (!selMap.has(it.path)) selMap.set(it.path, { item: it, note: '' });
-        });
-      }
-      renderModalLocalArtifactsLists();
-    });
-    qs('share-link-local-rescan-btn')?.addEventListener('click', () => loadModalLocalArtifacts());
+    qs('share-local-rescan-btn')?.addEventListener('click', () => loadModalLocalArtifacts());
     bindArtifactDropzone({
-      dropzoneId: 'share-relay-dropzone',
-      inputId: 'share-relay-files-input',
-      listId: 'share-relay-staged-list',
-      getItems: () => state.shareModal.relayFiles,
+      dropzoneId: 'share-dropzone',
+      inputId: 'share-files-input',
+      listId: 'share-staged-list',
+      getItems: () => state.shareModal.stagedFiles,
       onChange: updateShareAttachmentsSummary,
-    });
-    bindArtifactDropzone({
-      dropzoneId: 'share-link-dropzone',
-      inputId: 'share-link-files-input',
-      listId: 'share-link-staged-list',
-      getItems: () => state.shareModal.linkFiles,
-      onChange: updateShareAttachmentsSummary,
-    });
-
-    qs('share-relay-auto-art-toggle')?.addEventListener('change', async (ev) => {
-      const checked = Boolean(ev.target.checked);
-      state.shareModal.autoArtifactsEnabled = checked;
-      state.shareModal.autoArtifactsToggledInSession = true;
-      renderShareRelayAutoArtifactsCard();
-      persistRelayAutoArtifactPreference();
-      if (checked) {
-        if ((state.assistant.engines || []).length === 0) {
-          await loadAssistantStatus(false);
-          renderShareRelayAutoArtifactsCard();
-        }
-        const info = getRelayAgentReadiness();
-        if (info.readiness === 'not_connected' || info.readiness === 'hooked_no_cli') {
-          showToast('本地尚未连接可用的 Agent CLI 工具，请按下方指引完成连接', 'warn');
-        }
-      }
     });
 
     qs('share-relay-agent-engine')?.addEventListener('change', (ev) => {
-      state.shareModal.autoArtifactsEngine = String(ev.target.value || '').trim();
-      renderShareRelayAutoArtifactsCard();
-      persistRelayAutoArtifactPreference();
+      state.shareModal.analyzeEngine = String(ev.target.value || '').trim();
+      renderShareAnalyzeCard();
+      persistRelayAnalyzeEnginePreference();
+    });
+
+    qs('share-analyze-artifacts-btn')?.addEventListener('click', () => {
+      startRelayAnalyzePreview();
+    });
+
+    qs('share-analyze-abort-btn')?.addEventListener('click', async () => {
+      const job = state.shareModal.analyzeJob;
+      if (!job?.jobId) return;
+      try {
+        await apiFetch('/api/local/relay/analyze-artifacts/abort', {
+          method: 'POST',
+          body: { job_id: job.jobId },
+        });
+      } catch (err) {
+        showToast(`停止识别失败: ${err.message}`, 'error');
+      }
     });
 
     qs('share-relay-agent-login-btn')?.addEventListener('click', () => {
       const info = getRelayAgentReadiness();
-      const target = info.selectedEngine;
-      if (!target) return;
-      openEngineLoginModal(target, { pendingAction: null });
+      if (info.selectedEngine) {
+        openEngineLoginModal(info.selectedEngine, {
+          pendingAction: { action: 'relay_analyze_preview' },
+        });
+      }
     });
 
     qs('share-relay-agent-guide')?.addEventListener('click', async (ev) => {
@@ -7425,7 +7961,7 @@
           showToast(`已成功连接 ${rawTargets.length} 款本地 AI 工具`, 'success');
           await Promise.all([refreshStatusAndPending(), loadAssistantStatus(false)]);
           onAgentConnectionsChanged();
-          renderShareRelayAutoArtifactsCard();
+          renderShareAnalyzeCard();
         } catch (err) {
           showToast(`连接本地工具失败: ${err.message}`, 'error');
         } finally {
@@ -7438,7 +7974,7 @@
       const installBtn = ev.target.closest('[data-relay-open-install]');
       if (installBtn) {
         const targetId = installBtn.dataset.relayOpenInstall || '';
-        openEngineInstallModal(targetId, { action: 'relay_auto_artifacts_connect' });
+        openEngineInstallModal(targetId, { action: 'relay_analyze_preview' });
         return;
       }
 
@@ -7446,9 +7982,9 @@
       if (switchBtn) {
         const nextId = switchBtn.dataset.relaySwitchEngine || '';
         if (nextId) {
-          state.shareModal.autoArtifactsEngine = nextId;
-          renderShareRelayAutoArtifactsCard();
-          persistRelayAutoArtifactPreference();
+          state.shareModal.analyzeEngine = nextId;
+          renderShareAnalyzeCard();
+          persistRelayAnalyzeEnginePreference();
         }
         return;
       }
@@ -7470,7 +8006,7 @@
         recheckBtn.textContent = '检测中...';
         try {
           await Promise.all([loadStatus(), loadAssistantStatus(false)]);
-          renderShareRelayAutoArtifactsCard();
+          renderShareAnalyzeCard();
           const info = getRelayAgentReadiness();
           if (info.readiness === 'ready') {
             showToast(`已检测到本地 Agent：${info.selectedEngine?.name || '可用'}`, 'success');
@@ -7484,320 +8020,94 @@
       }
     });
 
-    qs('share-relay-auto-art-bg-btn')?.addEventListener('click', async () => {
-      const job = state.shareModal.autoArtifactsJob;
-      const shareId = job?.shareId || '';
-      const stageVal = job?.stageVal || state.shareModal.stage || '';
-      const isRunning = job?.status === 'running';
-      state.shareModal.autoArtifactsJob = null;
-      renderShareRelayAutoArtifactsProgress();
-      if (isRunning) {
-        showToast('本地 Agent 将在后台继续分析并上传产物，完成后自动刷新列表', 'info');
+    // Step 3: Org-tree recipient picker
+    qs('share-selected-recipients-bar')?.addEventListener('click', (ev) => {
+      const rmDept = ev.target.closest('[data-remove-dept]');
+      if (rmDept) {
+        state.shareModal.selectedDeptIds.delete(String(rmDept.dataset.removeDept || ''));
+        renderModalRecipientTree();
+        return;
       }
-      await navigateAfterShareCreated({
-        subTab: 'sent',
-        highlightId: shareId,
-        stageVal,
-      });
-    });
-
-    qs('share-relay-auto-art-abort-btn')?.addEventListener('click', async () => {
-      const job = state.shareModal.autoArtifactsJob;
-      if (!job?.jobId) return;
-      try {
-        await apiFetch('/api/local/remote/shares/auto-artifacts/abort', {
-          method: 'POST',
-          body: { job_id: job.jobId },
-        });
-      } catch (err) {
-        showToast(`停止分析失败: ${err.message}`, 'error');
+      const rmUser = ev.target.closest('[data-remove-user]');
+      if (rmUser) {
+        state.shareModal.selectedUserIds.delete(String(rmUser.dataset.removeUser || ''));
+        renderModalRecipientTree();
+        return;
+      }
+      if (ev.target.closest('[data-clear-recipients]')) {
+        state.shareModal.selectedDeptIds.clear();
+        state.shareModal.selectedUserIds.clear();
+        renderModalRecipientTree();
       }
     });
 
-    qs('share-relay-auto-art-retry-btn')?.addEventListener('click', async () => {
-      const job = state.shareModal.autoArtifactsJob;
-      if (!job?.shareId || !job?.payload) return;
-      const info = getRelayAgentReadiness();
-      const nextEngine = info.selectedEngine?.available
-        ? info.selectedEngine.id
-        : job.payload.engine || '';
-      await startRelayAutoArtifactsJob(
-        job.shareId,
-        { ...job.payload, engine: nextEngine },
-        {
-          stageVal: job.stageVal,
-          manualUploadedCount: job.manualUploadedCount,
-          trackInModal: true,
-        }
-      );
+    qs('share-recent-recipients-wrap')?.addEventListener('click', (ev) => {
+      const chip = ev.target.closest('[data-pick-user]');
+      if (!chip) return;
+      const uid = String(chip.dataset.pickUser || '');
+      if (!uid) return;
+      if (state.shareModal.selectedUserIds.has(uid)) state.shareModal.selectedUserIds.delete(uid);
+      else state.shareModal.selectedUserIds.add(uid);
+      renderModalRecipientTree();
     });
 
-    qs('share-relay-submit-btn')?.addEventListener('click', async () => {
-      const submitBtn = qs('share-relay-submit-btn');
-      const userIds = Array.from(state.shareModal.selectedUserIds).map((v) => Number(v) || v);
-      const deptIds = Array.from(state.shareModal.selectedDeptIds).map((v) => Number(v) || v);
-      const stageVal = state.shareModal.stage || qs('share-relay-stage')?.value || 'general';
-      const autoAnalyze = Boolean(state.shareModal.autoArtifactsEnabled);
-      const origText = submitBtn.textContent;
-      submitBtn.disabled = true;
-      try {
-        let selectedAgentId = '';
-        if (autoAnalyze) {
-          if ((state.assistant.engines || []).length === 0) {
-            await loadAssistantStatus(false);
-            renderShareRelayAutoArtifactsCard();
-          }
-          const info = getRelayAgentReadiness();
-          if (!info.selectedEngine || !info.selectedEngine.available) {
-            showToast('请先安装并连接本地 Agent 工具，或关闭「本地 Agent 自动上传产物」开关', 'warn');
-            openEngineInstallModal(
-              info.selectedEngine || info.connectedOnlyEngines[0] || info.engines[0] || '',
-              { action: 'relay_auto_artifacts_connect' }
-            );
-            return;
-          }
-          selectedAgentId = info.selectedEngine.id;
-        }
+    qs('share-recipient-filter')?.addEventListener('input', (ev) => {
+      state.shareModal.recipientQuery = ev.target.value;
+      renderModalRecipientTree();
+    });
 
-        const syncOk = await ensureModalPickedSessionSynced(submitBtn);
-        if (!syncOk) return;
-        submitBtn.textContent = '正在创建接力...';
-        const relayTitle = qs('share-relay-title').value.trim();
-        const relayNote = qs('share-relay-note').value.trim();
-        const body = {
-          session_id: state.shareModal.sessionId,
-          session_ids: state.shareModal.sessionIds,
-          share_scope: state.shareModal.shareScope,
-          project_key: state.shareModal.projectKey,
-          project_name: state.shareModal.projectName,
-          agent_types: state.shareModal.agentTypes,
-          title: relayTitle,
-          stage: stageVal,
-          handoff_note: relayNote,
-          user_ids: userIds,
-          department_ids: deptIds,
-        };
-        if (state.shareModal.parentShare?.id) {
-          body.parent_share_id = state.shareModal.parentShare.id;
-        }
-        const res = await apiFetch('/api/local/remote/shares', {
-          method: 'POST',
-          body,
-        });
-        const share = res.share || res;
-        const localEntries = Array.from(state.shareModal.selectedRelayPaths.values());
-        const manualEntries = state.shareModal.relayFiles || [];
-        const totalFiles = localEntries.length + manualEntries.length;
-        let uploadedCount = 0;
-        const uploadErrors = [];
-        let latestMcpPrompt = '';
-        const alreadyUploadedPaths = [];
-
-        if (totalFiles > 0 && share.id) {
-          if (localEntries.length > 0) {
-            const localRes = await uploadLocalArtifactPaths(localEntries, {
-              endpoint: '/api/local/remote/shares/artifacts/from-path',
-              idField: 'share_id',
-              idValue: share.id,
-              stage: stageVal,
-              startIndex: 0,
-              totalCount: totalFiles,
-              onProgress: (idx, total) => {
-                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
-              },
-            });
-            uploadedCount += localRes.uploaded.length;
-            uploadErrors.push(...localRes.errors);
-            for (const entry of localEntries) {
-              const p = entry?.item?.path || entry?.path;
-              if (p) alreadyUploadedPaths.push(p);
-            }
-            if (localRes.latestMcpPrompt) {
-              latestMcpPrompt = localRes.latestMcpPrompt;
-            }
-          }
-          if (manualEntries.length > 0) {
-            const upRes = await uploadStagedArtifacts(manualEntries, {
-              endpoint: '/api/local/remote/shares/artifacts',
-              idParam: 'share_id',
-              idValue: share.id,
-              stage: stageVal,
-              startIndex: localEntries.length,
-              totalCount: totalFiles,
-              onProgress: (idx, total) => {
-                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
-              },
-            });
-            uploadedCount += upRes.uploaded.length;
-            uploadErrors.push(...upRes.errors);
-            if (upRes.latestMcpPrompt) {
-              latestMcpPrompt = upRes.latestMcpPrompt;
-            }
-          }
-          if (uploadedCount > 0 && !latestMcpPrompt) {
-            try {
-              const detailRes = await apiFetch(
-                `/api/local/remote/shares/detail?share_id=${encodeURIComponent(share.id)}&record_view=false&include_events=false`
-              );
-              latestMcpPrompt = detailRes.mcp_prompt || detailRes.share?.mcp_prompt || '';
-            } catch {
-              // Keep base prompt if detail refresh fails
-            }
-          }
-          if (uploadErrors.length === 0) {
-            state.shareModal.selectedRelayPaths.clear();
-            state.shareModal.relayFiles = [];
-            renderModalLocalArtifactsLists();
-            renderStagedArtifactsList('share-relay-staged-list', state.shareModal.relayFiles, updateShareAttachmentsSummary);
-          }
-        }
-
-        if (autoAnalyze && share.id) {
-          submitBtn.textContent = '正在启动本地 Agent 分析...';
-          const autoPayload = {
-            share_id: share.id,
-            session_id: state.shareModal.sessionId,
-            session_ids: state.shareModal.sessionIds,
-            workspace_path: state.shareModal.workspacePath,
-            files_touched: state.shareModal.filesTouched,
-            stage: stageVal,
-            title: relayTitle,
-            handoff_note: relayNote,
-            parent_share_id: state.shareModal.parentShare?.id || '',
-            engine: selectedAgentId,
-            already_uploaded_paths: alreadyUploadedPaths,
-          };
-          const startedJob = await startRelayAutoArtifactsJob(share.id, autoPayload, {
-            stageVal,
-            manualUploadedCount: uploadedCount,
-            trackInModal: true,
-          });
-          if (startedJob) {
-            if (uploadErrors.length > 0) {
-              showToast(`接力已创建，部分手动附件失败，正在通过本地 Agent 分析产物...`, 'warn');
-            } else {
-              showToast(`接力已创建，正在通过 ${startedJob.engineName || '本地 Agent'} 分析并上传本轮产物...`, 'info');
-            }
-            if (state.activeTab === 'relay') {
-              loadRelayTab();
-            }
-          }
-          return;
-        }
-
-        if (uploadErrors.length > 0) {
-          showToast(`接力已创建，已跳转至「我发起的」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
-        } else if (uploadedCount > 0) {
-          showToast(`团队接力已创建（附带 ${uploadedCount} 个交付产物），已跳转至「我发起的」`, 'success');
-        } else {
-          showToast('团队接力已创建，已跳转至「我发起的」，可直接点击「复制提示词」', 'success');
-        }
-        await navigateAfterShareCreated({
-          subTab: 'sent',
-          highlightId: share.id || '',
-          stageVal,
-        });
-      } catch (err) {
-        showToast(`发起接力失败: ${err.message}`, 'error');
-      } finally {
-        submitBtn.disabled = false;
-        submitBtn.textContent = origText;
+    qs('share-org-tree-toggle-all-btn')?.addEventListener('click', () => {
+      const data = state.remote.colleagues || {};
+      const users = Array.isArray(data.users) ? data.users : [];
+      const depts = Array.isArray(data.departments) ? data.departments : [];
+      const { roots, deptById } = buildColleaguesOrgTree(depts, users);
+      const expandableIds = Array.from(deptById.keys());
+      if (roots.some((r) => r.id === '__unassigned__')) {
+        expandableIds.push('__unassigned__');
       }
-    });
-
-    qs('share-copy-mcp-btn')?.addEventListener('click', () => {
-      copyToClipboard(qs('share-mcp-prompt-out').textContent, '已复制 MCP 接力提示词');
-    });
-
-    qs('share-link-submit-btn')?.addEventListener('click', async () => {
-      const submitBtn = qs('share-link-submit-btn');
-      const hours = Number(qs('share-link-expiry').value || 168);
-      const origText = submitBtn.textContent;
-      submitBtn.disabled = true;
-      try {
-        const syncOk = await ensureModalPickedSessionSynced(submitBtn);
-        if (!syncOk) return;
-        submitBtn.textContent = '正在生成外链...';
-        const res = await apiFetch('/api/local/remote/share-links', {
-          method: 'POST',
-          body: {
-            session_id: state.shareModal.sessionId,
-            session_ids: state.shareModal.sessionIds,
-            share_scope: state.shareModal.shareScope,
-            project_key: state.shareModal.projectKey,
-            project_name: state.shareModal.projectName,
-            agent_types: state.shareModal.agentTypes,
-            title: qs('share-link-title').value.trim(),
-            note: qs('share-link-note').value.trim(),
-            expires_in_hours: hours,
-          },
-        });
-        const link = res.link || res;
-        const localEntries = Array.from(state.shareModal.selectedLinkPaths.values());
-        const manualEntries = state.shareModal.linkFiles || [];
-        const totalFiles = localEntries.length + manualEntries.length;
-        let uploadedCount = 0;
-        const uploadErrors = [];
-        const stageVal = state.shareModal.stage || qs('share-relay-stage')?.value || 'general';
-        if (totalFiles > 0 && link.id) {
-          if (localEntries.length > 0) {
-            const localRes = await uploadLocalArtifactPaths(localEntries, {
-              endpoint: '/api/local/remote/share-links/artifacts/from-path',
-              idField: 'link_id',
-              idValue: link.id,
-              stage: stageVal,
-              startIndex: 0,
-              totalCount: totalFiles,
-              onProgress: (idx, total) => {
-                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
-              },
-            });
-            uploadedCount += localRes.uploaded.length;
-            uploadErrors.push(...localRes.errors);
-          }
-          if (manualEntries.length > 0) {
-            const upRes = await uploadStagedArtifacts(manualEntries, {
-              endpoint: '/api/local/remote/share-links/artifacts',
-              idParam: 'link_id',
-              idValue: link.id,
-              stage: stageVal,
-              startIndex: localEntries.length,
-              totalCount: totalFiles,
-              onProgress: (idx, total) => {
-                submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
-              },
-            });
-            uploadedCount += upRes.uploaded.length;
-            uploadErrors.push(...upRes.errors);
-          }
-          if (uploadErrors.length === 0) {
-            state.shareModal.selectedLinkPaths.clear();
-            state.shareModal.linkFiles = [];
-            renderModalLocalArtifactsLists();
-            renderStagedArtifactsList('share-link-staged-list', state.shareModal.linkFiles, updateShareAttachmentsSummary);
-          }
-        }
-        if (uploadErrors.length > 0) {
-          showToast(`只读外链已生成，已跳转至「只读外链」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
-        } else if (uploadedCount > 0) {
-          showToast(`只读外链已生成（附带 ${uploadedCount} 个产物），已跳转至「只读外链」`, 'success');
-        } else {
-          showToast('只读分享外链已生成，已跳转至「只读外链」', 'success');
-        }
-        await navigateAfterShareCreated({
-          subTab: 'links',
-          highlightId: link.id || '',
-        });
-      } catch (err) {
-        showToast(`生成外链失败: ${err.message}`, 'error');
-      } finally {
-        submitBtn.disabled = false;
-        submitBtn.textContent = origText;
+      if (expandableIds.length === 0) return;
+      state.shareModal.orgTreeInitDone = true;
+      const allExpanded = state.shareModal.expandedDeptIds.size >= expandableIds.length;
+      if (allExpanded) {
+        state.shareModal.expandedDeptIds.clear();
+      } else {
+        for (const id of expandableIds) state.shareModal.expandedDeptIds.add(id);
       }
+      renderModalRecipientTree();
     });
 
-    qs('share-copy-url-btn')?.addEventListener('click', () => {
-      copyToClipboard(qs('share-link-url-out').value, '已复制分享链接');
+    qs('share-org-tree')?.addEventListener('click', (ev) => {
+      const toggleBtn = ev.target.closest('[data-toggle-dept]');
+      if (!toggleBtn) return;
+      const deptId = String(toggleBtn.dataset.toggleDept || '');
+      if (!deptId) return;
+      state.shareModal.orgTreeInitDone = true;
+      if (state.shareModal.expandedDeptIds.has(deptId)) {
+        state.shareModal.expandedDeptIds.delete(deptId);
+      } else {
+        state.shareModal.expandedDeptIds.add(deptId);
+      }
+      renderModalRecipientTree();
+    });
+
+    qs('share-org-tree')?.addEventListener('change', (ev) => {
+      const deptCb = ev.target.closest('[data-pick-dept-cb]');
+      if (deptCb) {
+        const did = String(deptCb.dataset.pickDeptCb || '');
+        if (!did) return;
+        if (deptCb.checked) state.shareModal.selectedDeptIds.add(did);
+        else state.shareModal.selectedDeptIds.delete(did);
+        renderModalRecipientTree();
+        return;
+      }
+      const userCb = ev.target.closest('[data-pick-user-cb]');
+      if (userCb) {
+        const uid = String(userCb.dataset.pickUserCb || '');
+        if (!uid) return;
+        if (userCb.checked) state.shareModal.selectedUserIds.add(uid);
+        else state.shareModal.selectedUserIds.delete(uid);
+        renderModalRecipientTree();
+      }
     });
 
     qs('share-existing-links-list')?.addEventListener('click', (ev) => {
@@ -8631,7 +8941,7 @@
       renderAssistantTemplates();
       renderAssistantScheduleForm();
       if (isShareModalOpen()) {
-        renderShareRelayAutoArtifactsCard();
+        renderShareAnalyzeCard();
       }
     } catch (err) {
       showToast(`加载 AI 助手状态失败: ${err.message}`, 'error');
@@ -8831,9 +9141,10 @@
           ? '安装并登录完成后点击「重新检测」，将自动继续生成日/周报；也可直接切换为本机已安装工具。'
           : modal.pendingAction?.action === 'chat'
             ? '您的提问已保留在输入框，安装完成并点击「重新检测」后将自动发送；也可直接切换为本机已安装工具。'
-            : modal.pendingAction?.action === 'relay_auto_artifacts' ||
+            : modal.pendingAction?.action === 'relay_analyze_preview' ||
+                modal.pendingAction?.action === 'relay_auto_artifacts' ||
                 modal.pendingAction?.action === 'relay_auto_artifacts_connect'
-              ? '安装并登录本地 Agent CLI 后点击「重新检测」，即可分析本轮会话并自动上传移交产物；也可直接切换为本机已安装工具。'
+              ? '安装并登录本地 Agent CLI 后点击「重新检测」，即可智能识别本轮移交产物；也可直接切换为本机已安装工具。'
               : 'AI 助手直接调用您本机安装的 AI CLI 工具与内置 AgentFlow MCP 协作。';
     }
 
@@ -8905,11 +9216,13 @@
             ? '并生成报告'
             : modal.pendingAction?.action === 'chat'
               ? '并发送'
-              : modal.pendingAction?.action === 'relay_auto_artifacts'
-                ? '并分析产物'
-                : modal.pendingAction?.action === 'relay_auto_artifacts_connect'
-                  ? '用于流转分析'
-                  : '';
+              : modal.pendingAction?.action === 'relay_analyze_preview'
+                ? '并识别产物'
+                : modal.pendingAction?.action === 'relay_auto_artifacts'
+                  ? '并分析产物'
+                  : modal.pendingAction?.action === 'relay_auto_artifacts_connect'
+                    ? '用于流转分析'
+                    : '';
         switchList.innerHTML = availableOthers
           .map(
             (e) =>
@@ -9122,9 +9435,11 @@
             ? '并生成报告'
             : modal.pendingAction?.action === 'chat'
               ? '并发送'
-              : modal.pendingAction?.action === 'relay_auto_artifacts'
-                ? '并重试分析'
-                : '';
+              : modal.pendingAction?.action === 'relay_analyze_preview'
+                ? '并重试识别'
+                : modal.pendingAction?.action === 'relay_auto_artifacts'
+                  ? '并重试分析'
+                  : '';
         switchList.innerHTML = others
           .map(
             (e) =>
@@ -9189,28 +9504,22 @@
       await sendAssistantMessage(pendingAction.overridePrompt || pendingAction.prompt || '');
     } else if (pendingAction.action === 'report') {
       await triggerReportGenerate(pendingAction.reportKind || 'daily');
+    } else if (pendingAction.action === 'relay_analyze_preview') {
+      if (state.assistant.selectedEngine) {
+        state.shareModal.analyzeEngine = state.assistant.selectedEngine;
+        persistRelayAnalyzeEnginePreference();
+      }
+      renderShareAnalyzeCard();
+      if (isShareModalOpen()) {
+        await startRelayAnalyzePreview();
+      }
     } else if (pendingAction.action === 'relay_auto_artifacts_connect') {
       if (state.assistant.selectedEngine) {
-        state.shareModal.autoArtifactsEngine = state.assistant.selectedEngine;
-        persistRelayAutoArtifactPreference();
+        state.shareModal.analyzeEngine = state.assistant.selectedEngine;
+        persistRelayAnalyzeEnginePreference();
       }
-      renderShareRelayAutoArtifactsCard();
-      showToast('本地 Agent 已就绪，可立即点击「发起团队接力」自动分析并上传产物', 'success');
-    } else if (pendingAction.action === 'relay_auto_artifacts' && pendingAction.shareId && pendingAction.payload) {
-      const nextEngine =
-        state.shareModal.autoArtifactsEngine ||
-        state.assistant.selectedEngine ||
-        pendingAction.payload.engine ||
-        '';
-      await startRelayAutoArtifactsJob(
-        pendingAction.shareId,
-        { ...pendingAction.payload, engine: nextEngine },
-        {
-          stageVal: pendingAction.stageVal || pendingAction.payload.stage || 'general',
-          manualUploadedCount: Number(pendingAction.manualUploadedCount || 0),
-          trackInModal: isShareModalOpen(),
-        }
-      );
+      renderShareAnalyzeCard();
+      showToast('本地 Agent 已就绪，可点击「智能识别本轮产物」进行只读分析', 'success');
     }
   }
 
@@ -9921,9 +10230,13 @@
       if (!eng) return;
       const pending = state.assistant.loginModal.pendingAction;
       state.assistant.selectedEngine = eng.id;
-      if (pending?.action === 'relay_auto_artifacts' || pending?.action === 'relay_auto_artifacts_connect') {
-        state.shareModal.autoArtifactsEngine = eng.id;
-        persistRelayAutoArtifactPreference();
+      if (
+        pending?.action === 'relay_analyze_preview' ||
+        pending?.action === 'relay_auto_artifacts' ||
+        pending?.action === 'relay_auto_artifacts_connect'
+      ) {
+        state.shareModal.analyzeEngine = eng.id;
+        persistRelayAnalyzeEnginePreference();
       }
       if (pending?.action === 'report') {
         const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
@@ -9961,9 +10274,13 @@
       if (!eng) return;
       const pending = state.assistant.installModal.pendingAction;
       state.assistant.selectedEngine = eng.id;
-      if (pending?.action === 'relay_auto_artifacts' || pending?.action === 'relay_auto_artifacts_connect') {
-        state.shareModal.autoArtifactsEngine = eng.id;
-        persistRelayAutoArtifactPreference();
+      if (
+        pending?.action === 'relay_analyze_preview' ||
+        pending?.action === 'relay_auto_artifacts' ||
+        pending?.action === 'relay_auto_artifacts_connect'
+      ) {
+        state.shareModal.analyzeEngine = eng.id;
+        persistRelayAnalyzeEnginePreference();
       }
       if (pending?.action === 'report') {
         const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
@@ -9991,9 +10308,13 @@
       if (activeEng && activeEng.available) {
         const pending = modal.pendingAction;
         state.assistant.selectedEngine = activeEng.id;
-        if (pending?.action === 'relay_auto_artifacts' || pending?.action === 'relay_auto_artifacts_connect') {
-          state.shareModal.autoArtifactsEngine = activeEng.id;
-          persistRelayAutoArtifactPreference();
+        if (
+          pending?.action === 'relay_analyze_preview' ||
+          pending?.action === 'relay_auto_artifacts' ||
+          pending?.action === 'relay_auto_artifacts_connect'
+        ) {
+          state.shareModal.analyzeEngine = activeEng.id;
+          persistRelayAnalyzeEnginePreference();
         }
         if (pending?.action === 'report') {
           const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');

@@ -17,6 +17,7 @@ import (
 	"modelreporter/agent-flow/internal/assistant"
 	"modelreporter/agent-flow/internal/config"
 	"modelreporter/agent-flow/internal/remote"
+	syncer "modelreporter/agent-flow/internal/sync"
 )
 
 const (
@@ -38,8 +39,44 @@ type relayAutoArtifactsRequest struct {
 	Title                string   `json:"title"`
 	HandoffNote          string   `json:"handoff_note"`
 	ParentShareID        string   `json:"parent_share_id"`
+	Mode                 string   `json:"mode"`
 	Engine               string   `json:"engine"`
 	AlreadyUploadedPaths []string `json:"already_uploaded_paths"`
+}
+
+type relayAnalyzeArtifactsRequest struct {
+	SessionID     string   `json:"session_id"`
+	SessionIDs    []string `json:"session_ids"`
+	WorkspacePath string   `json:"workspace_path"`
+	FilesTouched  []string `json:"files_touched"`
+	Stage         string   `json:"stage"`
+	Title         string   `json:"title"`
+	HandoffNote   string   `json:"handoff_note"`
+	Mode          string   `json:"mode"`
+	Engine        string   `json:"engine"`
+}
+
+type relayAnalyzedArtifact struct {
+	Path          string `json:"path"`
+	Name          string `json:"name"`
+	RelPath       string `json:"rel_path"`
+	Size          int64  `json:"size"`
+	MimeType      string `json:"mime_type"`
+	Source        string `json:"source"`
+	SourceLabel   string `json:"source_label"`
+	ModTime       string `json:"mod_time"`
+	TooLarge      bool   `json:"too_large"`
+	Note          string `json:"note"`
+	AIRecommended bool   `json:"ai_recommended"`
+}
+
+type relayAnalysisResult struct {
+	Plan    relayArtifactPlan
+	Items   []relayAnalyzedArtifact
+	Skipped []relayAutoSkippedArtifact
+	AuthReq assistant.AuthRequirement
+	Aborted bool
+	Err     error
 }
 
 type relayArtifactPlan struct {
@@ -147,6 +184,43 @@ var relayStageDescriptions = map[string]string{
 	"ops":     "发布运维 / 上线移交 (ops)",
 }
 
+func (s *Server) resolveRelayAnalyzeEngine(ctx context.Context, rawEngine string) (config.Config, assistant.MCPConfig, assistant.AssistantSettings, assistant.EngineInfo, *engineNotInstalledError) {
+	cfg, mcpCfg, _, engines := s.assistant.contextBundle(ctx)
+	settings := assistant.DefaultSettings()
+	if s.assistant.store != nil {
+		if loaded, loadErr := s.assistant.store.LoadSettings(); loadErr == nil {
+			settings = loaded
+		}
+	}
+
+	reqEngine := assistant.NormalizeEngineID(rawEngine)
+	if reqEngine == "" {
+		preferred := settings.RelayAutoAnalyzeEngine
+		if preferred == "" {
+			preferred = settings.DefaultEngine
+		}
+		reqEngine = assistant.PickDefaultEngine(engines, preferred)
+	}
+	engInfo, ok := findEngineInfo(engines, reqEngine)
+	if !ok || !engInfo.Available {
+		return cfg, mcpCfg, settings, engInfo, newEngineNotInstalledError(reqEngine, engInfo, ok)
+	}
+	return cfg, mcpCfg, settings, engInfo, nil
+}
+
+func (s *Server) registerRelayAnalysisRun(prefix string) (string, context.Context, context.CancelFunc) {
+	jobID := assistant.NewID(prefix)
+	s.assistant.mu.Lock()
+	baseCtx := s.assistant.baseCtx
+	s.assistant.mu.Unlock()
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(baseCtx, relayAutoArtifactsTimeout)
+	s.assistant.registerRun(jobID, cancel)
+	return jobID, runCtx, cancel
+}
+
 func (s *Server) handleRemoteShareAutoArtifacts(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -173,38 +247,13 @@ func (s *Server) handleRemoteShareAutoArtifacts(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	cfg, mcpCfg, _, engines := s.assistant.contextBundle(r.Context())
-	settings := assistant.DefaultSettings()
-	if s.assistant.store != nil {
-		if loaded, loadErr := s.assistant.store.LoadSettings(); loadErr == nil {
-			settings = loaded
-		}
-	}
-
-	reqEngine := assistant.NormalizeEngineID(req.Engine)
-	if reqEngine == "" {
-		preferred := settings.RelayAutoAnalyzeEngine
-		if preferred == "" {
-			preferred = settings.DefaultEngine
-		}
-		reqEngine = assistant.PickDefaultEngine(engines, preferred)
-	}
-	engInfo, ok := findEngineInfo(engines, reqEngine)
-	if !ok || !engInfo.Available {
-		writeEngineNotInstalledError(w, newEngineNotInstalledError(reqEngine, engInfo, ok))
+	cfg, mcpCfg, settings, engInfo, engErr := s.resolveRelayAnalyzeEngine(r.Context(), req.Engine)
+	if engErr != nil {
+		writeEngineNotInstalledError(w, engErr)
 		return
 	}
 
-	jobID := assistant.NewID("relay_art")
-	s.assistant.mu.Lock()
-	baseCtx := s.assistant.baseCtx
-	s.assistant.mu.Unlock()
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	runCtx, cancel := context.WithTimeout(baseCtx, relayAutoArtifactsTimeout)
-	s.assistant.registerRun(jobID, cancel)
-
+	jobID, runCtx, cancel := s.registerRelayAnalysisRun("relay_art")
 	go s.runRelayAutoArtifactsJob(runCtx, cancel, jobID, req, cfg, mcpCfg, settings, engInfo, rc)
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
@@ -218,6 +267,50 @@ func (s *Server) handleRemoteShareAutoArtifacts(w http.ResponseWriter, r *http.R
 }
 
 func (s *Server) handleRemoteShareAutoArtifactsAbort(w http.ResponseWriter, r *http.Request) {
+	s.handleRelayAnalysisAbortCommon(w, r)
+}
+
+func (s *Server) handleRelayAnalyzeArtifacts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.assistant == nil {
+		writeError(w, http.StatusInternalServerError, "assistant unavailable")
+		return
+	}
+
+	var req relayAnalyzeArtifactsRequest
+	if err := decodeJSONBody(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	cfg, mcpCfg, settings, engInfo, engErr := s.resolveRelayAnalyzeEngine(r.Context(), req.Engine)
+	if engErr != nil {
+		writeEngineNotInstalledError(w, engErr)
+		return
+	}
+
+	// Remote client is optional for preview analysis (local sessions may not be synced yet).
+	rc, _ := s.remoteClient()
+	jobID, runCtx, cancel := s.registerRelayAnalysisRun("relay_analyze")
+	go s.runRelayAnalyzeArtifactsJob(runCtx, cancel, jobID, req, cfg, mcpCfg, settings, engInfo, rc)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":             true,
+		"job_id":         jobID,
+		"engine":         engInfo.ID,
+		"engine_name":    engInfo.Name,
+		"hook_installed": engInfo.HookInstalled,
+	})
+}
+
+func (s *Server) handleRelayAnalyzeArtifactsAbort(w http.ResponseWriter, r *http.Request) {
+	s.handleRelayAnalysisAbortCommon(w, r)
+}
+
+func (s *Server) handleRelayAnalysisAbortCommon(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -240,6 +333,291 @@ func (s *Server) handleRemoteShareAutoArtifactsAbort(w http.ResponseWriter, r *h
 	}
 	aborted := s.assistant.abortRun(jobID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "aborted": aborted})
+}
+
+func (s *Server) executeRelayArtifactAnalysis(
+	runCtx context.Context,
+	req relayAutoArtifactsRequest,
+	cfg config.Config,
+	mcpCfg assistant.MCPConfig,
+	settings assistant.AssistantSettings,
+	eng assistant.EngineInfo,
+	rc *remote.Client,
+	onProgress func(phase, message string, extra map[string]any),
+) relayAnalysisResult {
+	onProgress("collecting", "正在收集本轮会话上下文与本地候选文件...", nil)
+
+	sessionIDs := collectUniqueSessionIDs(req.SessionID, req.SessionIDs)
+	discovered := discoverSessionLocalArtifacts(runCtx, discoverSessionArtifactsOptions{
+		HomeDir:       s.homeDir,
+		UserHome:      s.userHome,
+		Config:        cfg,
+		Now:           s.now,
+		SessionIDs:    sessionIDs,
+		WorkspacePath: req.WorkspacePath,
+		FilesTouched:  req.FilesTouched,
+		RemoteClient:  rc,
+	})
+
+	primaryWS := strings.TrimSpace(discovered.WorkspacePath)
+	if primaryWS == "" {
+		primaryWS = strings.TrimSpace(req.WorkspacePath)
+	}
+	if primaryWS != "" {
+		primaryWS = filepath.Clean(primaryWS)
+	}
+
+	candidates := mergeRecentWorkspaceDeliverables(discovered.Items, primaryWS, s.now())
+	turns := fetchSessionTurnSnippets(runCtx, rc, sessionIDs)
+	if len(turns) == 0 && len(sessionIDs) > 0 {
+		turns = collectLocalSessionTurnSnippets(s.homeDir, s.userHome, cfg, s.now, sessionIDs)
+	}
+
+	if runCtx.Err() != nil {
+		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+	}
+
+	onProgress("analyzing", fmt.Sprintf("正在调用本地 %s 分析本轮移交产物...", eng.Name), map[string]any{
+		"candidate_count": len(candidates),
+	})
+
+	prompt := buildRelayArtifactAnalysisPrompt(req, primaryWS, turns, candidates)
+	workDir := primaryWS
+	if workDir != "" {
+		if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
+			workDir = ""
+		}
+	}
+	if workDir == "" {
+		workDir = assistant.AssistantWorkspaceDir(s.homeDir)
+	}
+
+	var toolMu sync.Mutex
+	var toolList []assistant.ToolEvent
+	res, runErr := s.assistant.runner.Run(runCtx, assistant.RunRequest{
+		Engine:       eng.ID,
+		BinaryPath:   eng.BinaryPath,
+		Prompt:       prompt,
+		Permission:   assistant.ModeReadOnly,
+		IsScheduled:  false,
+		WorkspaceDir: workDir,
+		UserHome:     s.userHome,
+		HomeDir:      s.homeDir,
+		MCP:          mcpCfg,
+		AutoSyncMCP:  settings.AutoSyncMCP,
+		OnEvent: func(ev assistant.StreamEvent) {
+			if ev.ToolEvent == nil {
+				return
+			}
+			toolMu.Lock()
+			toolList = appendOrUpdateTool(toolList, *ev.ToolEvent)
+			toolSnapshot := append([]assistant.ToolEvent(nil), toolList...)
+			toolMu.Unlock()
+			label := strings.TrimSpace(ev.ToolEvent.Name)
+			if label == "" {
+				label = "分析文件"
+			}
+			onProgress("analyzing", fmt.Sprintf("本地 %s 正在检查：%s", eng.Name, label), map[string]any{
+				"tool_calls": toolSnapshot,
+			})
+		},
+	})
+
+	if errors.Is(runCtx.Err(), context.Canceled) {
+		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+	}
+
+	errStr := ""
+	if runErr != nil {
+		errStr = runErr.Error()
+	}
+	authReq := assistant.DetectAuthRequired(eng.ID, errStr, res.Content, res.Stderr)
+	if authReq.Required {
+		return relayAnalysisResult{AuthReq: authReq, Err: errors.New(authReq.Reason)}
+	}
+	if runErr != nil {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return relayAnalysisResult{Err: errors.New("本地 Agent 产物分析超时，请稍后重试或手动选择文件上传")}
+		}
+		return relayAnalysisResult{Err: runErr}
+	}
+
+	plan, parseErr := parseRelayArtifactPlan(res.Content)
+	if parseErr != nil {
+		return relayAnalysisResult{Err: fmt.Errorf("未能从 %s 返回中解析出产物清单：%v", eng.Name, parseErr)}
+	}
+
+	alreadySet := make(map[string]bool, len(req.AlreadyUploadedPaths))
+	for _, p := range req.AlreadyUploadedPaths {
+		if clean := cleanAbsKey(p); clean != "" {
+			alreadySet[clean] = true
+		}
+	}
+	candidateByKey := make(map[string]LocalArtifactCandidate, len(candidates))
+	for _, c := range candidates {
+		if k := cleanAbsKey(c.Path); k != "" {
+			candidateByKey[k] = c
+		}
+	}
+
+	var items []relayAnalyzedArtifact
+	var skipped []relayAutoSkippedArtifact
+	seenUpload := make(map[string]bool)
+
+	for _, item := range plan.Artifacts {
+		if len(items) >= maxAutoRelayArtifacts {
+			skipped = append(skipped, relayAutoSkippedArtifact{
+				Path:   item.Path,
+				Reason: fmt.Sprintf("超过单轮自动识别数量上限（%d 个）", maxAutoRelayArtifacts),
+			})
+			continue
+		}
+		resolvedPath, relPath, skipReason := resolveAndValidateRelayArtifactPath(item.Path, primaryWS, candidates, s.homeDir)
+		if skipReason != "" {
+			skipped = append(skipped, relayAutoSkippedArtifact{Path: item.Path, Reason: skipReason})
+			continue
+		}
+		key := cleanAbsKey(resolvedPath)
+		if alreadySet[key] || seenUpload[key] {
+			skipped = append(skipped, relayAutoSkippedArtifact{Path: resolvedPath, Reason: "已上传或重复文件"})
+			continue
+		}
+		seenUpload[key] = true
+		note := strings.TrimSpace(item.Note)
+		if note == "" {
+			note = strings.TrimSpace(item.Reason)
+		}
+		if note == "" {
+			note = fmt.Sprintf("由本地 %s 自动识别为本轮交付产物", eng.Name)
+		}
+		note = truncateRunes(note, 200)
+
+		var size int64
+		var modTime string
+		source := "agent_discovered"
+		sourceLabel := "AI 发现产物"
+		mimeType := detectArtifactMimeType(resolvedPath)
+		if cand, ok := candidateByKey[key]; ok {
+			size = cand.Size
+			modTime = cand.ModTime
+			if cand.Source != "" {
+				source = cand.Source
+			}
+			if cand.SourceLabel != "" {
+				sourceLabel = cand.SourceLabel
+			}
+			if cand.MimeType != "" {
+				mimeType = cand.MimeType
+			}
+		} else if info, err := os.Stat(resolvedPath); err == nil {
+			size = info.Size()
+			modTime = info.ModTime().UTC().Format(time.RFC3339)
+		}
+
+		items = append(items, relayAnalyzedArtifact{
+			Path:          resolvedPath,
+			Name:          filepath.Base(resolvedPath),
+			RelPath:       relPath,
+			Size:          size,
+			MimeType:      mimeType,
+			Source:        source,
+			SourceLabel:   sourceLabel,
+			ModTime:       modTime,
+			TooLarge:      false,
+			Note:          note,
+			AIRecommended: true,
+		})
+	}
+
+	return relayAnalysisResult{
+		Plan:    plan,
+		Items:   items,
+		Skipped: skipped,
+	}
+}
+
+func (s *Server) runRelayAnalyzeArtifactsJob(
+	runCtx context.Context,
+	cancel context.CancelFunc,
+	jobID string,
+	req relayAnalyzeArtifactsRequest,
+	cfg config.Config,
+	mcpCfg assistant.MCPConfig,
+	settings assistant.AssistantSettings,
+	eng assistant.EngineInfo,
+	rc *remote.Client,
+) {
+	defer cancel()
+	defer s.assistant.unregisterRun(jobID)
+
+	started := time.Now()
+	broadcastProgress := func(phase, message string, extra map[string]any) {
+		payload := map[string]any{
+			"job_id":      jobID,
+			"engine":      eng.ID,
+			"engine_name": eng.Name,
+			"phase":       phase,
+			"message":     message,
+		}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		s.Broadcast("relay_analyze_progress", payload)
+	}
+	broadcastDone := func(status string, extra map[string]any) {
+		payload := map[string]any{
+			"job_id":      jobID,
+			"engine":      eng.ID,
+			"engine_name": eng.Name,
+			"status":      status,
+			"duration_ms": time.Since(started).Milliseconds(),
+		}
+		for k, v := range extra {
+			payload[k] = v
+		}
+		s.Broadcast("relay_analyze_done", payload)
+	}
+
+	analysis := s.executeRelayArtifactAnalysis(runCtx, relayAutoArtifactsRequest{
+		SessionID:     req.SessionID,
+		SessionIDs:    req.SessionIDs,
+		WorkspacePath: req.WorkspacePath,
+		FilesTouched:  req.FilesTouched,
+		Stage:         req.Stage,
+		Title:         req.Title,
+		HandoffNote:   req.HandoffNote,
+		Mode:          req.Mode,
+		Engine:        req.Engine,
+	}, cfg, mcpCfg, settings, eng, rc, broadcastProgress)
+
+	if analysis.Aborted {
+		broadcastDone("aborted", map[string]any{"error": analysis.Err.Error()})
+		return
+	}
+	if analysis.AuthReq.Required {
+		broadcastDone("error", map[string]any{
+			"error":         analysis.AuthReq.Reason,
+			"auth_required": true,
+			"login_cmd":     analysis.AuthReq.LoginCmd,
+			"login_url":     analysis.AuthReq.LoginURL,
+		})
+		return
+	}
+	if analysis.Err != nil {
+		broadcastDone("error", map[string]any{"error": analysis.Err.Error()})
+		return
+	}
+
+	recommended := analysis.Items
+	if recommended == nil {
+		recommended = []relayAnalyzedArtifact{}
+	}
+	broadcastDone("done", map[string]any{
+		"summary":           analysis.Plan.Summary,
+		"recommended":       recommended,
+		"recommended_count": len(recommended),
+		"skipped":           analysis.Skipped,
+	})
 }
 
 func (s *Server) runRelayAutoArtifactsJob(
@@ -286,167 +664,31 @@ func (s *Server) runRelayAutoArtifactsJob(
 		s.Broadcast("relay_artifacts_done", payload)
 	}
 
-	broadcastProgress("collecting", "正在收集本轮会话上下文与本地候选文件...", nil)
-
-	sessionIDs := collectUniqueSessionIDs(req.SessionID, req.SessionIDs)
-	discovered := discoverSessionLocalArtifacts(runCtx, discoverSessionArtifactsOptions{
-		HomeDir:       s.homeDir,
-		UserHome:      s.userHome,
-		Config:        cfg,
-		Now:           s.now,
-		SessionIDs:    sessionIDs,
-		WorkspacePath: req.WorkspacePath,
-		FilesTouched:  req.FilesTouched,
-		RemoteClient:  rc,
-	})
-
-	primaryWS := strings.TrimSpace(discovered.WorkspacePath)
-	if primaryWS == "" {
-		primaryWS = strings.TrimSpace(req.WorkspacePath)
-	}
-	if primaryWS != "" {
-		primaryWS = filepath.Clean(primaryWS)
-	}
-
-	candidates := mergeRecentWorkspaceDeliverables(discovered.Items, primaryWS, s.now())
-	turns := fetchSessionTurnSnippets(runCtx, rc, sessionIDs)
-
-	if runCtx.Err() != nil {
-		broadcastDone("aborted", map[string]any{"error": "已取消本地 Agent 产物分析"})
+	analysis := s.executeRelayArtifactAnalysis(runCtx, req, cfg, mcpCfg, settings, eng, rc, broadcastProgress)
+	if analysis.Aborted {
+		broadcastDone("aborted", map[string]any{"error": analysis.Err.Error()})
 		return
 	}
-
-	broadcastProgress("analyzing", fmt.Sprintf("正在调用本地 %s 分析本轮移交产物...", eng.Name), map[string]any{
-		"candidate_count": len(candidates),
-	})
-
-	prompt := buildRelayArtifactAnalysisPrompt(req, primaryWS, turns, candidates)
-	workDir := primaryWS
-	if workDir != "" {
-		if info, err := os.Stat(workDir); err != nil || !info.IsDir() {
-			workDir = ""
-		}
-	}
-	if workDir == "" {
-		workDir = assistant.AssistantWorkspaceDir(s.homeDir)
-	}
-
-	var toolMu sync.Mutex
-	var toolList []assistant.ToolEvent
-	res, runErr := s.assistant.runner.Run(runCtx, assistant.RunRequest{
-		Engine:       eng.ID,
-		BinaryPath:   eng.BinaryPath,
-		Prompt:       prompt,
-		Permission:   assistant.ModeReadOnly,
-		IsScheduled:  false,
-		WorkspaceDir: workDir,
-		UserHome:     s.userHome,
-		HomeDir:      s.homeDir,
-		MCP:          mcpCfg,
-		AutoSyncMCP:  settings.AutoSyncMCP,
-		OnEvent: func(ev assistant.StreamEvent) {
-			if ev.ToolEvent == nil {
-				return
-			}
-			toolMu.Lock()
-			toolList = appendOrUpdateTool(toolList, *ev.ToolEvent)
-			toolSnapshot := append([]assistant.ToolEvent(nil), toolList...)
-			toolMu.Unlock()
-			label := strings.TrimSpace(ev.ToolEvent.Name)
-			if label == "" {
-				label = "分析文件"
-			}
-			broadcastProgress("analyzing", fmt.Sprintf("本地 %s 正在检查：%s", eng.Name, label), map[string]any{
-				"tool_calls": toolSnapshot,
-			})
-		},
-	})
-
-	if errors.Is(runCtx.Err(), context.Canceled) {
-		broadcastDone("aborted", map[string]any{"error": "已取消本地 Agent 产物分析"})
-		return
-	}
-
-	errStr := ""
-	if runErr != nil {
-		errStr = runErr.Error()
-	}
-	authReq := assistant.DetectAuthRequired(eng.ID, errStr, res.Content, res.Stderr)
-	if authReq.Required {
+	if analysis.AuthReq.Required {
 		broadcastDone("error", map[string]any{
-			"error":         authReq.Reason,
+			"error":         analysis.AuthReq.Reason,
 			"auth_required": true,
-			"login_cmd":     authReq.LoginCmd,
-			"login_url":     authReq.LoginURL,
+			"login_cmd":     analysis.AuthReq.LoginCmd,
+			"login_url":     analysis.AuthReq.LoginURL,
 		})
 		return
 	}
-	if runErr != nil {
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			broadcastDone("error", map[string]any{"error": "本地 Agent 产物分析超时，请稍后重试或手动选择文件上传"})
-			return
-		}
-		broadcastDone("error", map[string]any{"error": runErr.Error()})
+	if analysis.Err != nil {
+		broadcastDone("error", map[string]any{"error": analysis.Err.Error()})
 		return
 	}
 
-	plan, parseErr := parseRelayArtifactPlan(res.Content)
-	if parseErr != nil {
-		broadcastDone("error", map[string]any{
-			"error": fmt.Sprintf("未能从 %s 返回中解析出产物清单：%v", eng.Name, parseErr),
-		})
-		return
-	}
-
-	alreadySet := make(map[string]bool, len(req.AlreadyUploadedPaths))
-	for _, p := range req.AlreadyUploadedPaths {
-		if clean := cleanAbsKey(p); clean != "" {
-			alreadySet[clean] = true
-		}
-	}
-
-	var toUpload []resolvedRelayArtifact
-	var skipped []relayAutoSkippedArtifact
-	seenUpload := make(map[string]bool)
-
-	for _, item := range plan.Artifacts {
-		if len(toUpload) >= maxAutoRelayArtifacts {
-			skipped = append(skipped, relayAutoSkippedArtifact{
-				Path:   item.Path,
-				Reason: fmt.Sprintf("超过单轮自动上传数量上限（%d 个）", maxAutoRelayArtifacts),
-			})
-			continue
-		}
-		resolvedPath, relPath, skipReason := resolveAndValidateRelayArtifactPath(item.Path, primaryWS, candidates, s.homeDir)
-		if skipReason != "" {
-			skipped = append(skipped, relayAutoSkippedArtifact{Path: item.Path, Reason: skipReason})
-			continue
-		}
-		key := cleanAbsKey(resolvedPath)
-		if alreadySet[key] || seenUpload[key] {
-			skipped = append(skipped, relayAutoSkippedArtifact{Path: resolvedPath, Reason: "已上传或重复文件"})
-			continue
-		}
-		seenUpload[key] = true
-		note := strings.TrimSpace(item.Note)
-		if note == "" {
-			note = strings.TrimSpace(item.Reason)
-		}
-		if note == "" {
-			note = fmt.Sprintf("由本地 %s 自动识别为本轮交付产物", eng.Name)
-		}
-		note = truncateRunes(note, 200)
-		toUpload = append(toUpload, resolvedRelayArtifact{
-			Path:    resolvedPath,
-			RelPath: relPath,
-			Name:    filepath.Base(resolvedPath),
-			Note:    note,
-		})
-	}
+	toUpload := analysis.Items
+	skipped := analysis.Skipped
 
 	if len(toUpload) == 0 {
 		broadcastDone("done", map[string]any{
-			"summary":        plan.Summary,
+			"summary":        analysis.Plan.Summary,
 			"uploaded":       []relayAutoUploadedArtifact{},
 			"uploaded_count": 0,
 			"skipped":        skipped,
@@ -465,7 +707,7 @@ func (s *Server) runRelayAutoArtifactsJob(
 	for i, item := range toUpload {
 		if runCtx.Err() != nil {
 			broadcastDone("aborted", map[string]any{
-				"summary":        plan.Summary,
+				"summary":        analysis.Plan.Summary,
 				"uploaded":       uploaded,
 				"uploaded_count": len(uploaded),
 				"skipped":        skipped,
@@ -514,7 +756,7 @@ func (s *Server) runRelayAutoArtifactsJob(
 	}
 
 	doneExtra := map[string]any{
-		"summary":        plan.Summary,
+		"summary":        analysis.Plan.Summary,
 		"uploaded":       uploaded,
 		"uploaded_count": len(uploaded),
 		"skipped":        skipped,
@@ -591,6 +833,88 @@ func fetchSessionTurnSnippets(ctx context.Context, rc *remote.Client, sessionIDs
 				Prompt:    prompt,
 				Summary:   summary,
 			})
+		}
+	}
+	return out
+}
+
+func collectLocalSessionTurnSnippets(
+	homeDir string,
+	userHome string,
+	cfg config.Config,
+	now func() time.Time,
+	sessionIDs []string,
+) []relayTurnSnippet {
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+	sessionSet := make(map[string]bool, len(sessionIDs))
+	for _, sid := range sessionIDs {
+		if clean := strings.TrimSpace(sid); clean != "" {
+			sessionSet[clean] = true
+		}
+	}
+	if len(sessionSet) == 0 {
+		return nil
+	}
+	scanOpts := syncer.ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   cfg,
+		Days:     3650,
+		Now:      now,
+	}
+	scanRes, err := syncer.ScanLocalSessions(scanOpts)
+	if err != nil {
+		return nil
+	}
+	var out []relayTurnSnippet
+	matchedCount := 0
+	for _, item := range scanRes.Sessions {
+		if !sessionSet[item.SessionID] {
+			continue
+		}
+		matchedCount++
+		if matchedCount > 3 || len(out) >= maxAutoRelayPromptTurnsTotal {
+			break
+		}
+		addedFromPreview := false
+		if preview, err := syncer.PreviewLocalSession(scanOpts, item.SessionKey, nil); err == nil && preview != nil {
+			turns := preview.Turns
+			if len(turns) > maxAutoRelayTurnsPerSession {
+				turns = turns[len(turns)-maxAutoRelayTurnsPerSession:]
+			}
+			for _, ev := range turns {
+				if len(out) >= maxAutoRelayPromptTurnsTotal {
+					break
+				}
+				prompt := truncateRunes(strings.TrimSpace(ev.Prompt), 240)
+				summary := strings.TrimSpace(ev.WorkSummary)
+				if summary == "" {
+					summary = strings.TrimSpace(ev.ResponseSummary)
+				}
+				summary = truncateRunes(summary, 320)
+				if prompt == "" && summary == "" {
+					continue
+				}
+				out = append(out, relayTurnSnippet{
+					SessionID: item.SessionID,
+					Prompt:    prompt,
+					Summary:   summary,
+				})
+				addedFromPreview = true
+			}
+		}
+		if !addedFromPreview {
+			prompt := truncateRunes(strings.TrimSpace(item.FirstPrompt), 240)
+			summary := truncateRunes(strings.TrimSpace(item.LatestSummary), 320)
+			if prompt != "" || summary != "" {
+				out = append(out, relayTurnSnippet{
+					SessionID: item.SessionID,
+					Prompt:    prompt,
+					Summary:   summary,
+				})
+			}
 		}
 	}
 	return out
