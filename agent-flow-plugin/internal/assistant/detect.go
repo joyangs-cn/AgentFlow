@@ -15,16 +15,20 @@ import (
 )
 
 type engineSpec struct {
-	id             EngineID
-	name           string
-	command        string
-	mcpMode        string
-	supportsResume bool
-	installHint    string
-	installCmd     string
-	installCmdWin  string
-	installURL     string
-	installSteps   []string
+	id                       EngineID
+	name                     string
+	command                  string
+	mcpMode                  string
+	supportsResume           bool
+	installHint              string
+	installCmd               string
+	installCmdWin            string
+	installURL               string
+	installSteps             []string
+	loginArgs                []string
+	loginCmd                 string
+	loginFallbackInteractive bool
+	loginSteps               []string
 }
 
 func (s engineSpec) resolvedInstallCmd() string {
@@ -56,6 +60,14 @@ var engineSpecs = []engineSpec{
 			"安装完成后在终端运行 claude，按引导完成账号登录授权",
 			"回到本页面点击「重新检测本地引擎」即可立即发送对话",
 		},
+		loginArgs:                []string{"auth", "login"},
+		loginCmd:                 "claude auth login",
+		loginFallbackInteractive: true,
+		loginSteps: []string{
+			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 claude auth login",
+			"若当前版本需要交互式 /login，脚本在子命令失败后会自动打开 claude 交互界面",
+			"在浏览器完成 Claude 账号授权后，返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
 	},
 	{
 		id:             EngineCodex,
@@ -71,6 +83,14 @@ var engineSpecs = []engineSpec{
 			"安装完成后在终端运行 codex 并登录 ChatGPT 或配置 OpenAI API",
 			"回到本页面点击「重新检测本地引擎」即可开始使用",
 		},
+		loginArgs:                []string{"login"},
+		loginCmd:                 "codex login",
+		loginFallbackInteractive: true,
+		loginSteps: []string{
+			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 codex login",
+			"在弹出的浏览器页面完成 ChatGPT / OpenAI 账号授权（或按终端提示完成认证）",
+			"登录成功后返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
 	},
 	{
 		id:             EngineAntigravity,
@@ -85,6 +105,14 @@ var engineSpecs = []engineSpec{
 			"按 ⌘⇧P（Windows 为 Ctrl+Shift+P）打开命令面板",
 			"搜索并执行 Shell Command: Install 'agy' command in PATH",
 			"回到本页面点击「重新检测本地引擎」（如刚写入 PATH 未生效可重启 AgentFlow）",
+		},
+		loginArgs:                []string{"login"},
+		loginCmd:                 "agy login",
+		loginFallbackInteractive: true,
+		loginSteps: []string{
+			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 agy login",
+			"若终端未弹出授权页，请同时打开 Antigravity IDE 客户端并确认已登录账号",
+			"登录完成后返回 AgentFlow 点击「已完成登录，立即重试」",
 		},
 	},
 	{
@@ -102,6 +130,14 @@ var engineSpecs = []engineSpec{
 			"安装完成后在终端运行 cursor-agent login 登录 Cursor 账号",
 			"回到本页面点击「重新检测本地引擎」即可使用",
 		},
+		loginArgs:                []string{"login"},
+		loginCmd:                 "cursor-agent login",
+		loginFallbackInteractive: false,
+		loginSteps: []string{
+			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 cursor-agent login",
+			"在浏览器完成 Cursor 账号授权后，等待终端提示登录成功",
+			"返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
 	},
 	{
 		id:             EngineWorkBuddy,
@@ -116,6 +152,14 @@ var engineSpecs = []engineSpec{
 			"确认本机已安装 Node.js，打开终端执行上方 npm 全局安装命令",
 			"安装完成后在终端运行 codebuddy 并完成登录授权",
 			"回到本页面点击「重新检测本地引擎」即可使用",
+		},
+		loginArgs:                nil,
+		loginCmd:                 "codebuddy",
+		loginFallbackInteractive: false,
+		loginSteps: []string{
+			"点击下方「打开本地终端登录」，系统将自动打开终端并启动 codebuddy",
+			"在交互界面中按引导完成账号或密钥登录授权",
+			"登录成功后返回 AgentFlow 点击「已完成登录，立即重试」",
 		},
 	},
 }
@@ -160,6 +204,17 @@ func EngineDisplayName(id EngineID) string {
 	return string(id)
 }
 
+// EngineLoginSpec returns the login command, arguments, interactive fallback flag, and user steps for an engine.
+func EngineLoginSpec(id EngineID) (loginCmd string, loginArgs []string, fallbackInteractive bool, steps []string, ok bool) {
+	norm := NormalizeEngineID(string(id))
+	for _, spec := range engineSpecs {
+		if spec.id == norm {
+			return spec.loginCmd, append([]string(nil), spec.loginArgs...), spec.loginFallbackInteractive, append([]string(nil), spec.loginSteps...), true
+		}
+	}
+	return "", nil, false, nil, false
+}
+
 // DetectEngines inspects local PATH and common user bin directories for the 5 AI CLI tools.
 func DetectEngines(userHome string, hookTargets []installer.DoctorItem, mcpCfg MCPConfig) []EngineInfo {
 	hookInstalled := make(map[EngineID]bool, len(hookTargets))
@@ -190,6 +245,8 @@ func DetectEngines(userHome string, hookTargets []installer.DoctorItem, mcpCfg M
 			InstallCmd:     spec.resolvedInstallCmd(),
 			InstallURL:     spec.installURL,
 			InstallSteps:   append([]string(nil), spec.installSteps...),
+			LoginCmd:       spec.loginCmd,
+			LoginSteps:     append([]string(nil), spec.loginSteps...),
 			SupportsResume: spec.supportsResume,
 		})
 	}

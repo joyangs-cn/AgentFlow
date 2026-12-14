@@ -42,6 +42,8 @@ type EngineInfo struct {
 	InstallCmd     string   `json:"install_cmd,omitempty"`
 	InstallURL     string   `json:"install_url,omitempty"`
 	InstallSteps   []string `json:"install_steps,omitempty"`
+	LoginCmd       string   `json:"login_cmd,omitempty"`
+	LoginSteps     []string `json:"login_steps,omitempty"`
 	SupportsResume bool     `json:"supports_resume"`
 }
 
@@ -125,9 +127,10 @@ type ChatMessage struct {
 	Content    string      `json:"content"`
 	ToolCalls  []ToolEvent `json:"tool_calls,omitempty"`
 	Engine     EngineID    `json:"engine,omitempty"`
-	Status     string      `json:"status,omitempty"` // streaming | done | error | aborted
-	Error      string      `json:"error,omitempty"`
-	CreatedAt  string      `json:"created_at"`
+	Status       string      `json:"status,omitempty"` // streaming | done | error | aborted
+	Error        string      `json:"error,omitempty"`
+	AuthRequired bool        `json:"auth_required,omitempty"`
+	CreatedAt    string      `json:"created_at"`
 	DurationMs int64       `json:"duration_ms,omitempty"`
 }
 
@@ -170,6 +173,7 @@ type ReportRecord struct {
 	Content           string   `json:"content"`
 	Status            string   `json:"status"` // running | done | error
 	Error             string   `json:"error,omitempty"`
+	AuthRequired      bool     `json:"auth_required,omitempty"`
 	TriggeredBy       string   `json:"triggered_by"` // schedule | catchup | manual
 	CreatedAt         string   `json:"created_at"`
 	DurationMs        int64    `json:"duration_ms,omitempty"`

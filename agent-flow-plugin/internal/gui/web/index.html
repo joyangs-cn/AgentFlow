@@ -444,6 +444,7 @@
               <div class="assistant-toolbar-group">
                 <label class="field-label-inline" for="asst-engine-select">本地引擎</label>
                 <select id="asst-engine-select" class="input input-sm"></select>
+                <button type="button" id="asst-engine-login-btn" class="btn btn-ghost btn-xs is-hidden" title="打开本地终端登录当前 AI 引擎">终端登录</button>
               </div>
               <div class="assistant-toolbar-group">
                 <span class="field-label-inline">执行权限</span>
@@ -452,7 +453,10 @@
                   <button type="button" class="seg-btn" data-asst-perm="full">允许执行/编辑</button>
                 </div>
               </div>
-              <div class="muted-meta" id="asst-mcp-endpoint-meta">内置 AgentFlow MCP</div>
+              <div class="row-gap">
+                <div class="muted-meta" id="asst-mcp-endpoint-meta">内置 AgentFlow MCP</div>
+                <button type="button" id="asst-go-login-btn" class="btn btn-secondary btn-xs is-hidden">去登录账号</button>
+              </div>
             </div>
             <div id="asst-engine-hint-banner" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;"></div>
           </div>
@@ -1190,7 +1194,53 @@
       </div>
       <footer class="modal-footer">
         <button type="button" id="engine-install-cancel-btn" class="btn btn-secondary btn-sm">暂不安装</button>
+        <button type="button" id="engine-install-login-btn" class="btn btn-secondary btn-sm is-hidden">打开终端登录</button>
         <button type="button" id="engine-install-recheck-btn" class="btn btn-primary btn-sm">重新检测本地引擎</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Engine Terminal Login Modal -->
+  <div id="engine-login-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="engine-login-modal-title">
+      <header class="modal-header">
+        <div>
+          <h2 id="engine-login-modal-title" class="modal-title">需要登录本地 AI 工具</h2>
+          <p id="engine-login-modal-subtitle" class="muted-meta">可一键打开本地终端完成交互式登录授权，完成后点击「已完成登录，立即重试」。</p>
+        </div>
+        <button type="button" id="engine-login-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+      </header>
+      <div class="modal-body">
+        <div id="engine-login-error-box" class="engine-login-error-box is-hidden"></div>
+        <div class="engine-login-hero">
+          <div class="engine-login-hero-text">
+            <strong id="engine-login-hero-title">打开本机终端完成登录</strong>
+            <span id="engine-login-hero-desc" class="muted-meta">AgentFlow 将自动为您打开本地终端窗口并执行登录命令。</span>
+          </div>
+          <button type="button" id="engine-login-open-terminal-btn" class="btn btn-primary btn-sm">打开本地终端登录</button>
+        </div>
+        <div id="engine-login-terminal-hint" class="info-banner is-hidden" style="margin-bottom:12px;"></div>
+        <div id="engine-login-cmd-wrap" class="engine-install-cmd-wrap">
+          <div class="engine-install-section-head">
+            <span class="field-label" style="margin-bottom:0;">终端登录命令（也可手动复制执行）</span>
+            <button type="button" id="engine-login-copy-cmd-btn" class="btn btn-secondary btn-xs">复制登录命令</button>
+          </div>
+          <pre id="engine-login-cmd-code" class="engine-install-cmd-box"></pre>
+        </div>
+        <div class="engine-install-steps-wrap">
+          <div class="engine-install-section-head">
+            <span class="field-label" style="margin-bottom:0;">登录操作指引</span>
+          </div>
+          <ol id="engine-login-steps-list" class="engine-install-steps"></ol>
+        </div>
+        <div id="engine-login-switch-wrap" class="engine-install-switch-wrap is-hidden">
+          <div class="field-label">或者直接切换至其他已安装引擎</div>
+          <div id="engine-login-switch-list" class="engine-install-switch-list"></div>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <button type="button" id="engine-login-cancel-btn" class="btn btn-secondary btn-sm">稍后再说</button>
+        <button type="button" id="engine-login-retry-btn" class="btn btn-primary btn-sm is-hidden">已完成登录，立即重试</button>
       </footer>
     </div>
   </div>

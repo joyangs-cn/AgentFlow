@@ -4717,6 +4717,72 @@ body.mode-consent {
   margin-top: 6px;
 }
 
+.engine-login-error-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #fecaca;
+  background: var(--rose-soft, #fef2f2);
+  color: #991b1b;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-bottom: 12px;
+  word-break: break-word;
+}
+
+.engine-login-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #bfdbfe;
+  background: var(--primary-soft);
+  margin-bottom: 12px;
+}
+
+.engine-login-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 200px;
+  flex: 1 1 240px;
+}
+
+.engine-login-hero-text strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.assistant-auth-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #fde68a;
+  background: var(--amber-soft);
+  color: #92400e;
+  font-size: 12.5px;
+}
+
+.assistant-auth-card-head {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.assistant-auth-card-desc {
+  color: #78350f;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.assistant-auth-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .settings-inline-toggle {
   display: flex;
   align-items: flex-start;

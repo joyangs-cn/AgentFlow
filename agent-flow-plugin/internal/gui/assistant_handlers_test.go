@@ -283,9 +283,220 @@ func TestAssistantUninstalledEngineReturnsInstallGuidance(t *testing.T) {
 	}
 }
 
+func TestAssistantEngineLoginEndpointAndAuthRequiredFlow(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	_ = config.Save(homeDir, config.Config{ServerURL: "http://127.0.0.1:18787"})
+
+	srv, ts := newTestServer(t, homeDir, userHome, nil)
+	srv.assistant.detectEngines = func(uh string, hookTargets []installer.DoctorItem, mcpCfg assistant.MCPConfig) []assistant.EngineInfo {
+		return []assistant.EngineInfo{
+			{
+				ID:         assistant.EngineClaude,
+				Name:       "Claude Code",
+				Command:    "claude",
+				BinaryPath: "/usr/local/bin/claude",
+				Available:  true,
+				LoginCmd:   "claude auth login",
+				LoginSteps: []string{"run claude auth login"},
+			},
+			{
+				ID:        assistant.EngineCodex,
+				Name:      "Codex",
+				Command:   "codex",
+				Available: false,
+				LoginCmd:  "codex login",
+			},
+		}
+	}
+
+	var launchedReq assistant.TerminalLoginRequest
+	srv.assistant.launchTerminalLogin = func(ctx context.Context, req assistant.TerminalLoginRequest) (assistant.TerminalLoginResult, error) {
+		launchedReq = req
+		return assistant.TerminalLoginResult{
+			Engine:     req.Engine,
+			EngineName: "Claude Code",
+			LoginCmd:   "claude auth login",
+			Terminal:   "Terminal.app",
+			ScriptPath: "/tmp/login-claude.command",
+		}, nil
+	}
+
+	// 1. Method validation
+	getResp := doLocalRequest(t, ts, http.MethodGet, "/api/local/assistant/engine/login", nil)
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET engine/login status=%d, want 405", getResp.StatusCode)
+	}
+
+	// 2. Invalid engine
+	badResp := doLocalRequest(t, ts, http.MethodPost, "/api/local/assistant/engine/login", map[string]any{"engine": "unknown-cli"})
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid engine status=%d, want 400", badResp.StatusCode)
+	}
+
+	// 3. Uninstalled engine returns engine_not_installed
+	missingResp := doLocalRequest(t, ts, http.MethodPost, "/api/local/assistant/engine/login", map[string]any{"engine": "codex"})
+	var missingPayload struct {
+		Code string `json:"code"`
+	}
+	_ = json.NewDecoder(missingResp.Body).Decode(&missingPayload)
+	missingResp.Body.Close()
+	if missingResp.StatusCode != http.StatusBadRequest || missingPayload.Code != "engine_not_installed" {
+		t.Fatalf("uninstalled engine login status=%d payload=%+v", missingResp.StatusCode, missingPayload)
+	}
+
+	// 4. Installed engine opens terminal login launcher
+	okResp := doLocalRequest(t, ts, http.MethodPost, "/api/local/assistant/engine/login", map[string]any{"engine": "claude"})
+	var okPayload struct {
+		OK       bool   `json:"ok"`
+		Engine   string `json:"engine"`
+		LoginCmd string `json:"login_cmd"`
+		Terminal string `json:"terminal"`
+		Message  string `json:"message"`
+	}
+	if err := json.NewDecoder(okResp.Body).Decode(&okPayload); err != nil {
+		t.Fatal(err)
+	}
+	okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK || !okPayload.OK || okPayload.Terminal != "Terminal.app" || okPayload.LoginCmd != "claude auth login" {
+		t.Fatalf("unexpected login response: status=%d payload=%+v", okResp.StatusCode, okPayload)
+	}
+	if launchedReq.Engine != assistant.EngineClaude || launchedReq.BinaryPath != "/usr/local/bin/claude" {
+		t.Fatalf("unexpected launchedReq: %+v", launchedReq)
+	}
+
+	// 5. Subscribe SSE + run chat returning "Invalid API key · Please run /login"
+	sseCtx, cancelSSE := context.WithCancel(context.Background())
+	defer cancelSSE()
+	sseReq, _ := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/local/events?token="+srv.Token(), nil)
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sseResp.Body.Close()
+
+	sseEvents := make(chan string, 32)
+	go func() {
+		buf := make([]byte, 4096)
+		var acc strings.Builder
+		for {
+			n, rErr := sseResp.Body.Read(buf)
+			if n > 0 {
+				acc.Write(buf[:n])
+				for {
+					s := acc.String()
+					idx := strings.Index(s, "\n\n")
+					if idx < 0 {
+						break
+					}
+					sseEvents <- s[:idx]
+					acc.Reset()
+					acc.WriteString(s[idx+2:])
+				}
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
+
+	srv.assistant.runner.ExecFactory = func(ctx context.Context, binary string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestGUIAssistantHelperProcess")
+		cmd.Env = append(os.Environ(), "GO_WANT_GUI_ASSISTANT_HELPER=1", "GO_WANT_GUI_ASSISTANT_MODE=auth_error")
+		return cmd
+	}
+
+	sendResp := doLocalRequest(t, ts, http.MethodPost, "/api/local/assistant/chat/send", map[string]any{
+		"prompt": "帮我总结今天进度",
+		"engine": "claude-code",
+	})
+	var sendPayload struct {
+		ChatID string `json:"chat_id"`
+	}
+	_ = json.NewDecoder(sendResp.Body).Decode(&sendPayload)
+	sendResp.Body.Close()
+
+	// Wait for persisted ChatMessage with AuthRequired == true
+	deadline := time.Now().Add(5 * time.Second)
+	var chatDone bool
+	for time.Now().Before(deadline) {
+		detailResp := doLocalRequest(t, ts, http.MethodGet, "/api/local/assistant/chats/detail?id="+sendPayload.ChatID, nil)
+		var detail struct {
+			Chat assistant.ChatSession `json:"chat"`
+		}
+		_ = json.NewDecoder(detailResp.Body).Decode(&detail)
+		detailResp.Body.Close()
+		if len(detail.Chat.Messages) == 2 && detail.Chat.Messages[1].Status == "error" {
+			if !detail.Chat.Messages[1].AuthRequired {
+				t.Fatalf("expected ChatMessage.AuthRequired=true, got false (err=%q)", detail.Chat.Messages[1].Error)
+			}
+			chatDone = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !chatDone {
+		t.Fatalf("timed out waiting for auth-error chat completion")
+	}
+
+	// Verify SSE assistant_chat_done contains auth_required: true
+	foundChatSSE := false
+	sseDeadline := time.After(3 * time.Second)
+	for !foundChatSSE {
+		select {
+		case frame := <-sseEvents:
+			if strings.Contains(frame, "event: assistant_chat_done") && strings.Contains(frame, `"auth_required":true`) {
+				foundChatSSE = true
+			}
+		case <-sseDeadline:
+			t.Fatalf("did not receive assistant_chat_done SSE with auth_required=true")
+		}
+	}
+
+	// 6. Report generation hitting auth error persists ReportRecord.AuthRequired == true
+	repResp := doLocalRequest(t, ts, http.MethodPost, "/api/local/assistant/reports/generate", map[string]any{
+		"kind":   "daily",
+		"engine": "claude-code",
+	})
+	var repStart struct {
+		Report assistant.ReportRecord `json:"report"`
+	}
+	_ = json.NewDecoder(repResp.Body).Decode(&repStart)
+	repResp.Body.Close()
+
+	repDeadline := time.Now().Add(5 * time.Second)
+	var repDone bool
+	for time.Now().Before(repDeadline) {
+		rResp := doLocalRequest(t, ts, http.MethodGet, "/api/local/assistant/reports/detail?id="+repStart.Report.ID, nil)
+		var rPayload struct {
+			Report assistant.ReportRecord `json:"report"`
+		}
+		_ = json.NewDecoder(rResp.Body).Decode(&rPayload)
+		rResp.Body.Close()
+		if rPayload.Report.Status == "error" {
+			if !rPayload.Report.AuthRequired {
+				t.Fatalf("expected ReportRecord.AuthRequired=true, got false (err=%q)", rPayload.Report.Error)
+			}
+			repDone = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !repDone {
+		t.Fatalf("timed out waiting for auth-error report completion")
+	}
+}
+
 func TestGUIAssistantHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_GUI_ASSISTANT_HELPER") != "1" {
 		return
+	}
+	if os.Getenv("GO_WANT_GUI_ASSISTANT_MODE") == "auth_error" {
+		fmt.Println(`{"type":"system","session_id":"gui-helper-auth"}`)
+		fmt.Println(`{"type":"result","session_id":"gui-helper-auth","is_error":true,"result":"Invalid API key · Please run /login"}`)
+		os.Exit(1)
 	}
 	fmt.Println(`{"type":"system","session_id":"gui-helper-sess"}`)
 	fmt.Println(`{"type":"result","session_id":"gui-helper-sess","result":"GUI mock reply"}`)

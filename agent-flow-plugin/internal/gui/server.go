@@ -559,6 +559,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/assistant/status", s.handleAssistantStatus)
 	mux.HandleFunc("/api/local/assistant/config", s.handleAssistantConfig)
 	mux.HandleFunc("/api/local/assistant/mcp/sync", s.handleAssistantMCPSync)
+	mux.HandleFunc("/api/local/assistant/engine/login", s.handleAssistantEngineLogin)
 	mux.HandleFunc("/api/local/assistant/chats", s.handleAssistantChats)
 	mux.HandleFunc("/api/local/assistant/chats/detail", s.handleAssistantChatDetail)
 	mux.HandleFunc("/api/local/assistant/chat/send", s.handleAssistantChatSend)

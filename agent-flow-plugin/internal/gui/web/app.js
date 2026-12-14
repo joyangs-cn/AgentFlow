@@ -217,6 +217,14 @@
         checking: false,
         recheckNotice: '',
       },
+      loginModal: {
+        open: false,
+        engineId: '',
+        errorDetail: '',
+        pendingAction: null,
+        launching: false,
+        terminalHint: '',
+      },
     },
     update: {
       checking: false,
@@ -623,6 +631,19 @@
       if (state.assistant.initialized) {
         loadAssistantStatus(false);
         loadAssistantReports(payload.report_id || '');
+      }
+      if (
+        payload.status === 'error' &&
+        (payload.auth_required || looksLikeEngineAuthError(payload.error || '')) &&
+        payload.triggered_by === 'manual'
+      ) {
+        openEngineLoginModal(payload.engine || state.assistant.selectedEngine, {
+          errorDetail: payload.error || payload.auth_hint?.reason || '',
+          pendingAction: {
+            action: 'report',
+            reportKind: payload.kind || 'daily',
+          },
+        });
       }
     });
 
@@ -6138,6 +6159,7 @@
     return [
       ['confirm-modal-backdrop', closeConfirmModal],
       ['template-save-modal-backdrop', closeTemplateSaveModal],
+      ['engine-login-modal-backdrop', closeEngineLoginModal],
       ['engine-install-modal-backdrop', closeEngineInstallModal],
       ['delete-modal-backdrop', closeDeleteModal],
       ['share-modal-backdrop', closeShareModal],
@@ -7368,6 +7390,7 @@
       ['template-save-modal-backdrop', closeTemplateSaveModal],
       ['confirm-modal-backdrop', closeConfirmModal],
       ['onboarding-backdrop', () => closeOnboardingModal(true)],
+      ['engine-login-modal-backdrop', closeEngineLoginModal],
       ['engine-install-modal-backdrop', closeEngineInstallModal],
     ].forEach(([backdropId, closeFn]) => {
       const el = qs(backdropId);
@@ -7836,6 +7859,7 @@
     const mcp = state.assistant.mcp;
     const mcpBadge = qs('asst-mcp-badge');
     const mcpMeta = qs('asst-mcp-endpoint-meta');
+    const goLoginBtn = qs('asst-go-login-btn');
     if (mcpBadge) {
       if (!mcp || !mcp.configured) {
         mcpBadge.textContent = 'MCP 未配置';
@@ -7853,7 +7877,10 @@
       }
     }
     if (mcpMeta) {
-      mcpMeta.textContent = mcp?.endpoint ? `内置 MCP: ${mcp.endpoint}` : '请先在设置中登录团队账号以启用 MCP';
+      mcpMeta.textContent = mcp?.endpoint ? `内置 MCP: ${mcp.endpoint}` : '请先登录团队账号以启用 MCP';
+    }
+    if (goLoginBtn) {
+      goLoginBtn.classList.toggle('is-hidden', Boolean(mcp && mcp.configured));
     }
 
     const scopeBanner = qs('asst-report-scope-banner');
@@ -7919,8 +7946,15 @@
     });
 
     const banner = qs('asst-engine-hint-banner');
+    const cur = getSelectedAssistantEngine();
+    const toolbarLoginBtn = qs('asst-engine-login-btn');
+    if (toolbarLoginBtn) {
+      toolbarLoginBtn.classList.toggle('is-hidden', !(cur && cur.available));
+      if (cur && cur.available) {
+        toolbarLoginBtn.title = `打开本地终端登录 ${cur.name} (${cur.login_cmd || cur.command})`;
+      }
+    }
     if (banner) {
-      const cur = getSelectedAssistantEngine();
       const anyAvail = engines.some((e) => e.available);
       if (!anyAvail) {
         const targetId = escapeHtml(cur?.id || engines[0]?.id || '');
@@ -8103,10 +8137,250 @@
       }
     }
 
+    const loginBtn = qs('engine-install-login-btn');
+    if (loginBtn) {
+      loginBtn.classList.toggle('is-hidden', !(cur && cur.available));
+    }
+
     const recheckBtn = qs('engine-install-recheck-btn');
     if (recheckBtn) {
       recheckBtn.disabled = Boolean(modal.checking);
       recheckBtn.textContent = modal.checking ? '检测中...' : '重新检测本地引擎';
+    }
+  }
+
+  function looksLikeEngineAuthError(text) {
+    const low = String(text || '').toLowerCase();
+    if (!low.trim()) return false;
+    const patterns = [
+      'not logged in',
+      'please log in',
+      'please login',
+      'please sign in',
+      'must be logged in',
+      'login required',
+      'authentication required',
+      'not authenticated',
+      'unauthenticated',
+      'please run /login',
+      'run /login',
+      'claude auth login',
+      'codex login',
+      'cursor-agent login',
+      'agy login',
+      'invalid api key',
+      'invalid_api_key',
+      'missing api key',
+      'oauth token has expired',
+      'token has expired',
+      'token expired',
+      '401 unauthorized',
+      '请先登录',
+      '未登录',
+      '需要登录',
+      '登录已过期',
+      '登录失效',
+      '重新登录',
+      '授权已过期',
+      '请完成登录',
+    ];
+    return patterns.some((p) => low.includes(p));
+  }
+
+  function openEngineLoginModal(engineOrId, opts = {}) {
+    const engines = state.assistant.engines || [];
+    const requestedId =
+      typeof engineOrId === 'object' && engineOrId !== null
+        ? engineOrId.id
+        : String(engineOrId || state.assistant.selectedEngine || '').trim();
+    let target = engines.find((e) => e.id === requestedId) || null;
+    if (!target && typeof engineOrId === 'object' && engineOrId !== null && engineOrId.id) {
+      target = engineOrId;
+    }
+    if (!target) {
+      target = getSelectedAssistantEngine() || engines[0] || null;
+    }
+    if (target && !target.available) {
+      openEngineInstallModal(target, opts.pendingAction || null);
+      return;
+    }
+
+    state.assistant.loginModal = {
+      open: true,
+      engineId: target?.id || requestedId || '',
+      errorDetail: String(opts.errorDetail || '').trim(),
+      pendingAction: opts.pendingAction || null,
+      launching: false,
+      terminalHint: '',
+    };
+    renderEngineLoginModal();
+    const backdrop = qs('engine-login-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeEngineLoginModal() {
+    state.assistant.loginModal.open = false;
+    state.assistant.loginModal.pendingAction = null;
+    state.assistant.loginModal.errorDetail = '';
+    state.assistant.loginModal.terminalHint = '';
+    const backdrop = qs('engine-login-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.add('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  function renderEngineLoginModal() {
+    const modal = state.assistant.loginModal;
+    const engines = state.assistant.engines || [];
+    const cur = engines.find((e) => e.id === modal.engineId) || getSelectedAssistantEngine() || engines[0] || null;
+    if (cur && cur.id !== modal.engineId) {
+      modal.engineId = cur.id;
+    }
+
+    const titleEl = qs('engine-login-modal-title');
+    const subEl = qs('engine-login-modal-subtitle');
+    const heroTitle = qs('engine-login-hero-title');
+    const heroDesc = qs('engine-login-hero-desc');
+    if (titleEl) {
+      titleEl.textContent = cur ? `需要登录 ${cur.name}` : '需要登录本地 AI 工具';
+    }
+    if (subEl) {
+      subEl.textContent = modal.pendingAction?.action
+        ? '在本地终端完成账号登录授权后，点击「已完成登录，立即重试」即可自动继续之前的操作。'
+        : '点击下方按钮直接打开本地终端运行登录命令，完成账号授权即可正常对话与生成报告。';
+    }
+    if (heroTitle) {
+      heroTitle.textContent = cur ? `一键打开终端登录 ${cur.name}` : '打开本机终端完成登录';
+    }
+    if (heroDesc) {
+      heroDesc.textContent = cur?.login_cmd
+        ? `将自动打开终端窗口并运行 ${cur.login_cmd}`
+        : 'AgentFlow 将自动打开终端引导登录流程。';
+    }
+
+    const errBox = qs('engine-login-error-box');
+    if (errBox) {
+      if (modal.errorDetail) {
+        errBox.textContent = `引擎返回提示：${modal.errorDetail}`;
+        errBox.classList.remove('is-hidden');
+      } else {
+        errBox.textContent = '';
+        errBox.classList.add('is-hidden');
+      }
+    }
+
+    const hintEl = qs('engine-login-terminal-hint');
+    if (hintEl) {
+      if (modal.terminalHint) {
+        hintEl.textContent = modal.terminalHint;
+        hintEl.classList.remove('is-hidden');
+      } else {
+        hintEl.textContent = '';
+        hintEl.classList.add('is-hidden');
+      }
+    }
+
+    const openTermBtn = qs('engine-login-open-terminal-btn');
+    if (openTermBtn) {
+      openTermBtn.disabled = Boolean(modal.launching || !cur?.available);
+      openTermBtn.textContent = modal.launching ? '正在打开终端...' : '打开本地终端登录';
+    }
+
+    const cmdWrap = qs('engine-login-cmd-wrap');
+    const cmdCode = qs('engine-login-cmd-code');
+    const loginCmd = String(cur?.login_cmd || cur?.command || '').trim();
+    if (cmdWrap && cmdCode) {
+      if (loginCmd) {
+        cmdCode.textContent = loginCmd;
+        cmdWrap.classList.remove('is-hidden');
+      } else {
+        cmdCode.textContent = '';
+        cmdWrap.classList.add('is-hidden');
+      }
+    }
+
+    const stepsList = qs('engine-login-steps-list');
+    const steps = Array.isArray(cur?.login_steps) && cur.login_steps.length > 0
+      ? cur.login_steps
+      : [
+          `点击上方「打开本地终端登录」（或手动在终端运行 ${loginCmd || '对应登录命令'}）`,
+          '按终端及浏览器提示完成账号授权或密钥配置',
+          '回到 AgentFlow 点击「已完成登录，立即重试」',
+        ];
+    if (stepsList) {
+      stepsList.innerHTML = steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('');
+    }
+
+    const switchWrap = qs('engine-login-switch-wrap');
+    const switchList = qs('engine-login-switch-list');
+    const others = engines.filter((e) => e.available && e.id !== cur?.id);
+    if (switchWrap && switchList) {
+      if (others.length > 0) {
+        const suffix =
+          modal.pendingAction?.action === 'report'
+            ? '并生成报告'
+            : modal.pendingAction?.action === 'chat'
+              ? '并发送'
+              : '';
+        switchList.innerHTML = others
+          .map(
+            (e) =>
+              `<button type="button" class="btn btn-secondary btn-xs" data-login-switch-engine="${escapeHtml(e.id)}">改用 ${escapeHtml(e.name)} (${escapeHtml(e.command)})${suffix ? ` ${suffix}` : ''}</button>`
+          )
+          .join('');
+        switchWrap.classList.remove('is-hidden');
+      } else {
+        switchList.innerHTML = '';
+        switchWrap.classList.add('is-hidden');
+      }
+    }
+
+    const retryBtn = qs('engine-login-retry-btn');
+    if (retryBtn) {
+      retryBtn.classList.toggle('is-hidden', !modal.pendingAction);
+    }
+  }
+
+  async function launchEngineTerminalLogin(engineId, { fromModal = false } = {}) {
+    const targetId = String(engineId || state.assistant.loginModal.engineId || state.assistant.selectedEngine || '').trim();
+    if (!targetId) {
+      showToast('请先选择本地 AI 引擎', 'error');
+      return;
+    }
+    if (fromModal) {
+      state.assistant.loginModal.launching = true;
+      state.assistant.loginModal.terminalHint = '';
+      renderEngineLoginModal();
+    }
+    try {
+      const res = await apiFetch('/api/local/assistant/engine/login', {
+        method: 'POST',
+        body: { engine: targetId },
+      });
+      showToast(res.message || '已打开本地终端引导登录', 'success');
+      if (fromModal || state.assistant.loginModal.open) {
+        state.assistant.loginModal.terminalHint = `已在 ${res.terminal || '本地终端'} 中启动「${res.login_cmd || targetId}」。请在弹出的终端窗口完成登录，再点击下方「已完成登录，立即重试」。`;
+      }
+    } catch (err) {
+      if (err?.data?.code === 'engine_not_installed') {
+        const pending = state.assistant.loginModal.pendingAction;
+        if (state.assistant.loginModal.open) closeEngineLoginModal();
+        openEngineInstallModal(err.data.engine || targetId, pending);
+        return;
+      }
+      showToast(err.message || '打开终端失败', 'error');
+      if (fromModal || state.assistant.loginModal.open) {
+        state.assistant.loginModal.terminalHint = `自动打开终端失败：${err.message || '未知错误'}。请点击下方「复制登录命令」在您的终端中手动运行。`;
+      }
+    } finally {
+      if (fromModal || state.assistant.loginModal.open) {
+        state.assistant.loginModal.launching = false;
+        renderEngineLoginModal();
+      }
     }
   }
 
@@ -8284,14 +8558,43 @@
             : '';
 
         let bodyHtml = '';
+        let hasPrevUser = false;
+        if (!isUser) {
+          for (let k = idx - 1; k >= 0; k -= 1) {
+            if (msgs[k]?.role === 'user' && String(msgs[k]?.content || '').trim()) {
+              hasPrevUser = true;
+              break;
+            }
+          }
+        }
+        const msgEngineId = m.engine || chat?.engine || state.assistant.selectedEngine || '';
+        const isAuthErr =
+          !isUser &&
+          m.status === 'error' &&
+          (Boolean(m.auth_required) || looksLikeEngineAuthError(m.error || m.content));
+        const authCardHtml = isAuthErr
+          ? `<div class="assistant-auth-card">
+              <div class="assistant-auth-card-head">需要完成本地 ${escapeHtml(msgEngineId || 'AI CLI')} 登录授权</div>
+              <div class="assistant-auth-card-desc">检测到本地工具尚未登录或凭证已过期，可点击下方按钮直接拉起本地终端完成登录。</div>
+              <div class="assistant-auth-card-actions">
+                <button type="button" class="btn btn-primary btn-xs" data-open-terminal-login="${escapeHtml(msgEngineId)}">打开终端登录</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-open-login-guide="${escapeHtml(msgEngineId)}" data-msg-id="${escapeHtml(m.id)}">查看登录指引</button>
+                ${hasPrevUser ? `<button type="button" class="btn btn-ghost btn-xs" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''}>已登录，重试</button>` : ''}
+              </div>
+            </div>`
+          : '';
+
         if (isUser) {
           bodyHtml = escapeHtml(m.content || '');
         } else if (m.status === 'error' && !m.content) {
-          bodyHtml = `<span style="color:var(--rose)">执行失败：${escapeHtml(m.error || '未知错误')}</span>`;
+          bodyHtml = `<span style="color:var(--rose)">执行失败：${escapeHtml(m.error || '未知错误')}</span>${authCardHtml}`;
         } else if (!m.content && m.status === 'streaming') {
           bodyHtml = '<span class="muted-meta">正在调用本地 CLI 与 MCP 查询中...</span>';
         } else {
-          bodyHtml = renderMarkdown(m.content || '') + (m.error ? `<p style="color:var(--rose);margin-top:8px;">异常：${escapeHtml(m.error)}</p>` : '');
+          bodyHtml =
+            renderMarkdown(m.content || '') +
+            (m.error ? `<p style="color:var(--rose);margin-top:8px;">异常：${escapeHtml(m.error)}</p>` : '') +
+            authCardHtml;
         }
 
         let actionsHtml = '';
@@ -8302,19 +8605,10 @@
               `<button type="button" class="chat-msg-action-btn" data-copy-msg="${escapeHtml(m.id)}" title="${isUser ? '复制提问' : '复制 Markdown'}">复制</button>`
             );
           }
-          if (!isUser) {
-            let hasPrevUser = false;
-            for (let k = idx - 1; k >= 0; k -= 1) {
-              if (msgs[k]?.role === 'user' && String(msgs[k]?.content || '').trim()) {
-                hasPrevUser = true;
-                break;
-              }
-            }
-            if (hasPrevUser) {
-              actionBtns.push(
-                `<button type="button" class="chat-msg-action-btn" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''} title="使用当前引擎重新生成">重新生成</button>`
-              );
-            }
+          if (!isUser && hasPrevUser) {
+            actionBtns.push(
+              `<button type="button" class="chat-msg-action-btn" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''} title="使用当前引擎重新生成">重新生成</button>`
+            );
           }
           if (actionBtns.length > 0) {
             actionsHtml = `<span class="chat-msg-actions">${actionBtns.join('')}</span>`;
@@ -8438,11 +8732,16 @@
       syncStreamingButtons();
     }
     const chat = state.assistant.activeChat;
+    let shouldOpenLogin = false;
+    let loginEngine = payload.engine || chat?.engine || state.assistant.selectedEngine || '';
+    let retryPrompt = '';
     if (chat && chat.id === payload.chat_id) {
       if (payload.external_session_id) {
         chat.external_session_id = payload.external_session_id;
       }
-      const msg = (chat.messages || []).find((m) => m.id === payload.message_id);
+      const msgs = chat.messages || [];
+      const msgIdx = msgs.findIndex((m) => m.id === payload.message_id);
+      const msg = msgIdx >= 0 ? msgs[msgIdx] : null;
       if (msg) {
         if (payload.content) msg.content = payload.content;
         if (Array.isArray(payload.tool_calls) && payload.tool_calls.length > 0) {
@@ -8450,11 +8749,30 @@
         }
         msg.status = payload.status || 'done';
         msg.error = payload.error || '';
+        msg.auth_required = Boolean(payload.auth_required);
         msg.duration_ms = payload.duration_ms || 0;
+        if (payload.engine) msg.engine = payload.engine;
+
+        if (msg.status === 'error' && (msg.auth_required || looksLikeEngineAuthError(msg.error || msg.content))) {
+          shouldOpenLogin = true;
+          loginEngine = payload.engine || msg.engine || chat.engine || state.assistant.selectedEngine || '';
+          for (let k = msgIdx - 1; k >= 0; k -= 1) {
+            if (msgs[k]?.role === 'user' && String(msgs[k]?.content || '').trim()) {
+              retryPrompt = String(msgs[k].content).trim();
+              break;
+            }
+          }
+        }
       }
       renderAssistantChatMessages();
     }
     loadAssistantChats();
+    if (shouldOpenLogin) {
+      openEngineLoginModal(loginEngine, {
+        errorDetail: payload.error || payload.auth_hint?.reason || '',
+        pendingAction: retryPrompt ? { action: 'chat', prompt: retryPrompt } : null,
+      });
+    }
   }
 
   function openTemplateSaveModal(promptText) {
@@ -8692,7 +9010,19 @@
     if (rep.status === 'running') {
       body.innerHTML = `<div class="muted-meta">正在通过本地 CLI 与 AgentFlow MCP 生成报告，请稍候...</div>`;
     } else if (rep.status === 'error') {
-      body.innerHTML = `<p style="color:var(--rose);">生成失败：${escapeHtml(rep.error || '未知错误')}</p>`;
+      const repAuth = Boolean(rep.auth_required) || looksLikeEngineAuthError(rep.error || '');
+      const authHtml = repAuth
+        ? `<div class="assistant-auth-card">
+            <div class="assistant-auth-card-head">需要完成本地 ${escapeHtml(rep.engine || 'AI CLI')} 登录授权</div>
+            <div class="assistant-auth-card-desc">检测到本地工具未登录或凭证过期，可一键打开终端完成授权后重新生成。</div>
+            <div class="assistant-auth-card-actions">
+              <button type="button" class="btn btn-primary btn-xs" data-open-terminal-login="${escapeHtml(rep.engine || '')}">打开终端登录</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-open-login-guide="${escapeHtml(rep.engine || '')}" data-report-id="${escapeHtml(rep.id)}">查看登录指引</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-retry-report-kind="${escapeHtml(rep.kind || 'daily')}">已登录，重新生成</button>
+            </div>
+          </div>`
+        : '';
+      body.innerHTML = `<p style="color:var(--rose);">生成失败：${escapeHtml(rep.error || '未知错误')}</p>${authHtml}`;
     } else {
       body.innerHTML = renderMarkdown(rep.content || '');
     }
@@ -8737,8 +9067,56 @@
       openEngineInstallModal(btn.dataset.openEngineInstall || state.assistant.selectedEngine, null);
     });
 
+    qs('asst-engine-login-btn')?.addEventListener('click', () => {
+      const cur = getSelectedAssistantEngine();
+      openEngineLoginModal(cur || state.assistant.selectedEngine, { pendingAction: null });
+    });
+    qs('asst-go-login-btn')?.addEventListener('click', () => openOnboardingModal());
+
     qs('engine-install-close-btn')?.addEventListener('click', closeEngineInstallModal);
     qs('engine-install-cancel-btn')?.addEventListener('click', closeEngineInstallModal);
+    qs('engine-install-login-btn')?.addEventListener('click', () => {
+      const modal = state.assistant.installModal;
+      const pending = modal.pendingAction;
+      const engId = modal.activeEngineId || state.assistant.selectedEngine;
+      closeEngineInstallModal();
+      openEngineLoginModal(engId, { pendingAction: pending });
+    });
+
+    qs('engine-login-close-btn')?.addEventListener('click', closeEngineLoginModal);
+    qs('engine-login-cancel-btn')?.addEventListener('click', closeEngineLoginModal);
+    qs('engine-login-open-terminal-btn')?.addEventListener('click', () => {
+      launchEngineTerminalLogin(state.assistant.loginModal.engineId, { fromModal: true });
+    });
+    qs('engine-login-copy-cmd-btn')?.addEventListener('click', () => {
+      const cmd = qs('engine-login-cmd-code')?.textContent || '';
+      if (cmd) copyToClipboard(cmd, '已复制登录命令');
+    });
+    qs('engine-login-switch-wrap')?.addEventListener('click', async (ev) => {
+      const btn = ev.target.closest('[data-login-switch-engine]');
+      if (!btn) return;
+      const nextId = btn.dataset.loginSwitchEngine || '';
+      const eng = (state.assistant.engines || []).find((e) => e.id === nextId && e.available);
+      if (!eng) return;
+      const pending = state.assistant.loginModal.pendingAction;
+      state.assistant.selectedEngine = eng.id;
+      if (pending?.action === 'report') {
+        const repSel = pending.reportKind === 'weekly' ? qs('asst-weekly-engine') : qs('asst-daily-engine');
+        if (repSel && repSel.value) {
+          repSel.value = eng.id;
+        }
+      }
+      renderAssistantEngineSelectors();
+      persistAssistantPreferences();
+      closeEngineLoginModal();
+      showToast(`已切换本地引擎为 ${eng.name}`, 'success');
+      await resumePendingActionAfterEngineReady(pending);
+    });
+    qs('engine-login-retry-btn')?.addEventListener('click', async () => {
+      const pending = state.assistant.loginModal.pendingAction;
+      closeEngineLoginModal();
+      await resumePendingActionAfterEngineReady(pending);
+    });
     qs('engine-install-tabs')?.addEventListener('click', (ev) => {
       const tabBtn = ev.target.closest('[data-install-engine-tab]');
       if (!tabBtn) return;
@@ -8819,6 +9197,30 @@
     });
 
     qs('asst-chat-messages')?.addEventListener('click', async (ev) => {
+      const termBtn = ev.target.closest('[data-open-terminal-login]');
+      if (termBtn) {
+        await launchEngineTerminalLogin(termBtn.dataset.openTerminalLogin || state.assistant.selectedEngine, { fromModal: false });
+        return;
+      }
+      const guideBtn = ev.target.closest('[data-open-login-guide]');
+      if (guideBtn) {
+        const msgs = state.assistant.activeChat?.messages || [];
+        const msgId = guideBtn.dataset.msgId || '';
+        const idx = msgs.findIndex((m) => m.id === msgId);
+        const msg = idx >= 0 ? msgs[idx] : null;
+        let prevPrompt = '';
+        for (let k = idx - 1; k >= 0; k -= 1) {
+          if (msgs[k]?.role === 'user' && String(msgs[k]?.content || '').trim()) {
+            prevPrompt = String(msgs[k].content).trim();
+            break;
+          }
+        }
+        openEngineLoginModal(guideBtn.dataset.openLoginGuide || msg?.engine || state.assistant.selectedEngine, {
+          errorDetail: msg?.error || '',
+          pendingAction: prevPrompt ? { action: 'chat', prompt: prevPrompt } : null,
+        });
+        return;
+      }
       const copyBtn = ev.target.closest('[data-copy-msg]');
       if (copyBtn) {
         const msgId = copyBtn.dataset.copyMsg;
@@ -8965,6 +9367,27 @@
         state.assistant.activeReport = rep;
         renderAssistantReportsList();
         renderAssistantReportPreview();
+      }
+    });
+
+    qs('asst-report-preview-body')?.addEventListener('click', async (ev) => {
+      const termBtn = ev.target.closest('[data-open-terminal-login]');
+      if (termBtn) {
+        await launchEngineTerminalLogin(termBtn.dataset.openTerminalLogin || state.assistant.selectedEngine, { fromModal: false });
+        return;
+      }
+      const guideBtn = ev.target.closest('[data-open-login-guide]');
+      if (guideBtn) {
+        const rep = state.assistant.activeReport;
+        openEngineLoginModal(guideBtn.dataset.openLoginGuide || rep?.engine || state.assistant.selectedEngine, {
+          errorDetail: rep?.error || '',
+          pendingAction: { action: 'report', reportKind: rep?.kind || 'daily' },
+        });
+        return;
+      }
+      const retryBtn = ev.target.closest('[data-retry-report-kind]');
+      if (retryBtn) {
+        await triggerReportGenerate(retryBtn.dataset.retryReportKind || 'daily');
       }
     });
 

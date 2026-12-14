@@ -17,11 +17,12 @@ import (
 )
 
 type assistantManager struct {
-	srv           *Server
-	store         *assistant.Store
-	runner        *assistant.Runner
-	scheduler     *assistant.Scheduler
-	detectEngines func(userHome string, hookTargets []installer.DoctorItem, mcpCfg assistant.MCPConfig) []assistant.EngineInfo
+	srv                 *Server
+	store               *assistant.Store
+	runner              *assistant.Runner
+	scheduler           *assistant.Scheduler
+	detectEngines       func(userHome string, hookTargets []installer.DoctorItem, mcpCfg assistant.MCPConfig) []assistant.EngineInfo
+	launchTerminalLogin func(ctx context.Context, req assistant.TerminalLoginRequest) (assistant.TerminalLoginResult, error)
 
 	mu         sync.Mutex
 	activeRuns map[string]context.CancelFunc
@@ -31,12 +32,13 @@ type assistantManager struct {
 func newAssistantManager(srv *Server) *assistantManager {
 	st, _ := assistant.NewStore(srv.homeDir)
 	am := &assistantManager{
-		srv:           srv,
-		store:         st,
-		runner:        assistant.NewRunner(),
-		detectEngines: assistant.DetectEngines,
-		activeRuns:    make(map[string]context.CancelFunc),
-		baseCtx:       context.Background(),
+		srv:                 srv,
+		store:               st,
+		runner:              assistant.NewRunner(),
+		detectEngines:       assistant.DetectEngines,
+		launchTerminalLogin: assistant.LaunchEngineLoginTerminal,
+		activeRuns:          make(map[string]context.CancelFunc),
+		baseCtx:             context.Background(),
 	}
 	if st != nil {
 		am.scheduler = assistant.NewScheduler(assistant.SchedulerOptions{
@@ -366,6 +368,63 @@ func (s *Server) handleAssistantMCPSync(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
+func (s *Server) handleAssistantEngineLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if s.assistant == nil {
+		writeError(w, http.StatusInternalServerError, "assistant unavailable")
+		return
+	}
+
+	var body struct {
+		Engine string `json:"engine"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	reqEngine := assistant.NormalizeEngineID(body.Engine)
+	if !assistant.IsValidEngine(reqEngine) {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的本地工具: %s", strings.TrimSpace(body.Engine)))
+		return
+	}
+
+	_, _, _, engines := s.assistant.contextBundle(r.Context())
+	engInfo, ok := findEngineInfo(engines, reqEngine)
+	if !ok || !engInfo.Available {
+		writeEngineNotInstalledError(w, newEngineNotInstalledError(reqEngine, engInfo, ok))
+		return
+	}
+
+	launchFn := s.assistant.launchTerminalLogin
+	if launchFn == nil {
+		launchFn = assistant.LaunchEngineLoginTerminal
+	}
+	res, err := launchFn(r.Context(), assistant.TerminalLoginRequest{
+		Engine:     engInfo.ID,
+		BinaryPath: engInfo.BinaryPath,
+		UserHome:   s.userHome,
+		HomeDir:    s.homeDir,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"engine":      res.Engine,
+		"engine_name": res.EngineName,
+		"login_cmd":   res.LoginCmd,
+		"terminal":    res.Terminal,
+		"script_path": res.ScriptPath,
+		"message":     fmt.Sprintf("已打开本地终端（%s）引导登录 %s", res.Terminal, res.EngineName),
+	})
+}
+
 func (s *Server) handleAssistantChats(w http.ResponseWriter, r *http.Request) {
 	if s.assistant == nil || s.assistant.store == nil {
 		writeError(w, http.StatusInternalServerError, "assistant store unavailable")
@@ -603,12 +662,28 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 
 		status := "done"
 		errStr := ""
+		authRequired := false
+		var authHint assistant.AuthRequirement
 		if runErr != nil {
 			if errors.Is(runErr, context.Canceled) {
 				status = "aborted"
 			} else {
 				status = "error"
 				errStr = runErr.Error()
+			}
+		}
+		if status != "aborted" {
+			authHint = assistant.DetectAuthRequired(eng.ID, errStr, res.Content, res.Stderr)
+			if authHint.Required {
+				authRequired = true
+				if status == "done" {
+					status = "error"
+					if trimmed := strings.TrimSpace(res.Content); trimmed != "" {
+						errStr = trimmed
+					} else {
+						errStr = authHint.Reason
+					}
+				}
 			}
 		}
 
@@ -632,6 +707,7 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 					}
 					latest.Messages[i].Status = status
 					latest.Messages[i].Error = errStr
+					latest.Messages[i].AuthRequired = authRequired
 					latest.Messages[i].DurationMs = res.DurationMs
 					break
 				}
@@ -639,17 +715,23 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 			_ = s.assistant.store.SaveChat(*latest)
 		}
 
-		s.Broadcast("assistant_chat_done", map[string]any{
+		donePayload := map[string]any{
 			"run_id":              rID,
 			"chat_id":             chatID,
 			"message_id":          msgID,
+			"engine":              eng.ID,
 			"status":              status,
 			"content":             res.Content,
 			"tool_calls":          res.ToolCalls,
 			"error":               errStr,
+			"auth_required":       authRequired,
 			"duration_ms":         res.DurationMs,
 			"external_session_id": res.ExternalSessionID,
-		})
+		}
+		if authRequired {
+			donePayload["auth_hint"] = authHint
+		}
+		s.Broadcast("assistant_chat_done", donePayload)
 
 		if status == "done" {
 			s.sendDesktopNotification("AgentFlow AI 助手", chatTitle+" · 回答完毕", truncateNotifyBody(res.Content, 80), "assistant", map[string]string{
@@ -980,6 +1062,21 @@ func (am *assistantManager) startReportGeneration(ctx context.Context, req repor
 			record.Status = "done"
 			record.Error = ""
 		}
+		var repAuthHint assistant.AuthRequirement
+		if !errors.Is(runErr, context.Canceled) {
+			repAuthHint = assistant.DetectAuthRequired(eng.ID, record.Error, res.Content, res.Stderr)
+			if repAuthHint.Required {
+				record.AuthRequired = true
+				record.Status = "error"
+				if strings.TrimSpace(record.Error) == "" {
+					if trimmed := strings.TrimSpace(res.Content); trimmed != "" {
+						record.Error = trimmed
+					} else {
+						record.Error = repAuthHint.Reason
+					}
+				}
+			}
+		}
 		_ = am.store.SaveReport(record)
 
 		if record.Kind == "daily" || record.Kind == "weekly" {
@@ -995,15 +1092,21 @@ func (am *assistantManager) startReportGeneration(ctx context.Context, req repor
 			})
 		}
 
-		am.srv.Broadcast("assistant_report_done", map[string]any{
-			"report_id":    record.ID,
-			"kind":         record.Kind,
-			"period_key":   record.PeriodKey,
-			"title":        record.Title,
-			"status":       record.Status,
-			"error":        record.Error,
-			"triggered_by": record.TriggeredBy,
-		})
+		repDonePayload := map[string]any{
+			"report_id":     record.ID,
+			"kind":          record.Kind,
+			"period_key":    record.PeriodKey,
+			"title":         record.Title,
+			"engine":        eng.ID,
+			"status":        record.Status,
+			"error":         record.Error,
+			"auth_required": record.AuthRequired,
+			"triggered_by":  record.TriggeredBy,
+		}
+		if record.AuthRequired {
+			repDonePayload["auth_hint"] = repAuthHint
+		}
+		am.srv.Broadcast("assistant_report_done", repDonePayload)
 
 		if record.Status == "done" {
 			am.srv.sendDesktopNotification("AgentFlow AI 助手", record.Title, "报告已生成，点击客户端查看或导出 Markdown。", "assistant", map[string]string{
