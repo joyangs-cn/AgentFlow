@@ -44,6 +44,14 @@ type AntigravityMetadata struct {
 	ProjectsByID   map[string]AntigravityProject
 	ProjectsByPath map[string]AntigravityProject
 	Conversations  map[string]AntigravityConversationMeta
+	ProjectCache   *project.Cache
+}
+
+func (m *AntigravityMetadata) detectProject(workspacePath string) model.Project {
+	if m != nil && m.ProjectCache != nil {
+		return m.ProjectCache.Detect(workspacePath)
+	}
+	return project.Detect(workspacePath)
 }
 
 func newAntigravityMetadata() *AntigravityMetadata {
@@ -664,7 +672,7 @@ func (m *AntigravityMetadata) ResolveProject(sessionID, workspacePath string) (m
 		}
 	}
 
-	proj := project.Detect(workspace)
+	proj := m.detectProject(workspace)
 
 	if conv.ProjectID != "" && !isGenericAntigravityProject(conv.ProjectID, conv.ProjectName) && conv.ProjectName != "" {
 		proj.Name = conv.ProjectName

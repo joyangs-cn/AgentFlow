@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
@@ -22,6 +23,7 @@ import (
 	"modelreporter/agent-flow/internal/model"
 	"modelreporter/agent-flow/internal/parser"
 	"modelreporter/agent-flow/internal/policy"
+	"modelreporter/agent-flow/internal/project"
 	"modelreporter/agent-flow/internal/queue"
 	"modelreporter/agent-flow/internal/state"
 )
@@ -62,6 +64,49 @@ type parsedSession struct {
 	SessionID      string
 	Events         []model.Event
 	LastCodexTotal *model.TokenUsage
+}
+
+type parsedFileResult struct {
+	Session             parsedSession
+	MinTurnTime         time.Time
+	SkippedBeforeCutoff bool
+}
+
+type discoveredFile struct {
+	Path    string
+	Size    int64
+	ModTime time.Time
+}
+
+type scanParseContext struct {
+	projCache     *project.Cache
+	homeDir       string
+	repoRootMu    sync.RWMutex
+	repoRootCache map[string]string
+}
+
+func newScanParseContext(userHome string) *scanParseContext {
+	cleanHome := strings.TrimSpace(userHome)
+	if cleanHome == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			cleanHome = strings.TrimSpace(h)
+		}
+	}
+	if cleanHome != "" {
+		cleanHome = filepath.Clean(cleanHome)
+	}
+	return &scanParseContext{
+		projCache:     project.NewCache(),
+		homeDir:       cleanHome,
+		repoRootCache: make(map[string]string),
+	}
+}
+
+func (c *scanParseContext) detectProject(workspacePath string) model.Project {
+	if c != nil && c.projCache != nil {
+		return c.projCache.Detect(workspacePath)
+	}
+	return project.Detect(workspacePath)
 }
 
 // Run scans recent local agent session files (default 30 days), converts turns into
@@ -107,6 +152,7 @@ func Run(opts Options) (Summary, error) {
 	}
 
 	pol, _ := policy.LoadFrom(opts.HomeDir)
+	parseCtx := newScanParseContext(userHome)
 
 	summary := Summary{
 		Days:    days,
@@ -126,25 +172,30 @@ func Run(opts Options) (Summary, error) {
 		switch agent {
 		case model.AgentAntigravity:
 			agMeta = parser.LoadAntigravityMetadata(userHome, customDir)
+			if agMeta != nil {
+				agMeta.ProjectCache = parseCtx.projCache
+			}
 		case model.AgentWorkBuddy:
 			wbMeta = parser.LoadWorkBuddyMetadata(userHome, customDir)
+			if wbMeta != nil {
+				wbMeta.ProjectCache = parseCtx.projCache
+			}
 		case model.AgentCodex:
 			codexMeta = parser.LoadCodexMetadata(userHome, customDir)
+			if codexMeta != nil {
+				codexMeta.ProjectCache = parseCtx.projCache
+			}
 		}
-		files := discoverTranscriptFilesWithOverrides(userHome, agent, cutoff, pol.AgentOverrides)
+		files := discoverTranscriptFileInfosWithOverrides(userHome, agent, cutoff, pol.AgentOverrides)
 		stats := summary.ByAgent[agent]
 
-		for _, file := range files {
-			info, err := os.Stat(file)
-			if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxFileSizeByte {
-				continue
-			}
-			modTime := info.ModTime().UTC()
-
-			sess, err := parseTranscriptFile(agent, file, opts.Config, cutoff, modTime, agMeta, wbMeta, codexMeta)
+		for _, fInfo := range files {
+			modTime := fInfo.ModTime.UTC()
+			parsedRes, err := parseTranscriptFileWithContext(agent, fInfo.Path, opts.Config, cutoff, modTime, agMeta, wbMeta, codexMeta, parseCtx)
 			if err != nil {
 				continue
 			}
+			sess := parsedRes.Session
 			if agent == model.AgentCodex && sess.SessionID != "" && len(sess.Events) > 0 {
 				processedCodexSessions[sess.SessionID] = true
 			}
@@ -161,7 +212,7 @@ func Run(opts Options) (Summary, error) {
 						summary.EventsQueued++
 					}
 				}
-				advanceSessionState(stStore, agent, sess.SessionID, file, info.Size(), len(sess.Events), sess.LastCodexTotal)
+				advanceSessionState(stStore, agent, sess.SessionID, fInfo.Path, fInfo.Size, len(sess.Events), sess.LastCodexTotal)
 			}
 		}
 
@@ -260,9 +311,136 @@ func discoverTranscriptFiles(userHome string, agent model.AgentType, cutoff time
 }
 
 func discoverTranscriptFilesWithOverrides(userHome string, agent model.AgentType, cutoff time.Time, overrides map[string]policy.AgentOverride) []string {
+	infos := discoverTranscriptFileInfosWithOverrides(userHome, agent, cutoff, overrides)
+	out := make([]string, len(infos))
+	for i, it := range infos {
+		out[i] = it.Path
+	}
+	return out
+}
+
+func antigravityBrainRoots(userHome string, overrides map[string]policy.AgentOverride) []string {
+	customDir := customAgentConfigDir(overrides, model.AgentAntigravity)
+	var roots []string
+	if customDir != "" {
+		roots = append(roots,
+			filepath.Join(customDir, "antigravity", "brain"),
+			filepath.Join(customDir, "antigravity-cli", "brain"),
+			filepath.Join(customDir, "antigravity-ide", "brain"),
+		)
+	}
+	roots = append(roots,
+		filepath.Join(userHome, ".gemini", "antigravity", "brain"),
+		filepath.Join(userHome, ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(userHome, ".gemini", "antigravity-ide", "brain"),
+	)
+	return dedupStrings(roots)
+}
+
+func dedupStrings(items []string) []string {
+	out := make([]string, 0, len(items))
+	seen := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		clean := filepath.Clean(it)
+		if _, ok := seen[clean]; !ok {
+			seen[clean] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func isSkippableTranscriptWalkDir(name string) bool {
+	switch strings.ToLower(name) {
+	case "tool-results", "file-history", "debug", "todos", "cache", "caches", "tmp", ".git", "node_modules":
+		return true
+	default:
+		return false
+	}
+}
+
+func discoverTranscriptFileInfosWithOverrides(userHome string, agent model.AgentType, cutoff time.Time, overrides map[string]policy.AgentOverride) []discoveredFile {
+	var matched []discoveredFile
+	seen := make(map[string]struct{})
+	addIfValid := func(p string, info fs.FileInfo) {
+		if info == nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxFileSizeByte {
+			return
+		}
+		modTime := info.ModTime().UTC()
+		if modTime.Before(cutoff) {
+			return
+		}
+		if _, ok := seen[p]; !ok {
+			seen[p] = struct{}{}
+			matched = append(matched, discoveredFile{
+				Path:    p,
+				Size:    info.Size(),
+				ModTime: modTime,
+			})
+		}
+	}
+
+	customDir := customAgentConfigDir(overrides, agent)
+
+	switch agent {
+	case model.AgentAntigravity:
+		for _, root := range antigravityBrainRoots(userHome, overrides) {
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				continue
+			}
+			for _, entry := range entries {
+				if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 {
+					continue
+				}
+				cand := filepath.Join(root, entry.Name(), ".system_generated", "logs", "transcript.jsonl")
+				if info, statErr := os.Stat(cand); statErr == nil {
+					addIfValid(cand, info)
+				}
+			}
+		}
+		sort.Slice(matched, func(i, j int) bool { return matched[i].Path < matched[j].Path })
+		return matched
+
+	case model.AgentCursor:
+		var projRoots []string
+		if customDir != "" {
+			projRoots = append(projRoots, filepath.Join(customDir, "projects"))
+		}
+		projRoots = append(projRoots, filepath.Join(userHome, ".cursor", "projects"))
+		for _, root := range dedupStrings(projRoots) {
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				continue
+			}
+			for _, entry := range entries {
+				if !entry.IsDir() && entry.Type()&fs.ModeSymlink == 0 {
+					continue
+				}
+				txDir := filepath.Join(root, entry.Name(), "agent-transcripts")
+				if st, err := os.Stat(txDir); err != nil || !st.IsDir() {
+					continue
+				}
+				_ = filepath.WalkDir(txDir, func(p string, d fs.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
+						return nil
+					}
+					if !strings.HasSuffix(d.Name(), ".jsonl") {
+						return nil
+					}
+					if info, statErr := d.Info(); statErr == nil {
+						addIfValid(p, info)
+					}
+					return nil
+				})
+			}
+		}
+		sort.Slice(matched, func(i, j int) bool { return matched[i].Path < matched[j].Path })
+		return matched
+	}
+
 	var roots []string
 	var nameFilter func(path string, d fs.DirEntry) bool
-	customDir := customAgentConfigDir(overrides, agent)
 
 	switch agent {
 	case model.AgentClaude:
@@ -287,22 +465,6 @@ func discoverTranscriptFilesWithOverrides(userHome string, agent model.AgentType
 		nameFilter = func(p string, d fs.DirEntry) bool {
 			return strings.HasSuffix(d.Name(), ".jsonl")
 		}
-	case model.AgentAntigravity:
-		if customDir != "" {
-			roots = append(roots,
-				filepath.Join(customDir, "antigravity", "brain"),
-				filepath.Join(customDir, "antigravity-cli", "brain"),
-				filepath.Join(customDir, "antigravity-ide", "brain"),
-			)
-		}
-		roots = append(roots,
-			filepath.Join(userHome, ".gemini", "antigravity", "brain"),
-			filepath.Join(userHome, ".gemini", "antigravity-cli", "brain"),
-			filepath.Join(userHome, ".gemini", "antigravity-ide", "brain"),
-		)
-		nameFilter = func(p string, d fs.DirEntry) bool {
-			return d.Name() == "transcript.jsonl"
-		}
 	case model.AgentWorkBuddy:
 		if customDir != "" {
 			roots = append(roots,
@@ -321,21 +483,12 @@ func discoverTranscriptFilesWithOverrides(userHome string, agent model.AgentType
 		nameFilter = func(p string, d fs.DirEntry) bool {
 			return strings.HasSuffix(d.Name(), ".jsonl")
 		}
-	case model.AgentCursor:
-		if customDir != "" {
-			roots = append(roots, filepath.Join(customDir, "projects"))
-		}
-		roots = append(roots, filepath.Join(userHome, ".cursor", "projects"))
-		nameFilter = func(p string, d fs.DirEntry) bool {
-			return strings.HasSuffix(d.Name(), ".jsonl") && strings.Contains(filepath.ToSlash(p), "/agent-transcripts/")
-		}
 	default:
 		return nil
 	}
 
-	var matched []string
-	seen := make(map[string]struct{})
-	for _, root := range roots {
+	skipDirs := agent == model.AgentClaude || agent == model.AgentWorkBuddy
+	for _, root := range dedupStrings(roots) {
 		if _, err := os.Stat(root); err != nil {
 			continue
 		}
@@ -344,24 +497,58 @@ func discoverTranscriptFilesWithOverrides(userHome string, agent model.AgentType
 				return nil
 			}
 			if d.IsDir() {
+				if skipDirs && p != root && isSkippableTranscriptWalkDir(d.Name()) {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if !nameFilter(p, d) {
 				return nil
 			}
-			info, statErr := d.Info()
-			if statErr != nil || info.ModTime().UTC().Before(cutoff) {
-				return nil
-			}
-			if _, ok := seen[p]; !ok {
-				seen[p] = struct{}{}
-				matched = append(matched, p)
+			if info, statErr := d.Info(); statErr == nil {
+				addIfValid(p, info)
 			}
 			return nil
 		})
 	}
-	sort.Strings(matched)
+	sort.Slice(matched, func(i, j int) bool { return matched[i].Path < matched[j].Path })
 	return matched
+}
+
+func containsAnyBytes(b []byte, needles ...[]byte) bool {
+	for _, n := range needles {
+		if bytes.Contains(b, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func streamJSONLLines(path string, keepLine func(trimmed []byte) bool, onEntry func(entry map[string]any)) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	reader := bufio.NewReaderSize(f, 64*1024)
+	for {
+		line, err := reader.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(parser.StripBOM(line))
+		if len(trimmed) > 0 && (keepLine == nil || keepLine(trimmed)) {
+			var entry map[string]any
+			if json.Unmarshal(trimmed, &entry) == nil && entry != nil {
+				onEntry(entry)
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func readJSONLLines(path string) ([]map[string]any, error) {
@@ -393,23 +580,24 @@ func readJSONLLines(path string) ([]map[string]any, error) {
 }
 
 func parseTranscriptFile(agent model.AgentType, path string, cfg config.Config, cutoff, fallbackTime time.Time, agMeta *parser.AntigravityMetadata, wbMeta *parser.WorkBuddyMetadata, codexMeta *parser.CodexMetadata) (parsedSession, error) {
-	entries, err := readJSONLLines(path)
-	if err != nil {
-		return parsedSession{}, err
-	}
+	res, err := parseTranscriptFileWithContext(agent, path, cfg, cutoff, fallbackTime, agMeta, wbMeta, codexMeta, nil)
+	return res.Session, err
+}
+
+func parseTranscriptFileWithContext(agent model.AgentType, path string, cfg config.Config, cutoff, fallbackTime time.Time, agMeta *parser.AntigravityMetadata, wbMeta *parser.WorkBuddyMetadata, codexMeta *parser.CodexMetadata, parseCtx *scanParseContext) (parsedFileResult, error) {
 	switch agent {
 	case model.AgentClaude:
-		return parseClaudeHistory(path, entries, cfg, cutoff, fallbackTime), nil
+		return parseClaudeHistoryStream(path, cfg, cutoff, fallbackTime, parseCtx)
 	case model.AgentCodex:
-		return parseCodexHistory(path, entries, cfg, cutoff, fallbackTime, codexMeta), nil
+		return parseCodexHistoryStream(path, cfg, cutoff, fallbackTime, codexMeta, parseCtx)
 	case model.AgentAntigravity:
-		return parseAntigravityHistory(path, entries, cfg, cutoff, fallbackTime, agMeta), nil
+		return parseAntigravityHistoryStream(path, cfg, cutoff, fallbackTime, agMeta, parseCtx)
 	case model.AgentWorkBuddy:
-		return parseWorkBuddyHistory(path, entries, cfg, cutoff, fallbackTime, wbMeta), nil
+		return parseWorkBuddyHistoryStream(path, cfg, cutoff, fallbackTime, wbMeta, parseCtx)
 	case model.AgentCursor:
-		return parseCursorHistory(path, entries, cfg, cutoff, fallbackTime), nil
+		return parseCursorHistoryStream(path, cfg, cutoff, fallbackTime, parseCtx)
 	default:
-		return parsedSession{}, fmt.Errorf("unsupported agent: %s", agent)
+		return parsedFileResult{}, fmt.Errorf("unsupported agent: %s", agent)
 	}
 }
 
@@ -456,12 +644,34 @@ func buildBackfillEvent(
 	sourcePath string,
 	cfg config.Config,
 ) model.Event {
+	return buildBackfillEventWithProject(
+		agent, sessionID, turnIdx, workspacePath, modelName,
+		prompt, response, tokens, toolsUsed, filesTouched, ts, sourcePath, cfg, nil,
+	)
+}
+
+func buildBackfillEventWithProject(
+	agent model.AgentType,
+	sessionID string,
+	turnIdx int,
+	workspacePath string,
+	modelName string,
+	prompt string,
+	response string,
+	tokens model.TokenUsage,
+	toolsUsed []string,
+	filesTouched []string,
+	ts time.Time,
+	sourcePath string,
+	cfg config.Config,
+	preResolvedProject *model.Project,
+) model.Event {
 	turnID := fmt.Sprintf("sync-turn-%d", turnIdx)
 	rawMeta := map[string]any{
 		"backfill":        true,
 		"transcript_path": sourcePath,
 	}
-	ev := parser.FinalizeEvent(
+	ev := parser.FinalizeEventWithProject(
 		agent,
 		model.EventTurnComplete,
 		sessionID,
@@ -478,15 +688,21 @@ func buildBackfillEvent(
 		rawMeta,
 		cfg,
 		ts,
+		preResolvedProject,
 	)
 	ev.EventUID = deterministicUID(agent, sessionID, turnID, ts, prompt)
 	ev.Timestamp = ts.UTC().Format(time.RFC3339)
 	return *ev
 }
 
-func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time) parsedSession {
+func newClaudeHistoryConsumer(path string, cfg config.Config, cutoff, fallback time.Time, parseCtx *scanParseContext) (
+	keepLine func([]byte) bool,
+	consume func(map[string]any),
+	finish func() parsedFileResult,
+) {
 	sessionID := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	var workspace, aiTitle string
+	var sawJSONSessionID bool
 	var events []model.Event
 
 	var curPrompt, curResp, curModel string
@@ -494,6 +710,8 @@ func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config
 	var anonUsage model.TokenUsage
 	var curTools, curFiles []string
 	var curTime time.Time
+	var minTurnTime time.Time
+	var skippedBeforeCutoff bool
 	hasTurnData := false
 	turnIdx := 0
 
@@ -506,12 +724,21 @@ func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config
 		if ts.IsZero() {
 			ts = fallback
 		}
-		if !ts.Before(cutoff) && (curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)) {
-			turnIdx++
-			events = append(events, buildBackfillEvent(
-				model.AgentClaude, sessionID, turnIdx, workspace, curModel,
-				curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg,
-			))
+		hasContent := curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)
+		if !ts.Before(cutoff) {
+			if hasContent {
+				if minTurnTime.IsZero() || ts.Before(minTurnTime) {
+					minTurnTime = ts
+				}
+				turnIdx++
+				proj := parseCtx.detectProject(workspace)
+				events = append(events, buildBackfillEventWithProject(
+					model.AgentClaude, sessionID, turnIdx, workspace, curModel,
+					curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg, &proj,
+				))
+			}
+		} else if hasContent {
+			skippedBeforeCutoff = true
 		}
 		curPrompt, curResp, curModel = "", "", ""
 		usageByMsgID = make(map[string]model.TokenUsage)
@@ -521,9 +748,26 @@ func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config
 		hasTurnData = false
 	}
 
-	for _, entry := range entries {
+	keepLine = func(trimmed []byte) bool {
+		if (!sawJSONSessionID || workspace == "") && containsAnyBytes(trimmed, []byte(`"cwd"`), []byte(`"workspace_path"`), []byte(`"sessionId"`), []byte(`"session_id"`)) {
+			return true
+		}
+		if containsAnyBytes(trimmed, []byte(`"ai-title"`), []byte(`"assistant"`)) {
+			return true
+		}
+		if bytes.Contains(trimmed, []byte(`"user"`)) {
+			if bytes.Contains(trimmed, []byte(`"tool_result"`)) && !bytes.Contains(trimmed, []byte(`"text"`)) {
+				return false
+			}
+			return true
+		}
+		return false
+	}
+
+	consume = func(entry map[string]any) {
 		if s := parser.FirstStr(entry, "sessionId", "session_id"); s != "" {
 			sessionID = s
+			sawJSONSessionID = true
 		}
 		if c := parser.FirstStr(entry, "cwd", "workspace_path"); c != "" {
 			workspace = c
@@ -537,7 +781,7 @@ func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config
 			}
 		case "user":
 			if isMeta, ok := entry["isMeta"].(bool); ok && isMeta {
-				continue
+				return
 			}
 			var text string
 			if msg != nil {
@@ -547,7 +791,7 @@ func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config
 			}
 			text = parser.CleanClaudePrompt(text)
 			if text == "" {
-				continue
+				return
 			}
 			if hasTurnData && (curResp != "" || len(usageByMsgID) > 0 || parser.HasAnyToken(anonUsage)) {
 				flushTurn()
@@ -584,19 +828,47 @@ func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config
 			hasTurnData = true
 		}
 	}
-	flushTurn()
-	if aiTitle != "" {
-		for i := range events {
-			events[i].RawMeta["conversation_title"] = aiTitle
-			if events[i].Project.Key == "general" {
-				events[i].Project.Name = "临时会话 · " + aiTitle
+
+	finish = func() parsedFileResult {
+		flushTurn()
+		if aiTitle != "" {
+			for i := range events {
+				events[i].RawMeta["conversation_title"] = aiTitle
+				if events[i].Project.Key == "general" {
+					events[i].Project.Name = "临时会话 · " + aiTitle
+				}
 			}
 		}
+		return parsedFileResult{
+			Session:             parsedSession{SessionID: sessionID, Events: events},
+			MinTurnTime:         minTurnTime,
+			SkippedBeforeCutoff: skippedBeforeCutoff,
+		}
 	}
-	return parsedSession{SessionID: sessionID, Events: events}
+	return keepLine, consume, finish
 }
 
-func parseCodexHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, codexMeta *parser.CodexMetadata) parsedSession {
+func parseClaudeHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time) parsedSession {
+	_, consume, finish := newClaudeHistoryConsumer(path, cfg, cutoff, fallback, nil)
+	for _, entry := range entries {
+		consume(entry)
+	}
+	return finish().Session
+}
+
+func parseClaudeHistoryStream(path string, cfg config.Config, cutoff, fallback time.Time, parseCtx *scanParseContext) (parsedFileResult, error) {
+	keepLine, consume, finish := newClaudeHistoryConsumer(path, cfg, cutoff, fallback, parseCtx)
+	if err := streamJSONLLines(path, keepLine, consume); err != nil {
+		return parsedFileResult{}, err
+	}
+	return finish(), nil
+}
+
+func newCodexHistoryConsumer(path string, cfg config.Config, cutoff, fallback time.Time, codexMeta *parser.CodexMetadata, parseCtx *scanParseContext) (
+	keepLine func([]byte) bool,
+	consume func(map[string]any),
+	finish func() parsedFileResult,
+) {
 	sessionID := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	var workspace, curModel, curPrompt, curResp, parentThreadID string
 	var curTools, curFiles []string
@@ -605,6 +877,8 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 	var lastSum model.TokenUsage
 	var hasLast, hasTurn bool
 	var events []model.Event
+	var minTurnTime time.Time
+	var skippedBeforeCutoff bool
 	turnIdx := 0
 
 	flushTurn := func() {
@@ -630,12 +904,28 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 		if ts.IsZero() {
 			ts = fallback
 		}
-		if !ts.Before(cutoff) && (curPrompt != "" || curResp != "" || parser.HasAnyToken(turnTokens)) {
-			turnIdx++
-			events = append(events, buildBackfillEvent(
-				model.AgentCodex, sessionID, turnIdx, workspace, curModel,
-				curPrompt, curResp, turnTokens, curTools, curFiles, ts, path, cfg,
-			))
+		hasContent := curPrompt != "" || curResp != "" || parser.HasAnyToken(turnTokens)
+		if !ts.Before(cutoff) {
+			if hasContent {
+				if minTurnTime.IsZero() || ts.Before(minTurnTime) {
+					minTurnTime = ts
+				}
+				turnIdx++
+				var preProj *model.Project
+				if codexMeta != nil {
+					placeholder := model.Project{}
+					preProj = &placeholder
+				} else {
+					p := parseCtx.detectProject(workspace)
+					preProj = &p
+				}
+				events = append(events, buildBackfillEventWithProject(
+					model.AgentCodex, sessionID, turnIdx, workspace, curModel,
+					curPrompt, curResp, turnTokens, curTools, curFiles, ts, path, cfg, preProj,
+				))
+			}
+		} else if hasContent {
+			skippedBeforeCutoff = true
 		}
 		curPrompt, curResp = "", ""
 		curTools, curFiles = nil, nil
@@ -644,7 +934,20 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 		hasLast, hasTurn = false, false
 	}
 
-	for _, entry := range entries {
+	keepLine = func(trimmed []byte) bool {
+		if containsAnyBytes(trimmed, []byte(`"session_meta"`), []byte(`"turn_context"`)) {
+			return true
+		}
+		if bytes.Contains(trimmed, []byte(`"response_item"`)) {
+			return containsAnyBytes(trimmed, []byte(`"message"`), []byte(`"function_call"`), []byte(`"custom_tool_call"`), []byte(`"tool_call"`))
+		}
+		if bytes.Contains(trimmed, []byte(`"event_msg"`)) {
+			return containsAnyBytes(trimmed, []byte(`"user_message"`), []byte(`"agent_message"`), []byte(`"token_count"`))
+		}
+		return false
+	}
+
+	consume = func(entry map[string]any) {
 		entryType := parser.FirstStr(entry, "type")
 		p := parser.MapVal(entry, "payload")
 		if p == nil {
@@ -688,7 +991,7 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 				text := parser.ExtractCodexMessageText(p["content"])
 				if role == "user" && text != "" {
 					if parser.IsCodexInjectedBoilerplate(text) {
-						continue
+						return
 					}
 					if hasTurn && (curResp != "" || latestTotal != nil || hasLast) {
 						flushTurn()
@@ -720,7 +1023,7 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 			case "user_message":
 				if msg := parser.FirstStr(p, "message", "text"); msg != "" {
 					if parser.IsCodexInjectedBoilerplate(msg) {
-						continue
+						return
 					}
 					if hasTurn && (curResp != "" || latestTotal != nil || hasLast) {
 						flushTurn()
@@ -770,37 +1073,65 @@ func parseCodexHistory(path string, entries []map[string]any, cfg config.Config,
 			}
 		}
 	}
-	flushTurn()
 
-	if len(events) > 0 && codexMeta != nil {
-		resolvedProj, tm := codexMeta.ResolveProject(sessionID, workspace)
-		if parentThreadID == "" {
-			if tm.ParentThreadID != "" {
-				parentThreadID = tm.ParentThreadID
-			} else {
-				parentThreadID = codexMeta.ParentByChild[sessionID]
+	finish = func() parsedFileResult {
+		flushTurn()
+
+		if len(events) > 0 && codexMeta != nil {
+			resolvedProj, tm := codexMeta.ResolveProject(sessionID, workspace)
+			if parentThreadID == "" {
+				if tm.ParentThreadID != "" {
+					parentThreadID = tm.ParentThreadID
+				} else {
+					parentThreadID = codexMeta.ParentByChild[sessionID]
+				}
+			}
+			for i := range events {
+				events[i].Project = resolvedProj
+				if tm.Name != "" {
+					events[i].RawMeta["conversation_title"] = tm.Name
+				}
+				if events[i].Model == "" && tm.Model != "" {
+					events[i].Model = tm.Model
+				}
 			}
 		}
-		for i := range events {
-			events[i].Project = resolvedProj
-			if tm.Name != "" {
-				events[i].RawMeta["conversation_title"] = tm.Name
+		if parentThreadID != "" && parentThreadID != sessionID {
+			for i := range events {
+				events[i].RawMeta["parent_thread_id"] = parentThreadID
 			}
-			if events[i].Model == "" && tm.Model != "" {
-				events[i].Model = tm.Model
-			}
+		}
+
+		return parsedFileResult{
+			Session:             parsedSession{SessionID: sessionID, Events: events, LastCodexTotal: prevTotal},
+			MinTurnTime:         minTurnTime,
+			SkippedBeforeCutoff: skippedBeforeCutoff,
 		}
 	}
-	if parentThreadID != "" && parentThreadID != sessionID {
-		for i := range events {
-			events[i].RawMeta["parent_thread_id"] = parentThreadID
-		}
-	}
+	return keepLine, consume, finish
+}
 
-	return parsedSession{SessionID: sessionID, Events: events, LastCodexTotal: prevTotal}
+func parseCodexHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, codexMeta *parser.CodexMetadata) parsedSession {
+	_, consume, finish := newCodexHistoryConsumer(path, cfg, cutoff, fallback, codexMeta, nil)
+	for _, entry := range entries {
+		consume(entry)
+	}
+	return finish().Session
+}
+
+func parseCodexHistoryStream(path string, cfg config.Config, cutoff, fallback time.Time, codexMeta *parser.CodexMetadata, parseCtx *scanParseContext) (parsedFileResult, error) {
+	keepLine, consume, finish := newCodexHistoryConsumer(path, cfg, cutoff, fallback, codexMeta, parseCtx)
+	if err := streamJSONLLines(path, keepLine, consume); err != nil {
+		return parsedFileResult{}, err
+	}
+	return finish(), nil
 }
 
 func backfillCodexFromSQLite(codexMeta *parser.CodexMetadata, processed map[string]bool, cfg config.Config, cutoff time.Time) []parsedSession {
+	return backfillCodexFromSQLiteFiltered(codexMeta, processed, cfg, cutoff, nil)
+}
+
+func backfillCodexFromSQLiteFiltered(codexMeta *parser.CodexMetadata, processed map[string]bool, cfg config.Config, cutoff time.Time, targetRootIDs map[string]bool) []parsedSession {
 	if codexMeta == nil || len(codexMeta.Threads) == 0 {
 		return nil
 	}
@@ -810,6 +1141,12 @@ func backfillCodexFromSQLite(codexMeta *parser.CodexMetadata, processed map[stri
 	for id, tm := range codexMeta.Threads {
 		if id == "" || processed[id] || tm.UpdatedAt < cutoffUnix {
 			continue
+		}
+		if len(targetRootIDs) > 0 {
+			rootID := codexMeta.ResolveRootThreadID(id)
+			if !targetRootIDs[id] && !targetRootIDs[rootID] {
+				continue
+			}
 		}
 		missing = append(missing, tm)
 		missingIDs = append(missingIDs, id)
@@ -941,7 +1278,11 @@ func firstNonBoilerplateCodexText(candidates ...string) string {
 	return ""
 }
 
-func parseAntigravityHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, agMeta *parser.AntigravityMetadata) parsedSession {
+func newAntigravityHistoryConsumer(path string, cfg config.Config, cutoff, fallback time.Time, agMeta *parser.AntigravityMetadata, parseCtx *scanParseContext) (
+	keepLine func([]byte) bool,
+	consume func(map[string]any),
+	finish func() parsedFileResult,
+) {
 	// Path is .../.gemini/antigravity/brain/<conversationId>/.system_generated/logs/transcript.jsonl
 	sessionID := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(path))))
 	if sessionID == "." || sessionID == "/" {
@@ -954,14 +1295,16 @@ func parseAntigravityHistory(path string, entries []map[string]any, cfg config.C
 	if agMeta != nil {
 		convMeta = agMeta.Conversations[sessionID]
 	}
-	workspace := convMeta.WorkspacePath
-	if workspace == "" {
-		workspace = inferAntigravityWorkspace(entries)
-	}
-	resolvedProj, resolvedMeta := agMeta.ResolveProject(sessionID, workspace)
+	knownWorkspace := strings.TrimSpace(convMeta.WorkspacePath)
+	hasKnownWorkspace := knownWorkspace != ""
+	var explicitWorkspace string
+	var toolWorkspace string
+
 	var curTokens model.TokenUsage
 	var curTools, curFiles []string
 	var curTime time.Time
+	var minTurnTime time.Time
+	var skippedBeforeCutoff bool
 	hasTurn := false
 	turnIdx := 0
 
@@ -973,29 +1316,21 @@ func parseAntigravityHistory(path string, entries []map[string]any, cfg config.C
 		if ts.IsZero() {
 			ts = fallback
 		}
-		if !ts.Before(cutoff) && (curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)) {
-			turnIdx++
-			ev := buildBackfillEvent(
-				model.AgentAntigravity, sessionID, turnIdx, resolvedProj.WorkspacePath, curModel,
-				curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg,
-			)
-			ev.Project = resolvedProj
-			if resolvedMeta.Title != "" {
-				ev.RawMeta["conversation_title"] = resolvedMeta.Title
+		hasContent := curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)
+		if !ts.Before(cutoff) {
+			if hasContent {
+				if minTurnTime.IsZero() || ts.Before(minTurnTime) {
+					minTurnTime = ts
+				}
+				turnIdx++
+				placeholder := model.Project{}
+				events = append(events, buildBackfillEventWithProject(
+					model.AgentAntigravity, sessionID, turnIdx, "", curModel,
+					curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg, &placeholder,
+				))
 			}
-			if resolvedMeta.ProjectID != "" && resolvedMeta.ProjectID != "outside-of-project" {
-				ev.RawMeta["antigravity_project_id"] = resolvedMeta.ProjectID
-			}
-			if resolvedMeta.ProjectName != "" {
-				ev.RawMeta["antigravity_project_name"] = resolvedMeta.ProjectName
-			}
-			if resolvedMeta.ParentConversationID != "" {
-				ev.RawMeta["parent_conversation_id"] = resolvedMeta.ParentConversationID
-			}
-			if resolvedMeta.AgentName != "" {
-				ev.RawMeta["subagent_name"] = resolvedMeta.AgentName
-			}
-			events = append(events, ev)
+		} else if hasContent {
+			skippedBeforeCutoff = true
 		}
 		curPrompt, curResp, curModel = "", "", ""
 		curTokens = model.TokenUsage{}
@@ -1004,7 +1339,33 @@ func parseAntigravityHistory(path string, entries []map[string]any, cfg config.C
 		hasTurn = false
 	}
 
-	for _, entry := range entries {
+	keepLine = func(trimmed []byte) bool {
+		if bytes.Contains(trimmed, []byte(`"USER_INPUT"`)) {
+			return true
+		}
+		if bytes.Contains(trimmed, []byte(`"PLANNER_RESPONSE"`)) {
+			if bytes.Contains(trimmed, []byte(`"DONE"`)) {
+				return true
+			}
+			if !hasKnownWorkspace && explicitWorkspace == "" && toolWorkspace == "" &&
+				(bytes.Contains(trimmed, []byte(`"tool_calls"`)) || bytes.Contains(trimmed, []byte(`"toolCalls"`))) {
+				return true
+			}
+		}
+		if !hasKnownWorkspace && explicitWorkspace == "" {
+			return containsAnyBytes(trimmed,
+				[]byte(`"cwd"`), []byte(`"workspacePath"`), []byte(`"workspace_path"`),
+				[]byte(`"workspacePaths"`), []byte(`"workspace_paths"`), []byte(`"workspaceRoots"`))
+		}
+		return false
+	}
+
+	consume = func(entry map[string]any) {
+		if !hasKnownWorkspace && explicitWorkspace == "" {
+			if ws := extractExplicitAntigravityWorkspace(entry); ws != "" {
+				explicitWorkspace = ws
+			}
+		}
 		switch parser.FirstStr(entry, "type") {
 		case "USER_INPUT":
 			if hasTurn && (curResp != "" || parser.HasAnyToken(curTokens)) {
@@ -1024,12 +1385,17 @@ func parseAntigravityHistory(path string, entries []map[string]any, cfg config.C
 			if p == nil {
 				p = entry
 			}
+			if !hasKnownWorkspace && explicitWorkspace == "" && toolWorkspace == "" {
+				if ws := extractAntigravityWorkspaceFromPlanner(p, parseCtx); ws != "" {
+					toolWorkspace = ws
+				}
+			}
 			respStatus := parser.FirstStr(p, "status")
 			if respStatus == "" {
 				respStatus = parser.FirstStr(entry, "status")
 			}
 			if respStatus != "DONE" {
-				continue
+				return
 			}
 			if m := parser.FirstStr(p, "model", "modelName"); m != "" {
 				curModel = m
@@ -1053,33 +1419,143 @@ func parseAntigravityHistory(path string, entries []map[string]any, cfg config.C
 			hasTurn = true
 		}
 	}
-	flushTurn()
-	return parsedSession{SessionID: sessionID, Events: events}
+
+	finish = func() parsedFileResult {
+		flushTurn()
+		if len(events) > 0 {
+			workspace := knownWorkspace
+			if workspace == "" {
+				workspace = explicitWorkspace
+			}
+			if workspace == "" {
+				workspace = toolWorkspace
+			}
+			effectiveMeta := agMeta
+			if effectiveMeta == nil && parseCtx != nil && parseCtx.projCache != nil {
+				effectiveMeta = &parser.AntigravityMetadata{ProjectCache: parseCtx.projCache}
+			}
+			resolvedProj, resolvedMeta := effectiveMeta.ResolveProject(sessionID, workspace)
+			for i := range events {
+				events[i].Project = resolvedProj
+				if resolvedMeta.Title != "" {
+					events[i].RawMeta["conversation_title"] = resolvedMeta.Title
+				}
+				if resolvedMeta.ProjectID != "" && resolvedMeta.ProjectID != "outside-of-project" {
+					events[i].RawMeta["antigravity_project_id"] = resolvedMeta.ProjectID
+				}
+				if resolvedMeta.ProjectName != "" {
+					events[i].RawMeta["antigravity_project_name"] = resolvedMeta.ProjectName
+				}
+				if resolvedMeta.ParentConversationID != "" {
+					events[i].RawMeta["parent_conversation_id"] = resolvedMeta.ParentConversationID
+				}
+				if resolvedMeta.AgentName != "" {
+					events[i].RawMeta["subagent_name"] = resolvedMeta.AgentName
+				}
+			}
+		}
+		return parsedFileResult{
+			Session:             parsedSession{SessionID: sessionID, Events: events},
+			MinTurnTime:         minTurnTime,
+			SkippedBeforeCutoff: skippedBeforeCutoff,
+		}
+	}
+	return keepLine, consume, finish
+}
+
+func parseAntigravityHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, agMeta *parser.AntigravityMetadata) parsedSession {
+	_, consume, finish := newAntigravityHistoryConsumer(path, cfg, cutoff, fallback, agMeta, nil)
+	for _, entry := range entries {
+		consume(entry)
+	}
+	return finish().Session
+}
+
+func parseAntigravityHistoryStream(path string, cfg config.Config, cutoff, fallback time.Time, agMeta *parser.AntigravityMetadata, parseCtx *scanParseContext) (parsedFileResult, error) {
+	keepLine, consume, finish := newAntigravityHistoryConsumer(path, cfg, cutoff, fallback, agMeta, parseCtx)
+	if err := streamJSONLLines(path, keepLine, consume); err != nil {
+		return parsedFileResult{}, err
+	}
+	return finish(), nil
 }
 
 func parseWorkspaceURIList(raw string) string {
 	return parser.DecodeFileURIList(raw)
 }
 
-func inferAntigravityWorkspace(entries []map[string]any) string {
-	for _, entry := range entries {
-		if ws := parser.FirstStr(entry, "cwd", "workspacePath", "workspace_path"); ws != "" {
+func extractExplicitAntigravityWorkspace(entry map[string]any) string {
+	if ws := parser.FirstStr(entry, "cwd", "workspacePath", "workspace_path"); ws != "" {
+		return filepath.Clean(ws)
+	}
+	if wsList := parser.FirstSliceStr(entry, "workspacePaths", "workspace_paths", "workspaceRoots"); len(wsList) > 0 {
+		return filepath.Clean(wsList[0])
+	}
+	if p := parser.MapVal(entry, "payload"); p != nil {
+		if ws := parser.FirstStr(p, "cwd", "workspacePath", "workspace_path"); ws != "" {
 			return filepath.Clean(ws)
 		}
-		if wsList := parser.FirstSliceStr(entry, "workspacePaths", "workspace_paths", "workspaceRoots"); len(wsList) > 0 {
+		if wsList := parser.FirstSliceStr(p, "workspacePaths", "workspace_paths", "workspaceRoots"); len(wsList) > 0 {
 			return filepath.Clean(wsList[0])
 		}
-		if p := parser.MapVal(entry, "payload"); p != nil {
-			if ws := parser.FirstStr(p, "cwd", "workspacePath", "workspace_path"); ws != "" {
-				return filepath.Clean(ws)
+	}
+	return ""
+}
+
+var antigravityArgPathKeys = []string{"Cwd", "cwd", "DirectoryPath", "SearchPath", "Path", "TargetFile", "AbsolutePath", "path", "file_path"}
+
+func extractAntigravityWorkspaceFromPlanner(p map[string]any, parseCtx *scanParseContext) string {
+	for _, tcField := range []string{"tool_calls", "toolCalls"} {
+		v, exists := p[tcField]
+		if !exists {
+			continue
+		}
+		if arr, ok := v.([]any); ok {
+			for _, item := range arr {
+				tc, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				for _, k := range []string{"args", "arguments", "input", "parameters"} {
+					if args := parser.MapVal(tc, k); args != nil {
+						for _, ak := range antigravityArgPathKeys {
+							if raw := parser.FirstStr(args, ak); raw != "" {
+								if ws := normalizeAntigravityCandidatePathWithContext(raw, parseCtx); ws != "" {
+									return ws
+								}
+							}
+						}
+					}
+				}
+				if fn := parser.MapVal(tc, "function"); fn != nil {
+					if args := parser.MapVal(fn, "arguments"); args != nil {
+						for _, ak := range antigravityArgPathKeys {
+							if raw := parser.FirstStr(args, ak); raw != "" {
+								if ws := normalizeAntigravityCandidatePathWithContext(raw, parseCtx); ws != "" {
+									return ws
+								}
+							}
+						}
+					}
+				}
 			}
-			if wsList := parser.FirstSliceStr(p, "workspacePaths", "workspace_paths", "workspaceRoots"); len(wsList) > 0 {
-				return filepath.Clean(wsList[0])
+		}
+		var unusedTools, extractedFiles []string
+		parser.ExtractAntigravityToolCalls(v, &unusedTools, &extractedFiles)
+		for _, f := range extractedFiles {
+			if ws := normalizeAntigravityCandidatePathWithContext(f, parseCtx); ws != "" {
+				return ws
 			}
 		}
 	}
+	return ""
+}
 
-	argPathKeys := []string{"Cwd", "cwd", "DirectoryPath", "SearchPath", "Path", "TargetFile", "AbsolutePath", "path", "file_path"}
+func inferAntigravityWorkspace(entries []map[string]any) string {
+	for _, entry := range entries {
+		if ws := extractExplicitAntigravityWorkspace(entry); ws != "" {
+			return ws
+		}
+	}
 	for _, entry := range entries {
 		if parser.FirstStr(entry, "type") != "PLANNER_RESPONSE" {
 			continue
@@ -1088,54 +1564,18 @@ func inferAntigravityWorkspace(entries []map[string]any) string {
 		if p == nil {
 			p = entry
 		}
-		for _, tcField := range []string{"tool_calls", "toolCalls"} {
-			v, exists := p[tcField]
-			if !exists {
-				continue
-			}
-			if arr, ok := v.([]any); ok {
-				for _, item := range arr {
-					tc, ok := item.(map[string]any)
-					if !ok {
-						continue
-					}
-					for _, k := range []string{"args", "arguments", "input", "parameters"} {
-						if args := parser.MapVal(tc, k); args != nil {
-							for _, ak := range argPathKeys {
-								if raw := parser.FirstStr(args, ak); raw != "" {
-									if ws := normalizeAntigravityCandidatePath(raw); ws != "" {
-										return ws
-									}
-								}
-							}
-						}
-					}
-					if fn := parser.MapVal(tc, "function"); fn != nil {
-						if args := parser.MapVal(fn, "arguments"); args != nil {
-							for _, ak := range argPathKeys {
-								if raw := parser.FirstStr(args, ak); raw != "" {
-									if ws := normalizeAntigravityCandidatePath(raw); ws != "" {
-										return ws
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-			var unusedTools, extractedFiles []string
-			parser.ExtractAntigravityToolCalls(v, &unusedTools, &extractedFiles)
-			for _, f := range extractedFiles {
-				if ws := normalizeAntigravityCandidatePath(f); ws != "" {
-					return ws
-				}
-			}
+		if ws := extractAntigravityWorkspaceFromPlanner(p, nil); ws != "" {
+			return ws
 		}
 	}
 	return ""
 }
 
 func normalizeAntigravityCandidatePath(raw string) string {
+	return normalizeAntigravityCandidatePathWithContext(raw, nil)
+}
+
+func normalizeAntigravityCandidatePathWithContext(raw string, parseCtx *scanParseContext) string {
 	p := strings.TrimSpace(raw)
 	if strings.HasPrefix(p, `"`) && strings.HasSuffix(p, `"`) && len(p) >= 2 {
 		if unquoted, err := strconv.Unquote(p); err == nil {
@@ -1158,31 +1598,49 @@ func normalizeAntigravityCandidatePath(raw string) string {
 		return ""
 	}
 	if info, err := os.Stat(clean); err == nil && info.IsDir() {
-		return resolveInferredRepoRoot(clean)
+		return resolveInferredRepoRootWithContext(clean, parseCtx)
 	}
-	return resolveInferredRepoRoot(filepath.Dir(clean))
+	return resolveInferredRepoRootWithContext(filepath.Dir(clean), parseCtx)
 }
 
 func resolveInferredRepoRoot(dir string) string {
+	return resolveInferredRepoRootWithContext(dir, nil)
+}
+
+func resolveInferredRepoRootWithContext(dir string, parseCtx *scanParseContext) string {
 	clean := filepath.Clean(dir)
 	if clean == "" || clean == "." {
 		return ""
 	}
-	home, _ := os.UserHomeDir()
+	if parseCtx != nil {
+		parseCtx.repoRootMu.RLock()
+		if cached, ok := parseCtx.repoRootCache[clean]; ok {
+			parseCtx.repoRootMu.RUnlock()
+			return cached
+		}
+		parseCtx.repoRootMu.RUnlock()
+	}
+
 	cleanHome := ""
-	if home != "" {
+	if parseCtx != nil && parseCtx.homeDir != "" {
+		cleanHome = parseCtx.homeDir
+	} else if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cleanHome = filepath.Clean(home)
 	}
+
+	resolved := clean
 	cur := clean
 	for {
 		if cur == "" || cur == "." || (cleanHome != "" && strings.EqualFold(cur, cleanHome)) {
 			break
 		}
 		if _, err := os.Stat(filepath.Join(cur, ".model-reporter.json")); err == nil {
-			return cur
+			resolved = cur
+			break
 		}
 		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
-			return cur
+			resolved = cur
+			break
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -1190,16 +1648,29 @@ func resolveInferredRepoRoot(dir string) string {
 		}
 		cur = parent
 	}
-	return clean
+
+	if parseCtx != nil {
+		parseCtx.repoRootMu.Lock()
+		parseCtx.repoRootCache[clean] = resolved
+		parseCtx.repoRootMu.Unlock()
+	}
+	return resolved
 }
 
-func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, wbMeta *parser.WorkBuddyMetadata) parsedSession {
+func newWorkBuddyHistoryConsumer(path string, cfg config.Config, cutoff, fallback time.Time, wbMeta *parser.WorkBuddyMetadata, parseCtx *scanParseContext) (
+	keepLine func([]byte) bool,
+	consume func(map[string]any),
+	finish func() parsedFileResult,
+) {
 	sessionID := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	var workspace, aiTitle, curPrompt, curResp, curModel string
+	var sawJSONSessionID bool
 	var curTokens model.TokenUsage
 	var curTools, curFiles []string
 	var curTime time.Time
 	var events []model.Event
+	var minTurnTime time.Time
+	var skippedBeforeCutoff bool
 	seenMsgIDs := make(map[string]bool)
 	hasTurn := false
 	turnIdx := 0
@@ -1212,12 +1683,28 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 		if ts.IsZero() {
 			ts = fallback
 		}
-		if !ts.Before(cutoff) && (curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)) {
-			turnIdx++
-			events = append(events, buildBackfillEvent(
-				model.AgentWorkBuddy, sessionID, turnIdx, workspace, curModel,
-				curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg,
-			))
+		hasContent := curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)
+		if !ts.Before(cutoff) {
+			if hasContent {
+				if minTurnTime.IsZero() || ts.Before(minTurnTime) {
+					minTurnTime = ts
+				}
+				turnIdx++
+				var preProj *model.Project
+				if wbMeta != nil {
+					placeholder := model.Project{}
+					preProj = &placeholder
+				} else {
+					p := parseCtx.detectProject(workspace)
+					preProj = &p
+				}
+				events = append(events, buildBackfillEventWithProject(
+					model.AgentWorkBuddy, sessionID, turnIdx, workspace, curModel,
+					curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg, preProj,
+				))
+			}
+		} else if hasContent {
+			skippedBeforeCutoff = true
 		}
 		curPrompt, curResp, curModel = "", "", ""
 		curTokens = model.TokenUsage{}
@@ -1226,9 +1713,24 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 		hasTurn = false
 	}
 
-	for _, entry := range entries {
+	keepLine = func(trimmed []byte) bool {
+		if (!sawJSONSessionID || workspace == "") && containsAnyBytes(trimmed,
+			[]byte(`"cwd"`), []byte(`"workspace_path"`), []byte(`"workspacePath"`),
+			[]byte(`"session_id"`), []byte(`"sessionId"`), []byte(`"conversation_id"`), []byte(`"conversationId"`)) {
+			return true
+		}
+		if containsAnyBytes(trimmed, []byte(`"function_call_result"`), []byte(`"file-history-snapshot"`), []byte(`"session-meta"`), []byte(`"credit-usage"`)) {
+			if !containsAnyBytes(trimmed, []byte(`"user"`), []byte(`"assistant"`), []byte(`"ai-title"`), []byte(`"function_call"`), []byte(`"reasoning"`)) {
+				return false
+			}
+		}
+		return true
+	}
+
+	consume = func(entry map[string]any) {
 		if s := parser.FirstStr(entry, "session_id", "sessionId", "conversation_id", "conversationId"); s != "" {
 			sessionID = s
+			sawJSONSessionID = true
 		}
 		if c := parser.FirstStr(entry, "cwd", "workspace_path", "workspacePath"); c != "" {
 			workspace = c
@@ -1247,12 +1749,12 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 			if t := parser.FirstStr(entry, "aiTitle", "title"); t != "" {
 				aiTitle = t
 			}
-			continue
+			return
 		case "reasoning":
 			if t := parseTimestamp(entry, time.Time{}); !t.IsZero() {
 				curTime = t
 			}
-			continue
+			return
 		case "function_call":
 			if name := parser.FirstStr(entry, "name", "tool_name", "toolName"); name != "" {
 				parser.AddUnique(&curTools, name)
@@ -1270,9 +1772,9 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 				curTime = t
 			}
 			hasTurn = true
-			continue
+			return
 		case "function_call_result", "file-history-snapshot", "session-meta", "credit-usage":
-			continue
+			return
 		}
 
 		role := parser.WorkBuddyEntryRole(entry)
@@ -1284,7 +1786,7 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 
 		if role == "user" {
 			if parser.IsWorkBuddyMetaMessage(entry) {
-				continue
+				return
 			}
 			raw := parser.ExtractWorkBuddyText(entry["content"])
 			if raw == "" && msg != nil {
@@ -1301,7 +1803,7 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 			}
 			cleaned := parser.CleanWorkBuddyPrompt(raw)
 			if cleaned == "" {
-				continue
+				return
 			}
 			if hasTurn && (curResp != "" || parser.HasAnyToken(curTokens)) {
 				flushTurn()
@@ -1309,7 +1811,7 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 			curPrompt = cleaned
 			curTime = parseTimestamp(entry, fallback)
 			hasTurn = true
-			continue
+			return
 		}
 
 		if role == "assistant" || msg != nil || parser.MapVal(src, "usage") != nil || parser.HasAnyToken(parser.ExtractUsage(src)) {
@@ -1370,44 +1872,84 @@ func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Con
 			hasTurn = true
 		}
 	}
-	flushTurn()
 
-	if len(events) > 0 && wbMeta != nil {
-		resolvedProj, sessMeta := wbMeta.ResolveProject(sessionID, workspace, aiTitle)
-		for i := range events {
-			events[i].Project = resolvedProj
-			if sessMeta.Title != "" {
-				events[i].RawMeta["conversation_title"] = sessMeta.Title
-			}
-			if events[i].Model == "" && sessMeta.Model != "" {
-				events[i].Model = sessMeta.Model
+	finish = func() parsedFileResult {
+		flushTurn()
+
+		if len(events) > 0 && wbMeta != nil {
+			resolvedProj, sessMeta := wbMeta.ResolveProject(sessionID, workspace, aiTitle)
+			for i := range events {
+				events[i].Project = resolvedProj
+				if sessMeta.Title != "" {
+					events[i].RawMeta["conversation_title"] = sessMeta.Title
+				}
+				if events[i].Model == "" && sessMeta.Model != "" {
+					events[i].Model = sessMeta.Model
+				}
 			}
 		}
-	}
 
-	return parsedSession{SessionID: sessionID, Events: events}
+		return parsedFileResult{
+			Session:             parsedSession{SessionID: sessionID, Events: events},
+			MinTurnTime:         minTurnTime,
+			SkippedBeforeCutoff: skippedBeforeCutoff,
+		}
+	}
+	return keepLine, consume, finish
+}
+
+func parseWorkBuddyHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time, wbMeta *parser.WorkBuddyMetadata) parsedSession {
+	_, consume, finish := newWorkBuddyHistoryConsumer(path, cfg, cutoff, fallback, wbMeta, nil)
+	for _, entry := range entries {
+		consume(entry)
+	}
+	return finish().Session
+}
+
+func parseWorkBuddyHistoryStream(path string, cfg config.Config, cutoff, fallback time.Time, wbMeta *parser.WorkBuddyMetadata, parseCtx *scanParseContext) (parsedFileResult, error) {
+	keepLine, consume, finish := newWorkBuddyHistoryConsumer(path, cfg, cutoff, fallback, wbMeta, parseCtx)
+	if err := streamJSONLLines(path, keepLine, consume); err != nil {
+		return parsedFileResult{}, err
+	}
+	return finish(), nil
 }
 
 func parseCursorHistory(path string, entries []map[string]any, cfg config.Config, cutoff, fallback time.Time) parsedSession {
-	return parseGenericConversationHistory(model.AgentCursor, path, entries, cfg, cutoff, fallback, func(s string) string {
+	consume, finish := newGenericConversationHistoryConsumer(model.AgentCursor, path, cfg, cutoff, fallback, func(s string) string {
 		return strings.TrimSpace(s)
-	})
+	}, nil)
+	for _, entry := range entries {
+		consume(entry)
+	}
+	return finish().Session
 }
 
-func parseGenericConversationHistory(
+func parseCursorHistoryStream(path string, cfg config.Config, cutoff, fallback time.Time, parseCtx *scanParseContext) (parsedFileResult, error) {
+	consume, finish := newGenericConversationHistoryConsumer(model.AgentCursor, path, cfg, cutoff, fallback, func(s string) string {
+		return strings.TrimSpace(s)
+	}, parseCtx)
+	if err := streamJSONLLines(path, nil, consume); err != nil {
+		return parsedFileResult{}, err
+	}
+	return finish(), nil
+}
+
+func newGenericConversationHistoryConsumer(
 	agent model.AgentType,
 	path string,
-	entries []map[string]any,
 	cfg config.Config,
 	cutoff, fallback time.Time,
 	cleanPrompt func(string) string,
-) parsedSession {
+	parseCtx *scanParseContext,
+) (consume func(map[string]any), finish func() parsedFileResult) {
 	sessionID := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	var workspace, curPrompt, curResp, curModel string
 	var curTokens model.TokenUsage
 	var curTools, curFiles []string
 	var curTime time.Time
 	var events []model.Event
+	var minTurnTime time.Time
+	var skippedBeforeCutoff bool
 	hasTurn := false
 	turnIdx := 0
 
@@ -1419,12 +1961,21 @@ func parseGenericConversationHistory(
 		if ts.IsZero() {
 			ts = fallback
 		}
-		if !ts.Before(cutoff) && (curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)) {
-			turnIdx++
-			events = append(events, buildBackfillEvent(
-				agent, sessionID, turnIdx, workspace, curModel,
-				curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg,
-			))
+		hasContent := curPrompt != "" || curResp != "" || parser.HasAnyToken(curTokens)
+		if !ts.Before(cutoff) {
+			if hasContent {
+				if minTurnTime.IsZero() || ts.Before(minTurnTime) {
+					minTurnTime = ts
+				}
+				turnIdx++
+				proj := parseCtx.detectProject(workspace)
+				events = append(events, buildBackfillEventWithProject(
+					agent, sessionID, turnIdx, workspace, curModel,
+					curPrompt, curResp, curTokens, curTools, curFiles, ts, path, cfg, &proj,
+				))
+			}
+		} else if hasContent {
+			skippedBeforeCutoff = true
 		}
 		curPrompt, curResp, curModel = "", "", ""
 		curTokens = model.TokenUsage{}
@@ -1433,7 +1984,7 @@ func parseGenericConversationHistory(
 		hasTurn = false
 	}
 
-	for _, entry := range entries {
+	consume = func(entry map[string]any) {
 		if s := parser.FirstStr(entry, "session_id", "sessionId", "conversation_id", "conversationId"); s != "" {
 			sessionID = s
 		}
@@ -1453,7 +2004,7 @@ func parseGenericConversationHistory(
 			}
 			cleaned := cleanPrompt(raw)
 			if cleaned == "" {
-				continue
+				return
 			}
 			if hasTurn && (curResp != "" || parser.HasAnyToken(curTokens)) {
 				flushTurn()
@@ -1461,7 +2012,7 @@ func parseGenericConversationHistory(
 			curPrompt = cleaned
 			curTime = parseTimestamp(entry, fallback)
 			hasTurn = true
-			continue
+			return
 		}
 		if role == "assistant" || msg != nil || parser.MapVal(src, "usage") != nil || parser.HasAnyToken(parser.ExtractUsage(src)) {
 			if m := parser.FirstStr(src, "model", "modelName"); m != "" {
@@ -1494,6 +2045,14 @@ func parseGenericConversationHistory(
 			hasTurn = true
 		}
 	}
-	flushTurn()
-	return parsedSession{SessionID: sessionID, Events: events}
+
+	finish = func() parsedFileResult {
+		flushTurn()
+		return parsedFileResult{
+			Session:             parsedSession{SessionID: sessionID, Events: events},
+			MinTurnTime:         minTurnTime,
+			SkippedBeforeCutoff: skippedBeforeCutoff,
+		}
+	}
+	return consume, finish
 }

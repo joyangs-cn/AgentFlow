@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"modelreporter/agent-flow/internal/model"
 )
@@ -29,12 +30,63 @@ type overrideConfig struct {
 	GitBranch   string `json:"git_branch"`
 }
 
+// Cache memoizes project detection results by normalized workspace path.
+type Cache struct {
+	mu      sync.RWMutex
+	homeDir string
+	entries map[string]model.Project
+}
+
+// NewCache creates a thread-safe project detection cache.
+func NewCache() *Cache {
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = filepath.Clean(home)
+	}
+	return &Cache{
+		homeDir: home,
+		entries: make(map[string]model.Project),
+	}
+}
+
+// Detect returns cached project metadata for workspacePath, computing it once per normalized path.
+func (c *Cache) Detect(workspacePath string) model.Project {
+	if c == nil {
+		return Detect(workspacePath)
+	}
+	cleanPath := strings.TrimSpace(workspacePath)
+	if cleanPath != "" {
+		cleanPath = filepath.Clean(cleanPath)
+	}
+
+	c.mu.RLock()
+	if proj, ok := c.entries[cleanPath]; ok {
+		c.mu.RUnlock()
+		return proj
+	}
+	c.mu.RUnlock()
+
+	proj := detectWithHome(cleanPath, c.homeDir)
+	c.mu.Lock()
+	if existing, ok := c.entries[cleanPath]; ok {
+		c.mu.Unlock()
+		return existing
+	}
+	c.entries[cleanPath] = proj
+	c.mu.Unlock()
+	return proj
+}
+
 // Detect identifies project metadata from workspacePath using priority:
 // 1. .model-reporter.json
 // 2. git remote / .git/config & .git/HEAD
 // 3. directory name
 // 4. "general"
 func Detect(workspacePath string) model.Project {
+	return detectWithHome(workspacePath, "")
+}
+
+func detectWithHome(workspacePath, homeDir string) model.Project {
 	cleanPath := strings.TrimSpace(workspacePath)
 	if cleanPath != "" {
 		cleanPath = filepath.Clean(cleanPath)
@@ -56,7 +108,7 @@ func Detect(workspacePath string) model.Project {
 		proj.GitBranch = parseGitBranch(filepath.Join(gitDir, "HEAD"))
 	}
 
-	manifestName := detectManifestProjectName(cleanPath)
+	manifestName := detectManifestProjectName(cleanPath, homeDir)
 
 	// 1. Check .model-reporter.json walking up from cleanPath.
 	if ov, found := loadOverride(cleanPath); found {
@@ -279,8 +331,11 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func detectManifestProjectName(startDir string) string {
-	homeDir, _ := os.UserHomeDir()
+func detectManifestProjectName(startDir, homeOverride string) string {
+	homeDir := strings.TrimSpace(homeOverride)
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
 	if homeDir != "" {
 		homeDir = filepath.Clean(homeDir)
 	}

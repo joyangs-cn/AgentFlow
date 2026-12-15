@@ -548,7 +548,7 @@ func detectAppPath(spec targetSpec, homeDir string, opts Options) string {
 		}
 	}
 
-	if !opts.EnableDiscovery {
+	if !opts.EnableDiscovery || opts.SkipAppDiscovery {
 		return ""
 	}
 

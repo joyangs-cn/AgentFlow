@@ -693,3 +693,147 @@ func TestScanLocalSessionsIgnoresDeniedAndDeletedStaleState(t *testing.T) {
 		t.Fatalf("expected explicit SyncedTurns=1 session partial 1/2, got %+v", s)
 	}
 }
+
+func TestScanParsedTranscriptCacheHitInvalidationAndCutoffUIDConsistency(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	clPath := filepath.Join(userHome, ".claude", "projects", "proj-cache", "cl-cache-1.jsonl")
+	writeFile(t, clPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-cache-1","cwd":"/work/proj-cache","timestamp":"2026-12-01T10:00:00Z","message":{"content":"Turn 1 old"}}`,
+		`{"type":"assistant","timestamp":"2026-12-01T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":10},"content":[{"type":"text","text":"Reply 1"}]}}`,
+		`{"type":"user","sessionId":"cl-cache-1","cwd":"/work/proj-cache","timestamp":"2026-12-09T10:00:00Z","message":{"content":"Turn 2 recent"}}`,
+		`{"type":"assistant","timestamp":"2026-12-09T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":80,"output_tokens":20},"content":[{"type":"text","text":"Reply 2"}]}}`,
+	}, "\n")+"\n")
+	// Set mtime older than the 1-second cache freshness guard so parsed transcript cache is exercised.
+	oldWallTime := time.Now().Add(-30 * time.Second)
+	if err := os.Chtimes(clPath, oldWallTime, oldWallTime); err != nil {
+		t.Fatal(err)
+	}
+
+	opts30 := ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   config.Config{Employee: model.Employee{ID: "emp-cache"}},
+		Days:     30,
+		Now:      func() time.Time { return now },
+	}
+	res30, err := ScanLocalSessions(opts30)
+	if err != nil || res30.Total != 1 || res30.Sessions[0].TurnCount != 2 {
+		t.Fatalf("expected 2 turns in 30d scan, got res=%+v err=%v", res30, err)
+	}
+
+	// Narrower window (Days=3) skips Turn 1 -> Turn 2 becomes sync-turn-1 (different EventUID/TurnID!).
+	opts3 := opts30
+	opts3.Days = 3
+	res3, err := ScanLocalSessions(opts3)
+	if err != nil || res3.Total != 1 || res3.Sessions[0].TurnCount != 1 {
+		t.Fatalf("expected 1 turn in 3d scan, got res=%+v err=%v", res3, err)
+	}
+	prev3, err := PreviewLocalSession(opts3, "claude-code:cl-cache-1", nil)
+	if err != nil || len(prev3.Turns) != 1 || prev3.Turns[0].TurnID != "sync-turn-1" {
+		t.Fatalf("expected narrow cutoff turn ID reset to sync-turn-1, got %+v err=%v", prev3, err)
+	}
+
+	// Expanding back to 30d must NOT reuse stale 3d skipped-turn cache entry!
+	prev30, err := PreviewLocalSession(opts30, "claude-code:cl-cache-1", nil)
+	if err != nil || len(prev30.Turns) != 2 || prev30.Turns[1].TurnID != "sync-turn-2" {
+		t.Fatalf("expected 30d preview to re-parse both turns with sync-turn-2, got %+v err=%v", prev30, err)
+	}
+
+	// Updating the file must invalidate cache immediately.
+	appendLine := `{"type":"user","sessionId":"cl-cache-1","cwd":"/work/proj-cache","timestamp":"2026-12-10T09:00:00Z","message":{"content":"Turn 3 new"}}` + "\n" +
+		`{"type":"assistant","timestamp":"2026-12-10T09:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":40,"output_tokens":10},"content":[{"type":"text","text":"Reply 3"}]}}` + "\n"
+	f, err := os.OpenFile(clPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(appendLine)
+	_ = f.Close()
+	newWallTime := time.Now().Add(-10 * time.Second)
+	_ = os.Chtimes(clPath, newWallTime, newWallTime)
+
+	resAfterEdit, err := ScanLocalSessions(opts30)
+	if err != nil || resAfterEdit.Total != 1 || resAfterEdit.Sessions[0].TurnCount != 3 {
+		t.Fatalf("expected cache invalidated and 3 turns after edit, got res=%+v err=%v", resAfterEdit, err)
+	}
+}
+
+func TestTargetedPreviewAndSyncWithSubagentsAndIgnoredDirs(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+	ws := filepath.Join(userHome, "repo", "fast-proj")
+	_ = os.MkdirAll(ws, 0o755)
+
+	// Antigravity valid session + irrelevant steps/artifacts files that must be ignored
+	agRoot := filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-main", ".system_generated", "logs", "transcript.jsonl")
+	writeFile(t, agRoot, strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-12-10T10:00:00Z","cwd":"`+filepath.ToSlash(ws)+`","content":"Main task"}`,
+		`{"type":"GENERIC","text":"huge noise"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-10T10:01:00Z","status":"DONE","model":"gemini-2.5-pro","input_tokens":100,"output_tokens":40,"content":"Main done"}`,
+	}, "\n")+"\n")
+	writeFile(t, filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-main", ".system_generated", "steps", "1", "output.txt"), "ignored")
+	writeFile(t, filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-main", ".system_generated", "subagents", "ag-child.json"), `{"conversationId":"ag-child","subagentDescriptor":{"role":"Researcher"}}`)
+	writeFile(t, filepath.Join(userHome, ".gemini", "antigravity", "brain", "ag-child", ".system_generated", "logs", "transcript.jsonl"), strings.Join([]string{
+		`{"type":"USER_INPUT","created_at":"2026-12-10T10:00:30Z","content":"Sub task"}`,
+		`{"type":"PLANNER_RESPONSE","created_at":"2026-12-10T10:00:45Z","status":"DONE","model":"gemini-2.5-pro","input_tokens":50,"output_tokens":10,"content":"Sub done"}`,
+	}, "\n")+"\n")
+
+	// Cursor valid transcript + irrelevant terminals/mcps files
+	curMain := filepath.Join(userHome, ".cursor", "projects", "fast-proj", "agent-transcripts", "cur-1", "cur-1.jsonl")
+	writeFile(t, curMain, strings.Join([]string{
+		`{"role":"user","timestamp":"2026-12-10T11:00:00Z","cwd":"`+filepath.ToSlash(ws)+`","message":{"content":"Cursor task"}}`,
+		`{"role":"assistant","timestamp":"2026-12-10T11:00:20Z","message":{"model":"claude-4","content":"Cursor done"}}`,
+	}, "\n")+"\n")
+	writeFile(t, filepath.Join(userHome, ".cursor", "projects", "fast-proj", "terminals", "1.jsonl"), `{"role":"user","message":{"content":"Terminal noise"}}`+"\n")
+
+	// Codex root + subagent linked via session_meta + unrelated Codex file
+	writeFile(t, filepath.Join(userHome, ".codex", "sessions", "2026", "12", "10", "rollout-main.jsonl"), strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-main","cwd":"`+filepath.ToSlash(ws)+`"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-10T12:00:00Z","payload":{"type":"user_message","message":"Codex root"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-10T12:00:10Z","payload":{"type":"agent_message","message":"Codex root ok"}}`,
+	}, "\n")+"\n")
+	writeFile(t, filepath.Join(userHome, ".codex", "sessions", "2026", "12", "10", "rollout-sub.jsonl"), strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-sub","cwd":"`+filepath.ToSlash(ws)+`","source":{"subagent":{"thread_spawn":{"parent_thread_id":"cx-main"}}}}}`,
+		`{"type":"event_msg","timestamp":"2026-12-10T12:00:03Z","payload":{"type":"user_message","message":"Codex sub"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-10T12:00:05Z","payload":{"type":"agent_message","message":"Codex sub ok"}}`,
+	}, "\n")+"\n")
+	writeFile(t, filepath.Join(userHome, ".codex", "sessions", "2026", "12", "10", "rollout-other.jsonl"), strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-other","cwd":"`+filepath.ToSlash(ws)+`"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-10T12:05:00Z","payload":{"type":"user_message","message":"Other"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-10T12:05:10Z","payload":{"type":"agent_message","message":"Other ok"}}`,
+	}, "\n")+"\n")
+
+	opts := ScanOptions{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Config:   config.Config{Employee: model.Employee{ID: "emp-1"}},
+		Days:     7,
+		Now:      func() time.Time { return now },
+	}
+
+	res, err := ScanLocalSessions(opts)
+	if err != nil {
+		t.Fatalf("ScanLocalSessions failed: %v", err)
+	}
+	if res.Total != 4 {
+		t.Fatalf("expected 4 sessions (ag-main, cur-1, cx-main, cx-other), got %d: %+v", res.Total, res.Sessions)
+	}
+
+	agPrev, err := PreviewLocalSession(opts, "antigravity:ag-main", nil)
+	if err != nil || len(agPrev.Turns) != 1 || len(agPrev.SubagentSummaries) != 1 || agPrev.SubagentSummaries[0].SubagentName != "Researcher" {
+		t.Fatalf("targeted antigravity preview failed: prev=%+v err=%v", agPrev, err)
+	}
+
+	cxPrev, err := PreviewLocalSession(opts, "codex:cx-main", nil)
+	if err != nil || len(cxPrev.Turns) != 1 || len(cxPrev.SubagentSummaries) != 1 {
+		t.Fatalf("targeted codex preview failed to fold subagent: prev=%+v err=%v", cxPrev, err)
+	}
+
+	curPrev, err := PreviewLocalSession(opts, "cursor:cur-1", nil)
+	if err != nil || len(curPrev.Turns) != 1 || curPrev.Turns[0].Prompt != "Cursor task" {
+		t.Fatalf("targeted cursor preview failed: prev=%+v err=%v", curPrev, err)
+	}
+}

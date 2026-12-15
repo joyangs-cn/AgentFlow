@@ -101,6 +101,7 @@ func (w *codexWatcher) pollOnce(ctx context.Context) {
 	}
 
 	opts := s.installerOptions([]installer.Target{installer.TargetCodex})
+	opts.SkipAppDiscovery = true
 	items, err := installer.Doctor(opts)
 	if err != nil || len(items) == 0 || !items[0].Installed {
 		return

@@ -39,6 +39,14 @@ type WorkBuddyMetadata struct {
 	SpacesByID         map[string]WorkBuddySpace
 	SpacesByPath       map[string]WorkBuddySpace
 	Sessions           map[string]WorkBuddySessionMeta
+	ProjectCache       *project.Cache
+}
+
+func (m *WorkBuddyMetadata) detectProject(workspacePath string) model.Project {
+	if m != nil && m.ProjectCache != nil {
+		return m.ProjectCache.Detect(workspacePath)
+	}
+	return project.Detect(workspacePath)
 }
 
 func newWorkBuddyMetadata() *WorkBuddyMetadata {
@@ -322,7 +330,7 @@ func (m *WorkBuddyMetadata) ResolveProject(sessionID, cwd, aiTitle string) (mode
 		}, sessMeta
 	}
 
-	proj := project.Detect(workspace)
+	proj := m.detectProject(workspace)
 	if m != nil && proj.Key != "general" {
 		if sessMeta.SpaceID != "" {
 			if sp, ok := m.SpacesByID[sessMeta.SpaceID]; ok && strings.TrimSpace(sp.Name) != "" {

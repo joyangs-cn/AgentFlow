@@ -93,3 +93,69 @@ func TestTextWithTermsEmptyAndRegexMetaLiterals(t *testing.T) {
 		t.Fatalf("literal regex metacharacters not handled cleanly: %q", got)
 	}
 }
+
+func TestRedactFastPathAllSecretTypesAndCustomRegexCache(t *testing.T) {
+	cases := []struct {
+		name  string
+		in    string
+		leaks []string
+		want  string
+	}{
+		{
+			name:  "mixed case bearer",
+			in:    "Auth: bEaReR super_secret_token_987654",
+			leaks: []string{"super_secret_token_987654"},
+			want:  "Bearer [REDACTED]",
+		},
+		{
+			name:  "mixed case password kv",
+			in:    "Password=my_plain_pass_123;",
+			leaks: []string{"my_plain_pass_123"},
+			want:  "Password=[REDACTED];",
+		},
+		{
+			name:  "json secret",
+			in:    `{"Client_Secret": "cls_99887766"}`,
+			leaks: []string{"cls_99887766"},
+			want:  `"[REDACTED]"`,
+		},
+		{
+			name:  "github fine-grained pat and aws",
+			in:    "gh=github_pat_1234567890abcdef123456 aws=AKIAIOSFODNN7EXAMPLE",
+			leaks: []string{"github_pat_1234567890", "AKIAIOSFODNN7EXAMPLE"},
+			want:  "[REDACTED]",
+		},
+		{
+			name:  "pem partial header",
+			in:    "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIPartial",
+			leaks: []string{"MHcCAQEEIPartial"},
+			want:  "[REDACTED_PRIVATE_KEY]",
+		},
+		{
+			name:  "benign text unchanged",
+			in:    "Refactoring order-service payment callback without secrets or tokens: 42",
+			leaks: nil,
+			want:  "Refactoring order-service payment callback without secrets or tokens: 42",
+		},
+	}
+
+	for _, tc := range cases {
+		got := Text(tc.in)
+		for _, leak := range tc.leaks {
+			if strings.Contains(got, leak) {
+				t.Fatalf("%s leaked %q in %q", tc.name, leak, got)
+			}
+		}
+		if !strings.Contains(got, tc.want) {
+			t.Fatalf("%s: expected %q in %q", tc.name, tc.want, got)
+		}
+	}
+
+	// Repeat custom regex & literal calls to verify cached regex behavior
+	for i := 0; i < 3; i++ {
+		out := TextWithTerms("host=SecretHost.Internal id=emp_007 密钥文本", []string{"secrethost.internal", "re:emp_\\d+", "密钥文本"})
+		if strings.Contains(out, "SecretHost") || strings.Contains(out, "emp_007") || strings.Contains(out, "密钥文本") {
+			t.Fatalf("custom redaction failed on iteration %d: %q", i, out)
+		}
+	}
+}

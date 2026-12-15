@@ -157,11 +157,20 @@ type Server struct {
 	authCacheMu sync.Mutex
 	authCache   cachedRemoteAuth
 
+	scanInflightMu sync.Mutex
+	scanInflight   map[string]*inflightScan
+
 	assistant *assistantManager
 	updater   *updateManager
 
 	staticFS http.Handler
 	mux      *http.ServeMux
+}
+
+type inflightScan struct {
+	done chan struct{}
+	res  syncer.ScanResult
+	err  error
 }
 
 // GUIConfigPath returns the path to gui.json inside homeDir (or default HomeDir if empty).
@@ -1381,7 +1390,9 @@ func (s *Server) handleSyncScan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if items, docErr := installer.Doctor(s.installerOptions(installer.AllTargets())); docErr == nil {
+		docOpts := s.installerOptions(installer.AllTargets())
+		docOpts.SkipAppDiscovery = true
+		if items, docErr := installer.Doctor(docOpts); docErr == nil {
 			var installedTargets []installer.Target
 			disabledCount := 0
 			for _, it := range items {
@@ -1402,7 +1413,7 @@ func (s *Server) handleSyncScan(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg, _ := config.LoadFrom(s.homeDir)
-	res, err := syncer.ScanLocalSessions(syncer.ScanOptions{
+	scanOpts := syncer.ScanOptions{
 		HomeDir:       s.homeDir,
 		UserHome:      s.userHome,
 		Config:        cfg,
@@ -1415,12 +1426,62 @@ func (s *Server) handleSyncScan(w http.ResponseWriter, r *http.Request) {
 		Query:         body.Query,
 		Project:       body.Project,
 		Now:           s.now,
-	})
+	}
+	res, err := s.runScanSingleflight(r.Context(), scanOpts)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func scanSingleflightKey(opts syncer.ScanOptions) string {
+	targetStrs := make([]string, len(opts.Targets))
+	for i, t := range opts.Targets {
+		targetStrs[i] = string(t)
+	}
+	return fmt.Sprintf("%s|%s|%d|%d|%s|%t|%s|%s",
+		strings.TrimSpace(opts.StartDate),
+		strings.TrimSpace(opts.EndDate),
+		opts.Days,
+		opts.TzOffsetMin,
+		strings.Join(targetStrs, ","),
+		opts.SkipLocalScan,
+		strings.TrimSpace(opts.Query),
+		strings.TrimSpace(opts.Project),
+	)
+}
+
+func (s *Server) runScanSingleflight(ctx context.Context, opts syncer.ScanOptions) (syncer.ScanResult, error) {
+	key := scanSingleflightKey(opts)
+	s.scanInflightMu.Lock()
+	if s.scanInflight == nil {
+		s.scanInflight = make(map[string]*inflightScan)
+	}
+	if existing, ok := s.scanInflight[key]; ok {
+		s.scanInflightMu.Unlock()
+		select {
+		case <-existing.done:
+			return existing.res, existing.err
+		case <-ctx.Done():
+			return syncer.ScanResult{}, ctx.Err()
+		}
+	}
+	call := &inflightScan{done: make(chan struct{})}
+	s.scanInflight[key] = call
+	s.scanInflightMu.Unlock()
+
+	call.res, call.err = syncer.ScanLocalSessions(opts)
+
+	s.scanInflightMu.Lock()
+	delete(s.scanInflight, key)
+	s.scanInflightMu.Unlock()
+	close(call.done)
+
+	return call.res, call.err
 }
 
 func (s *Server) handleSyncPreview(w http.ResponseWriter, r *http.Request) {

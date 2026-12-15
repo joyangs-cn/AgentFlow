@@ -26,16 +26,17 @@ const (
 
 // Options configures Install, Uninstall, and Doctor operations.
 type Options struct {
-	BinaryPath      string
-	HomeDir         string
-	Targets         []Target
-	DryRun          bool
-	Overrides       map[Target]TargetOverride
-	RequireDetected bool
-	EnableDiscovery bool
-	DeepScan        bool
-	AppSearchDirs   []string
-	Env             map[string]string
+	BinaryPath       string
+	HomeDir          string
+	Targets          []Target
+	DryRun           bool
+	Overrides        map[Target]TargetOverride
+	RequireDetected  bool
+	EnableDiscovery  bool
+	SkipAppDiscovery bool
+	DeepScan         bool
+	AppSearchDirs    []string
+	Env              map[string]string
 }
 
 // ActionResult describes the outcome of Install or Uninstall for one target.

@@ -1138,3 +1138,87 @@ func TestAntigravityResolveProjectIgnoresGenericCLIProject(t *testing.T) {
 		t.Fatalf("expected direct ResolveProject to override generic CLI Project, got proj=%+v conv=%+v", projDirect, convDirect)
 	}
 }
+
+func TestLoadCodexHistoryTurnsProjectedLargePayloadsAndCutoff(t *testing.T) {
+	sqliteBin, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 CLI not available")
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "thread_history_1.sqlite")
+	tsOld := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC).Unix()
+	tsNew := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC).Unix()
+	cutoff := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC).Unix()
+
+	hugeBlob := strings.Repeat("X", 20000)
+	sqlScript := `
+CREATE TABLE thread_turns (
+  thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL,
+  status TEXT NOT NULL, error_json TEXT, started_at INTEGER, completed_at INTEGER, duration_ms INTEGER
+);
+CREATE TABLE thread_items (
+  thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL,
+  created_at_ms INTEGER NOT NULL, item_json TEXT NOT NULL, item_type TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO thread_turns VALUES
+  ('th-1', 'turn-old', 1, 'completed', NULL, ` + itoa64Test(tsOld) + `, ` + itoa64Test(tsOld) + `, 100),
+  ('th-1', 'turn-new', 2, 'completed', NULL, ` + itoa64Test(tsNew) + `, ` + itoa64Test(tsNew) + `, 250);
+INSERT INTO thread_items VALUES
+  ('th-1', 'turn-old', 'i0', 1, 1000, '{"content":[{"type":"text","text":"Old question"}]}', 'userMessage'),
+  ('th-1', 'turn-new', 'i1', 1, 2000, '{"content":[{"type":"text","text":"Update billing handler"}]}', 'userMessage'),
+  ('th-1', 'turn-new', 'i2', 2, 2001, '{"command":"ls","aggregatedOutput":"` + hugeBlob + `"}', 'commandExecution'),
+  ('th-1', 'turn-new', 'i3', 3, 2002, '{"b64":"` + hugeBlob + `"}', 'imageGeneration'),
+  ('th-1', 'turn-new', 'i4', 4, 2003, '{"server":"docs","tool":"read","arguments":{"file_path":"/repo/billing.go","blob":"` + hugeBlob + `"},"result":{"content":"` + hugeBlob + `"}}', 'mcpToolCall'),
+  ('th-1', 'turn-new', 'i5', 5, 2004, '{"changes":[{"path":"/repo/billing_test.go","diff":"` + hugeBlob + `"}]}', 'fileChange'),
+  ('th-1', 'turn-new', 'i6', 6, 2005, '{"text":"Updated billing handler","phase":"final"}', 'agentMessage');
+`
+	cmd := exec.Command(sqliteBin, dbPath)
+	cmd.Stdin = strings.NewReader(sqlScript)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("seed sqlite failed: %v\n%s", err, string(out))
+	}
+
+	got := LoadCodexHistoryTurns(dbPath, []string{"th-1"}, cutoff)
+	turns := got["th-1"]
+	if len(turns) != 1 || turns[0].TurnID != "turn-new" {
+		t.Fatalf("expected only turn-new after cutoff, got %+v", turns)
+	}
+	tr := turns[0]
+	if tr.Prompt != "Update billing handler" || tr.Response != "Updated billing handler" {
+		t.Fatalf("unexpected prompt/response: %+v", tr)
+	}
+	joinedTools := strings.Join(tr.ToolsUsed, ",")
+	for _, wantTool := range []string{"shell", "imageGeneration", "docs:read", "fileChange"} {
+		if !strings.Contains(joinedTools, wantTool) {
+			t.Fatalf("expected tool %q in %v", wantTool, tr.ToolsUsed)
+		}
+	}
+	joinedFiles := strings.Join(tr.FilesTouched, ",")
+	if !strings.Contains(joinedFiles, "/repo/billing.go") || !strings.Contains(joinedFiles, "/repo/billing_test.go") {
+		t.Fatalf("expected files touched extracted cleanly from projected JSON, got %v", tr.FilesTouched)
+	}
+}
+
+func itoa64Test(v int64) string {
+	return time.Unix(v, 0).UTC().Format("0")[:0] + func() string {
+		if v == 0 {
+			return "0"
+		}
+		neg := v < 0
+		if neg {
+			v = -v
+		}
+		var buf [32]byte
+		pos := len(buf)
+		for v > 0 {
+			pos--
+			buf[pos] = byte('0' + v%10)
+			v /= 10
+		}
+		if neg {
+			pos--
+			buf[pos] = '-'
+		}
+		return string(buf[pos:])
+	}()
+}

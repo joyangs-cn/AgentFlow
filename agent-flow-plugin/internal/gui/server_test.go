@@ -24,6 +24,7 @@ import (
 	"modelreporter/agent-flow/internal/policy"
 	"modelreporter/agent-flow/internal/queue"
 	"modelreporter/agent-flow/internal/state"
+	syncer "modelreporter/agent-flow/internal/sync"
 	"modelreporter/agent-flow/internal/tray"
 	"modelreporter/agent-flow/internal/updater"
 )
@@ -2698,4 +2699,109 @@ func TestExecuteHookDoesNotMarkDeniedOrPendingAsSynced(t *testing.T) {
 	if stDeleted.SyncedTurns == nil || *stDeleted.SyncedTurns != 0 {
 		t.Fatalf("expected remotely deleted session *SyncedTurns reset to 0, got %+v", stDeleted)
 	}
+}
+
+func TestSyncScanSingleflightDeduplicatesConcurrentRequests(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	clPath := filepath.Join(userHome, ".claude", "projects", "sf-proj", "sf-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(clPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(clPath, []byte(strings.Join([]string{
+		`{"type":"user","sessionId":"sf-1","cwd":"/work/sf-proj","timestamp":"2026-12-10T10:00:00Z","message":{"content":"Hello"}}`,
+		`{"type":"assistant","timestamp":"2026-12-10T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Hi"}]}}`,
+	}, "\n")+"\n"), 0o644)
+
+	srv, err := NewServer(Options{
+		HomeDir:  homeDir,
+		UserHome: userHome,
+		Now:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Pre-seed an inflight entry matching the exact key for 7-day scan to prove waiters join it without running a duplicate scan.
+	probeOpts := syncer.ScanOptions{Days: 7, TzOffsetMin: -480}
+	sfKey := scanSingleflightKey(probeOpts)
+	leader := &inflightScan{
+		done: make(chan struct{}),
+		res: syncer.ScanResult{
+			StartDate: "2026-12-04",
+			EndDate:   "2026-12-10",
+			Days:      7,
+			Total:     99,
+			ByAgent:   map[string]int{"claude-code": 99},
+			Projects:  []string{"coalesced"},
+			Sessions:  []syncer.LocalSessionItem{},
+		},
+	}
+	srv.scanInflightMu.Lock()
+	srv.scanInflight = map[string]*inflightScan{sfKey: leader}
+	srv.scanInflightMu.Unlock()
+
+	var wg sync.WaitGroup
+	results := make([]int, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/sync/scan", strings.NewReader(`{"days":7,"tz_offset":-480}`))
+			req.Header.Set("X-Local-Token", srv.Token())
+			req.Header.Set("Content-Type", "application/json")
+			resp, reqErr := http.DefaultClient.Do(req)
+			if reqErr != nil {
+				t.Errorf("scan request %d failed: %v", idx, reqErr)
+				return
+			}
+			defer resp.Body.Close()
+			var out map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			if tot, ok := out["total"].(float64); ok {
+				results[idx] = int(tot)
+			}
+		}(i)
+	}
+	time.Sleep(40 * time.Millisecond)
+	close(leader.done)
+	wg.Wait()
+
+	for i, tot := range results {
+		if tot != 99 {
+			t.Fatalf("waiter %d did not coalesce onto inflight scan: got total=%d want 99", i, tot)
+		}
+	}
+
+	// 2. Clean inflight map and run real concurrent requests end-to-end.
+	srv.scanInflightMu.Lock()
+	delete(srv.scanInflight, sfKey)
+	srv.scanInflightMu.Unlock()
+
+	wg = sync.WaitGroup{}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/local/sync/scan", strings.NewReader(`{"days":7,"tz_offset":-480}`))
+			req.Header.Set("X-Local-Token", srv.Token())
+			req.Header.Set("Content-Type", "application/json")
+			resp, reqErr := http.DefaultClient.Do(req)
+			if reqErr != nil {
+				t.Errorf("real scan %d failed: %v", idx, reqErr)
+				return
+			}
+			defer resp.Body.Close()
+			var out map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&out)
+			if resp.StatusCode != http.StatusOK || int(out["total"].(float64)) != 1 {
+				t.Errorf("unexpected real scan %d result: status=%d out=%v", idx, resp.StatusCode, out)
+			}
+		}(i)
+	}
+	wg.Wait()
 }

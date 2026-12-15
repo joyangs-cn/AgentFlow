@@ -74,6 +74,14 @@ type CodexMetadata struct {
 	SessionIndexNames map[string]string
 	Threads           map[string]CodexThreadMeta
 	ParentByChild     map[string]string
+	ProjectCache      *project.Cache
+}
+
+func (m *CodexMetadata) detectProject(workspacePath string) model.Project {
+	if m != nil && m.ProjectCache != nil {
+		return m.ProjectCache.Detect(workspacePath)
+	}
+	return project.Detect(workspacePath)
 }
 
 func newCodexMetadata(userHome string) *CodexMetadata {
@@ -684,7 +692,7 @@ func (m *CodexMetadata) ResolveProject(sessionID, workspacePath string) (model.P
 		if detectPath == "" && len(matched.RootPaths) > 0 {
 			detectPath = matched.RootPaths[0]
 		}
-		proj := project.Detect(detectPath)
+		proj := m.detectProject(detectPath)
 		proj.Name = matched.Name
 		if len(matched.RootPaths) > 1 || proj.Key == "" || proj.Key == "general" {
 			proj.Key = "codex:" + matched.ID
@@ -714,7 +722,7 @@ func (m *CodexMetadata) ResolveProject(sessionID, workspacePath string) (model.P
 		}, tm
 	}
 
-	proj := project.Detect(workspace)
+	proj := m.detectProject(workspace)
 	if proj.Key == "general" && title != "" {
 		proj.Name = "临时会话 · " + title
 	}
@@ -745,7 +753,7 @@ func LoadCodexHistoryTurns(historyDBPath string, threadIDs []string, cutoffUnixS
 		return result
 	}
 
-	const batchSize = 25
+	const batchSize = 100
 	for i := 0; i < len(threadIDs); i += batchSize {
 		end := i + batchSize
 		if end > len(threadIDs) {
@@ -774,12 +782,13 @@ func buildSQLInClause(ids []string) string {
 }
 
 func loadCodexHistoryBatch(sqliteBin, dbPath, inClause string, cutoffUnixSec int64, dst map[string][]CodexSQLiteTurn) {
+	cutoffStr := strconv.FormatInt(cutoffUnixSec, 10)
 	turnsQuery := `SELECT thread_id, turn_id, ifnull(rollout_ordinal,0) AS rollout_ordinal,
 	                      ifnull(status,'') AS status, ifnull(started_at,0) AS started_at,
 	                      ifnull(completed_at,0) AS completed_at, ifnull(duration_ms,0) AS duration_ms
 	               FROM thread_turns
 	               WHERE thread_id IN (` + inClause + `)
-	                 AND COALESCE(completed_at, started_at, 0) >= ` + strconv.FormatInt(cutoffUnixSec, 10) + `
+	                 AND COALESCE(completed_at, started_at, 0) >= ` + cutoffStr + `
 	               ORDER BY thread_id, rollout_ordinal ASC`
 	out, err := runSQLiteQueryWithTimeout(sqliteBin, dbPath, turnsQuery, true, 15*time.Second)
 	if err != nil {
@@ -834,12 +843,70 @@ func loadCodexHistoryBatch(sqliteBin, dbPath, inClause string, cutoffUnixSec int
 		orderedKeys = append(orderedKeys, k)
 	}
 
-	itemsQuery := `SELECT thread_id, turn_id, item_type, item_json
+	itemsQuery := `SELECT thread_id, turn_id, item_type,
+	                 CASE
+	                   WHEN item_type IN ('userMessage','agentMessage') THEN item_json
+	                   WHEN item_type = 'mcpToolCall' THEN CASE
+	                     WHEN json_valid(item_json) THEN json_object(
+	                       'server', json_extract(item_json, '$.server'),
+	                       'tool', json_extract(item_json, '$.tool'),
+	                       'name', json_extract(item_json, '$.name'),
+	                       'arguments', CASE
+	                         WHEN json_type(item_json, '$.arguments') IN ('object', 'array') AND length(json(json_extract(item_json, '$.arguments'))) <= 8192 THEN json(json_extract(item_json, '$.arguments'))
+	                         WHEN json_type(item_json, '$.arguments') = 'text' AND length(json_extract(item_json, '$.arguments')) <= 8192 THEN json_extract(item_json, '$.arguments')
+	                         ELSE json_object(
+	                           'file_path', json_extract(item_json, '$.arguments.file_path'),
+	                           'filePath', json_extract(item_json, '$.arguments.filePath'),
+	                           'path', json_extract(item_json, '$.arguments.path'),
+	                           'TargetFile', json_extract(item_json, '$.arguments.TargetFile'),
+	                           'target_file', json_extract(item_json, '$.arguments.target_file'),
+	                           'AbsolutePath', json_extract(item_json, '$.arguments.AbsolutePath'),
+	                           'notebook_path', json_extract(item_json, '$.arguments.notebook_path'),
+	                           'file', json_extract(item_json, '$.arguments.file')
+	                         )
+	                       END
+	                     )
+	                     ELSE ''
+	                   END
+	                   WHEN item_type = 'fileChange' THEN CASE
+	                     WHEN json_valid(item_json) AND json_type(item_json, '$.changes') = 'array' THEN (
+	                       SELECT json_object('changes', coalesce(json_group_array(json_object(
+	                         'path', json_extract(value, '$.path'),
+	                         'file_path', json_extract(value, '$.file_path')
+	                       )), json('[]')))
+	                       FROM json_each(item_json, '$.changes')
+	                     )
+	                     ELSE ''
+	                   END
+	                   ELSE ''
+	                 END AS item_json
 	               FROM thread_items
 	               WHERE thread_id IN (` + inClause + `)
 	                 AND item_type IN ('userMessage','agentMessage','commandExecution','fileChange','mcpToolCall','webSearch','collabAgentToolCall','dynamicToolCall','imageGeneration','imageView')
+	                 AND EXISTS (
+	                   SELECT 1 FROM thread_turns tt
+	                   WHERE tt.thread_id = thread_items.thread_id
+	                     AND tt.turn_id = thread_items.turn_id
+	                     AND COALESCE(tt.completed_at, tt.started_at, 0) >= ` + cutoffStr + `
+	                 )
 	               ORDER BY thread_id, rollout_ordinal ASC`
 	itemsOut, err := runSQLiteQueryWithTimeout(sqliteBin, dbPath, itemsQuery, true, 15*time.Second)
+	if err != nil {
+		// Fallback for legacy sqlite3 builds without JSON1 functions.
+		fallbackQuery := `SELECT thread_id, turn_id, item_type,
+		                    CASE WHEN item_type IN ('userMessage','agentMessage','fileChange','mcpToolCall') THEN item_json ELSE '' END AS item_json
+		                  FROM thread_items
+		                  WHERE thread_id IN (` + inClause + `)
+		                    AND item_type IN ('userMessage','agentMessage','commandExecution','fileChange','mcpToolCall','webSearch','collabAgentToolCall','dynamicToolCall','imageGeneration','imageView')
+		                    AND EXISTS (
+		                      SELECT 1 FROM thread_turns tt
+		                      WHERE tt.thread_id = thread_items.thread_id
+		                        AND tt.turn_id = thread_items.turn_id
+		                        AND COALESCE(tt.completed_at, tt.started_at, 0) >= ` + cutoffStr + `
+		                    )
+		                  ORDER BY thread_id, rollout_ordinal ASC`
+		itemsOut, err = runSQLiteQueryWithTimeout(sqliteBin, dbPath, fallbackQuery, true, 15*time.Second)
+	}
 	if err == nil {
 		itemsTrimmed := bytes.TrimSpace(itemsOut)
 		if len(itemsTrimmed) > 0 {
@@ -883,6 +950,24 @@ type codexTurnAgg struct {
 }
 
 func consumeCodexSQLiteItem(agg *codexTurnAgg, itemType, itemJSON string) {
+	switch itemType {
+	case "commandExecution":
+		addUnique(&agg.turn.ToolsUsed, "shell")
+		return
+	case "webSearch":
+		addUnique(&agg.turn.ToolsUsed, "web_search")
+		return
+	case "userMessage", "agentMessage", "fileChange", "mcpToolCall":
+	default:
+		if itemType != "" {
+			addUnique(&agg.turn.ToolsUsed, itemType)
+		}
+		return
+	}
+
+	if strings.TrimSpace(itemJSON) == "" {
+		return
+	}
 	var payload map[string]any
 	if json.Unmarshal([]byte(itemJSON), &payload) != nil || payload == nil {
 		return
@@ -913,8 +998,6 @@ func consumeCodexSQLiteItem(agg *codexTurnAgg, itemType, itemJSON string) {
 		} else {
 			agg.finalAnswer = text
 		}
-	case "commandExecution":
-		addUnique(&agg.turn.ToolsUsed, "shell")
 	case "fileChange":
 		addUnique(&agg.turn.ToolsUsed, "fileChange")
 		if arr, ok := payload["changes"].([]any); ok {
@@ -940,12 +1023,6 @@ func consumeCodexSQLiteItem(agg *codexTurnAgg, itemType, itemJSON string) {
 		}
 		if args, ok := payload["arguments"]; ok {
 			extractFilesFromValue(args, &agg.turn.FilesTouched)
-		}
-	case "webSearch":
-		addUnique(&agg.turn.ToolsUsed, "web_search")
-	default:
-		if itemType != "" {
-			addUnique(&agg.turn.ToolsUsed, itemType)
 		}
 	}
 }

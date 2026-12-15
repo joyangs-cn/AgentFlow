@@ -32,6 +32,32 @@ func FinalizeEvent(
 	)
 }
 
+// FinalizeEventWithProject constructs a normalized, redacted Event using preResolvedProject when non-nil.
+func FinalizeEventWithProject(
+	agent model.AgentType,
+	hookEvent model.HookEvent,
+	sessionID string,
+	turnID string,
+	workspacePath string,
+	modelName string,
+	prompt string,
+	response string,
+	tokens model.TokenUsage,
+	toolsUsed []string,
+	filesTouched []string,
+	durationMs int64,
+	status string,
+	rawMeta map[string]any,
+	cfg config.Config,
+	now time.Time,
+	preResolvedProject *model.Project,
+) *model.Event {
+	return finalizeEventWithProject(
+		agent, hookEvent, sessionID, turnID, workspacePath, modelName,
+		prompt, response, tokens, toolsUsed, filesTouched, durationMs, status, rawMeta, cfg, now, preResolvedProject,
+	)
+}
+
 func StateKey(sessionID, transcriptPath string) string {
 	return stateKey(sessionID, transcriptPath)
 }

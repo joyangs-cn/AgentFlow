@@ -162,6 +162,31 @@ func finalizeEvent(
 	cfg config.Config,
 	now time.Time,
 ) *model.Event {
+	return finalizeEventWithProject(
+		agent, hookEvent, sessionID, turnID, workspacePath, modelName,
+		prompt, response, tokens, toolsUsed, filesTouched, durationMs, status, rawMeta, cfg, now, nil,
+	)
+}
+
+func finalizeEventWithProject(
+	agent model.AgentType,
+	hookEvent model.HookEvent,
+	sessionID string,
+	turnID string,
+	workspacePath string,
+	modelName string,
+	prompt string,
+	response string,
+	tokens model.TokenUsage,
+	toolsUsed []string,
+	filesTouched []string,
+	durationMs int64,
+	status string,
+	rawMeta map[string]any,
+	cfg config.Config,
+	now time.Time,
+	preResolvedProject *model.Project,
+) *model.Event {
 	tokens.Normalize()
 
 	cleanPrompt := model.TruncateRunes(redact.Text(strings.TrimSpace(prompt)), model.MaxPromptRunes)
@@ -191,8 +216,14 @@ func finalizeEvent(
 	if emp.Org == "" && cfg.Org != "" {
 		emp.Org = cfg.Org
 	}
-	if strings.TrimSpace(workspacePath) != "" {
-		workspacePath = DecodeFileURI(workspacePath)
+	var resolvedProj model.Project
+	if preResolvedProject != nil {
+		resolvedProj = *preResolvedProject
+	} else {
+		if strings.TrimSpace(workspacePath) != "" {
+			workspacePath = DecodeFileURI(workspacePath)
+		}
+		resolvedProj = project.Detect(workspacePath)
 	}
 
 	return &model.Event{
@@ -204,7 +235,7 @@ func finalizeEvent(
 		Timestamp:       now.UTC().Format(time.RFC3339),
 		OrgSlug:         cfg.Org,
 		Employee:        emp,
-		Project:         project.Detect(workspacePath),
+		Project:         resolvedProj,
 		Model:           strings.TrimSpace(modelName),
 		Prompt:          cleanPrompt,
 		ResponseSummary: cleanResp,

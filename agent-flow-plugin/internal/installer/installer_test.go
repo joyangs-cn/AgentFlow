@@ -1199,3 +1199,39 @@ func TestEnsureCodexHooksFeatureEnabled(t *testing.T) {
 		t.Fatalf("unexpected appended config.toml:\n%s", string(raw5))
 	}
 }
+
+func TestDoctorSkipAppDiscoveryPreservesHookAndEnvDetection(t *testing.T) {
+	home := t.TempDir()
+	envCodex := filepath.Join(t.TempDir(), "codex-env")
+	if err := os.MkdirAll(envCodex, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := createDummyBinary(t, t.TempDir(), "agent-flow")
+	envMap := map[string]string{"CODEX_HOME": envCodex}
+
+	if _, err := Install(Options{
+		BinaryPath: bin,
+		HomeDir:    home,
+		Targets:    []Target{TargetCodex},
+		Env:        envMap,
+	}); err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+
+	items, err := Doctor(Options{
+		HomeDir:          home,
+		Targets:          []Target{TargetCodex, TargetClaude},
+		EnableDiscovery:  true,
+		SkipAppDiscovery: true,
+		Env:              envMap,
+	})
+	if err != nil {
+		t.Fatalf("Doctor with SkipAppDiscovery failed: %v", err)
+	}
+	if len(items) != 2 || !items[0].Installed || items[0].ConfigPath != filepath.Join(envCodex, "hooks.json") {
+		t.Fatalf("expected codex hook detected cleanly with SkipAppDiscovery=true, got %+v", items)
+	}
+	if items[0].AppPath != "" || items[1].AppPath != "" {
+		t.Fatalf("expected no app discovery when SkipAppDiscovery=true, got %+v", items)
+	}
+}

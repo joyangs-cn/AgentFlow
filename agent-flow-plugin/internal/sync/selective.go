@@ -146,7 +146,7 @@ func PreviewLocalSession(opts ScanOptions, sessionKey string, customRedactTerms 
 	}
 
 	opts.Targets = targetsForSessionKeys(opts.Targets, []string{key})
-	_, scanned, err := scanAllLocalSessions(opts)
+	_, scanned, err := scanAllLocalSessionsFiltered(opts, []string{key})
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +280,7 @@ func SyncSelectedSessions(opts SyncSelectedOptions) (Summary, error) {
 
 	scanOpts := opts.ScanOptions
 	scanOpts.Targets = targetsForSessionKeys(scanOpts.Targets, selectedKeys)
-	_, scanned, err := scanAllLocalSessions(scanOpts)
+	_, scanned, err := scanAllLocalSessionsFiltered(scanOpts, selectedKeys)
 	if err != nil {
 		return Summary{}, err
 	}

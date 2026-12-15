@@ -1,11 +1,17 @@
 package sync
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
@@ -310,6 +316,40 @@ func deduplicateRawSources(sources []rawParsedSource) []rawParsedSource {
 }
 
 func scanAllLocalSessions(opts ScanOptions) (scanWindow, []scannedSession, error) {
+	return scanAllLocalSessionsFiltered(opts, nil)
+}
+
+func buildFilterSessionTargets(keys []string) (map[model.AgentType]map[string]bool, bool) {
+	if len(keys) == 0 {
+		return nil, false
+	}
+	byAgent := make(map[model.AgentType]map[string]bool)
+	for _, raw := range keys {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			continue
+		}
+		agStr, sid, ok := strings.Cut(k, ":")
+		sid = strings.TrimSpace(sid)
+		if !ok || sid == "" {
+			return nil, false
+		}
+		ag := model.AgentType(strings.TrimSpace(agStr))
+		if _, valid := agentToTarget(ag); !valid {
+			return nil, false
+		}
+		if byAgent[ag] == nil {
+			byAgent[ag] = make(map[string]bool)
+		}
+		byAgent[ag][sid] = true
+	}
+	if len(byAgent) == 0 {
+		return nil, false
+	}
+	return byAgent, true
+}
+
+func scanAllLocalSessionsFiltered(opts ScanOptions, filterSessionKeys []string) (scanWindow, []scannedSession, error) {
 	win, err := resolveScanWindow(opts)
 	if err != nil {
 		return scanWindow{}, nil, err
@@ -335,112 +375,371 @@ func scanAllLocalSessions(opts ScanOptions) (scanWindow, []scannedSession, error
 		stStore, _ = state.NewStore("")
 	}
 	pol, _ := policy.LoadFrom(opts.HomeDir)
+	parseCtx := newScanParseContext(userHome)
+	cfgKey := configCacheKey(opts.Config)
 
-	var sessions []scannedSession
+	filterByAgent, hasFilter := buildFilterSessionTargets(filterSessionKeys)
 
-	for _, target := range targets {
+	perTarget := make([][]scannedSession, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
 		agent := targetToAgent(target)
 		if agent == "" {
 			continue
 		}
-
-		var agMeta *parser.AntigravityMetadata
-		var wbMeta *parser.WorkBuddyMetadata
-		var codexMeta *parser.CodexMetadata
-		processedCodexSessions := make(map[string]bool)
-
-		customDir := customAgentConfigDir(pol.AgentOverrides, agent)
-		switch agent {
-		case model.AgentAntigravity:
-			agMeta = parser.LoadAntigravityMetadata(userHome, customDir)
-		case model.AgentWorkBuddy:
-			wbMeta = parser.LoadWorkBuddyMetadata(userHome, customDir)
-		case model.AgentCodex:
-			codexMeta = parser.LoadCodexMetadata(userHome, customDir)
-		}
-
-		var rawSources []rawParsedSource
-		extraParentByChild := make(map[string]string)
-
-		collectRaw := func(sess parsedSession, transcriptPath string, fileSize int64) {
-			events := filterEventsByWindow(sess.Events, win.cutoff, win.endExclusive)
-			rawID := strings.TrimSpace(sess.SessionID)
-			if len(events) == 0 || rawID == "" {
-				return
-			}
-			if transcriptPath == "" {
-				if tp, ok := events[0].RawMeta["transcript_path"].(string); ok {
-					transcriptPath = tp
-				}
-			}
-			if parentID := extractParentSessionIDFromEvents(events); parentID != "" && parentID != rawID {
-				if extraParentByChild[rawID] == "" {
-					extraParentByChild[rawID] = parentID
-				}
-			}
-			rawSources = append(rawSources, rawParsedSource{
-				Agent:          agent,
-				RawSessionID:   rawID,
-				TranscriptPath: transcriptPath,
-				FileSize:       fileSize,
-				Events:         events,
-				LastCodexTotal: sess.LastCodexTotal,
-			})
-		}
-
-		files := discoverTranscriptFilesWithOverrides(userHome, agent, win.cutoff, pol.AgentOverrides)
-		for _, file := range files {
-			info, statErr := os.Stat(file)
-			if statErr != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxFileSizeByte {
+		var targetRootIDs map[string]bool
+		if hasFilter {
+			targetRootIDs = filterByAgent[agent]
+			if len(targetRootIDs) == 0 {
 				continue
 			}
-			modTime := info.ModTime().UTC()
-			sess, parseErr := parseTranscriptFile(agent, file, opts.Config, win.cutoff, modTime, agMeta, wbMeta, codexMeta)
-			if parseErr != nil {
-				continue
-			}
-			if agent == model.AgentCodex && sess.SessionID != "" && len(sess.Events) > 0 {
-				processedCodexSessions[sess.SessionID] = true
-			}
-			collectRaw(sess, file, info.Size())
 		}
 
-		if agent == model.AgentCodex && codexMeta != nil {
-			sqliteSessions := backfillCodexFromSQLite(codexMeta, processedCodexSessions, opts.Config, win.cutoff)
-			for _, sess := range sqliteSessions {
-				var tp string
-				if len(sess.Events) > 0 {
-					if rawTP, ok := sess.Events[0].RawMeta["transcript_path"].(string); ok {
-						tp = rawTP
-					}
+		wg.Add(1)
+		go func(idx int, ag model.AgentType, rootIDs map[string]bool) {
+			defer wg.Done()
+			perTarget[idx] = scanAgentSessions(ag, opts, win, userHome, stStore, pol, parseCtx, cfgKey, rootIDs)
+		}(i, agent, targetRootIDs)
+	}
+	wg.Wait()
+
+	total := 0
+	for _, list := range perTarget {
+		total += len(list)
+	}
+	sessions := make([]scannedSession, 0, total)
+	for _, list := range perTarget {
+		sessions = append(sessions, list...)
+	}
+	return win, sessions, nil
+}
+
+type parsedFileOutcome struct {
+	file   discoveredFile
+	result parsedFileResult
+	ok     bool
+}
+
+func parseFilesInParallel(
+	agent model.AgentType,
+	files []discoveredFile,
+	cfg config.Config,
+	cfgKey string,
+	cutoff time.Time,
+	metaFingerprint string,
+	agMeta *parser.AntigravityMetadata,
+	wbMeta *parser.WorkBuddyMetadata,
+	codexMeta *parser.CodexMetadata,
+	parseCtx *scanParseContext,
+) []parsedFileOutcome {
+	n := len(files)
+	if n == 0 {
+		return nil
+	}
+	outcomes := make([]parsedFileOutcome, n)
+	if n == 1 {
+		res, err := parseTranscriptCached(agent, files[0], cfg, cfgKey, cutoff, metaFingerprint, agMeta, wbMeta, codexMeta, parseCtx)
+		if err == nil {
+			outcomes[0] = parsedFileOutcome{file: files[0], result: res, ok: true}
+		}
+		return outcomes
+	}
+
+	workers := runtime.NumCPU()
+	if workers > 6 {
+		workers = 6
+	}
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > n {
+		workers = n
+	}
+
+	var nextIdx atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(nextIdx.Add(1) - 1)
+				if i >= n {
+					return
 				}
-				collectRaw(sess, tp, 0)
+				fInfo := files[i]
+				res, err := parseTranscriptCached(agent, fInfo, cfg, cfgKey, cutoff, metaFingerprint, agMeta, wbMeta, codexMeta, parseCtx)
+				if err == nil {
+					outcomes[i] = parsedFileOutcome{file: fInfo, result: res, ok: true}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return outcomes
+}
+
+func peekCodexSessionHeader(path string) (sessionID, parentThreadID string) {
+	sessionID = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	f, err := os.Open(path)
+	if err != nil {
+		return sessionID, ""
+	}
+	defer f.Close()
+
+	reader := bufio.NewReaderSize(f, 8*1024)
+	for lineNum := 0; lineNum < 16; lineNum++ {
+		line, err := reader.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(parser.StripBOM(line))
+		if len(trimmed) > 0 && bytes.Contains(trimmed, []byte(`"session_meta"`)) {
+			var entry map[string]any
+			if json.Unmarshal(trimmed, &entry) == nil && parser.FirstStr(entry, "type") == "session_meta" {
+				p := parser.MapVal(entry, "payload")
+				if p == nil {
+					p = entry
+				}
+				if id := parser.FirstStr(p, "id", "session_id"); id != "" {
+					sessionID = id
+				}
+				if pid := parser.ExtractCodexParentThreadID(p["source"]); pid != "" {
+					parentThreadID = pid
+				} else if pid := parser.FirstStr(p, "parent_thread_id", "parentThreadId"); pid != "" {
+					parentThreadID = pid
+				}
+				return sessionID, parentThreadID
 			}
 		}
-
-		rawSources = deduplicateRawSources(rawSources)
-
-		grouped := make(map[string][]rawParsedSource)
-		var groupOrder []string
-		for _, src := range rawSources {
-			rootID := resolveRootSessionID(agent, src.RawSessionID, agMeta, codexMeta, extraParentByChild)
-			if rootID == "" {
-				rootID = src.RawSessionID
-			}
-			if _, exists := grouped[rootID]; !exists {
-				groupOrder = append(groupOrder, rootID)
-			}
-			grouped[rootID] = append(grouped[rootID], src)
+		if err != nil {
+			break
 		}
+	}
+	return sessionID, ""
+}
 
-		for _, rootID := range groupOrder {
-			rootTitle := lookupRootTitle(agent, rootID, agMeta, codexMeta)
-			merged := mergeSessionGroup(agent, rootID, rootTitle, grouped[rootID], stStore, pol)
-			sessions = append(sessions, merged)
+func discoverTargetedAntigravityFiles(userHome string, cutoff time.Time, overrides map[string]policy.AgentOverride, agMeta *parser.AntigravityMetadata, targetRootIDs map[string]bool) []discoveredFile {
+	matchingIDs := make(map[string]bool, len(targetRootIDs))
+	for id := range targetRootIDs {
+		matchingIDs[id] = true
+	}
+	if agMeta != nil {
+		for cid := range agMeta.Conversations {
+			if targetRootIDs[agMeta.ResolveRootConversationID(cid)] {
+				matchingIDs[cid] = true
+			}
 		}
 	}
 
-	return win, sessions, nil
+	roots := antigravityBrainRoots(userHome, overrides)
+	var matched []discoveredFile
+	seen := make(map[string]struct{})
+	for _, root := range roots {
+		for id := range matchingIDs {
+			cand := filepath.Join(root, id, ".system_generated", "logs", "transcript.jsonl")
+			info, err := os.Stat(cand)
+			if err != nil || info.IsDir() || info.Size() <= 0 || info.Size() > maxFileSizeByte {
+				continue
+			}
+			modTime := info.ModTime().UTC()
+			if modTime.Before(cutoff) {
+				continue
+			}
+			if _, ok := seen[cand]; !ok {
+				seen[cand] = struct{}{}
+				matched = append(matched, discoveredFile{
+					Path:    cand,
+					Size:    info.Size(),
+					ModTime: modTime,
+				})
+			}
+		}
+	}
+	sort.Slice(matched, func(i, j int) bool { return matched[i].Path < matched[j].Path })
+	return matched
+}
+
+func filterCodexFilesForTargets(files []discoveredFile, cutoff time.Time, metaFP, cfgKey string, codexMeta *parser.CodexMetadata, targetRootIDs map[string]bool) []discoveredFile {
+	out := make([]discoveredFile, 0, len(files))
+	for _, fInfo := range files {
+		if cached, ok := lookupParsedTranscriptCache(model.AgentCodex, fInfo.Path, fInfo.Size, fInfo.ModTime, metaFP, cfgKey, cutoff); ok {
+			sid := strings.TrimSpace(cached.Session.SessionID)
+			parent := extractParentSessionIDFromEvents(cached.Session.Events)
+			extra := map[string]string{}
+			if sid != "" && parent != "" {
+				extra[sid] = parent
+			}
+			rootID := resolveRootSessionID(model.AgentCodex, sid, nil, codexMeta, extra)
+			if targetRootIDs[sid] || targetRootIDs[rootID] {
+				out = append(out, fInfo)
+			}
+			continue
+		}
+		sid, parent := peekCodexSessionHeader(fInfo.Path)
+		extra := map[string]string{}
+		if sid != "" && parent != "" {
+			extra[sid] = parent
+		}
+		rootID := resolveRootSessionID(model.AgentCodex, sid, nil, codexMeta, extra)
+		if targetRootIDs[sid] || targetRootIDs[rootID] {
+			out = append(out, fInfo)
+		}
+	}
+	return out
+}
+
+func scanAgentSessions(
+	agent model.AgentType,
+	opts ScanOptions,
+	win scanWindow,
+	userHome string,
+	stStore *state.Store,
+	pol policy.Policy,
+	parseCtx *scanParseContext,
+	cfgKey string,
+	targetRootIDs map[string]bool,
+) []scannedSession {
+	var agMeta *parser.AntigravityMetadata
+	var wbMeta *parser.WorkBuddyMetadata
+	var codexMeta *parser.CodexMetadata
+	var metaFP string
+	processedCodexSessions := make(map[string]bool)
+
+	customDir := customAgentConfigDir(pol.AgentOverrides, agent)
+	switch agent {
+	case model.AgentAntigravity:
+		agMeta, metaFP = loadAntigravityMetadataCached(userHome, customDir, parseCtx.projCache)
+	case model.AgentWorkBuddy:
+		wbMeta, metaFP = loadWorkBuddyMetadataCached(userHome, customDir, parseCtx.projCache)
+	case model.AgentCodex:
+		codexMeta, metaFP = loadCodexMetadataCached(userHome, customDir, parseCtx.projCache)
+	}
+
+	var rawSources []rawParsedSource
+	extraParentByChild := make(map[string]string)
+
+	collectRaw := func(sess parsedSession, transcriptPath string, fileSize int64) {
+		events := filterEventsByWindow(sess.Events, win.cutoff, win.endExclusive)
+		rawID := strings.TrimSpace(sess.SessionID)
+		if len(events) == 0 || rawID == "" {
+			return
+		}
+		if transcriptPath == "" {
+			if tp, ok := events[0].RawMeta["transcript_path"].(string); ok {
+				transcriptPath = tp
+			}
+		}
+		if parentID := extractParentSessionIDFromEvents(events); parentID != "" && parentID != rawID {
+			if extraParentByChild[rawID] == "" {
+				extraParentByChild[rawID] = parentID
+			}
+		}
+		rawSources = append(rawSources, rawParsedSource{
+			Agent:          agent,
+			RawSessionID:   rawID,
+			TranscriptPath: transcriptPath,
+			FileSize:       fileSize,
+			Events:         events,
+			LastCodexTotal: sess.LastCodexTotal,
+		})
+	}
+
+	var outcomes []parsedFileOutcome
+	switch {
+	case agent == model.AgentAntigravity && len(targetRootIDs) > 0:
+		files := discoverTargetedAntigravityFiles(userHome, win.cutoff, pol.AgentOverrides, agMeta, targetRootIDs)
+		if len(files) == 0 {
+			files = discoverTranscriptFileInfosWithOverrides(userHome, agent, win.cutoff, pol.AgentOverrides)
+		}
+		outcomes = parseFilesInParallel(agent, files, opts.Config, cfgKey, win.cutoff, metaFP, agMeta, wbMeta, codexMeta, parseCtx)
+
+	case agent == model.AgentCodex && len(targetRootIDs) > 0:
+		files := discoverTranscriptFileInfosWithOverrides(userHome, agent, win.cutoff, pol.AgentOverrides)
+		files = filterCodexFilesForTargets(files, win.cutoff, metaFP, cfgKey, codexMeta, targetRootIDs)
+		outcomes = parseFilesInParallel(agent, files, opts.Config, cfgKey, win.cutoff, metaFP, agMeta, wbMeta, codexMeta, parseCtx)
+
+	case len(targetRootIDs) > 0:
+		allFiles := discoverTranscriptFileInfosWithOverrides(userHome, agent, win.cutoff, pol.AgentOverrides)
+		var primary, secondary []discoveredFile
+		for _, f := range allFiles {
+			baseID := strings.TrimSuffix(filepath.Base(f.Path), filepath.Ext(f.Path))
+			if targetRootIDs[baseID] {
+				primary = append(primary, f)
+			} else {
+				secondary = append(secondary, f)
+			}
+		}
+		outcomes = parseFilesInParallel(agent, primary, opts.Config, cfgKey, win.cutoff, metaFP, agMeta, wbMeta, codexMeta, parseCtx)
+		foundIDs := make(map[string]bool, len(outcomes))
+		for _, oc := range outcomes {
+			if oc.ok && oc.result.Session.SessionID != "" {
+				foundIDs[oc.result.Session.SessionID] = true
+			}
+		}
+		allFound := len(primary) > 0
+		for id := range targetRootIDs {
+			if !foundIDs[id] {
+				allFound = false
+				break
+			}
+		}
+		if !allFound && len(secondary) > 0 {
+			more := parseFilesInParallel(agent, secondary, opts.Config, cfgKey, win.cutoff, metaFP, agMeta, wbMeta, codexMeta, parseCtx)
+			outcomes = append(outcomes, more...)
+		}
+
+	default:
+		files := discoverTranscriptFileInfosWithOverrides(userHome, agent, win.cutoff, pol.AgentOverrides)
+		outcomes = parseFilesInParallel(agent, files, opts.Config, cfgKey, win.cutoff, metaFP, agMeta, wbMeta, codexMeta, parseCtx)
+	}
+
+	for _, oc := range outcomes {
+		if !oc.ok {
+			continue
+		}
+		sess := oc.result.Session
+		if agent == model.AgentCodex && sess.SessionID != "" && len(sess.Events) > 0 {
+			processedCodexSessions[sess.SessionID] = true
+		}
+		collectRaw(sess, oc.file.Path, oc.file.Size)
+	}
+
+	if agent == model.AgentCodex && codexMeta != nil {
+		sqliteSessions := backfillCodexFromSQLiteFiltered(codexMeta, processedCodexSessions, opts.Config, win.cutoff, targetRootIDs)
+		for _, sess := range sqliteSessions {
+			var tp string
+			if len(sess.Events) > 0 {
+				if rawTP, ok := sess.Events[0].RawMeta["transcript_path"].(string); ok {
+					tp = rawTP
+				}
+			}
+			collectRaw(sess, tp, 0)
+		}
+	}
+
+	rawSources = deduplicateRawSources(rawSources)
+
+	grouped := make(map[string][]rawParsedSource)
+	var groupOrder []string
+	for _, src := range rawSources {
+		rootID := resolveRootSessionID(agent, src.RawSessionID, agMeta, codexMeta, extraParentByChild)
+		if rootID == "" {
+			rootID = src.RawSessionID
+		}
+		if len(targetRootIDs) > 0 && !targetRootIDs[rootID] {
+			continue
+		}
+		if _, exists := grouped[rootID]; !exists {
+			groupOrder = append(groupOrder, rootID)
+		}
+		grouped[rootID] = append(grouped[rootID], src)
+	}
+
+	sessions := make([]scannedSession, 0, len(groupOrder))
+	for _, rootID := range groupOrder {
+		rootTitle := lookupRootTitle(agent, rootID, agMeta, codexMeta)
+		merged := mergeSessionGroup(agent, rootID, rootTitle, grouped[rootID], stStore, pol)
+		sessions = append(sessions, merged)
+	}
+	return sessions
 }
 
 func lookupRootTitle(

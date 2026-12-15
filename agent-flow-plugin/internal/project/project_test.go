@@ -3,6 +3,7 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -103,4 +104,43 @@ func TestDetectManifestProjectNames(t *testing.T) {
 	if p := Detect(grDir); p.Key != "gtgj-android" || p.Name != "gtgj-android" {
 		t.Fatalf("settings.gradle.kts got %+v", p)
 	}
+}
+
+func TestCacheDetectMatchesDetectAndIsConcurrencySafe(t *testing.T) {
+	base := t.TempDir()
+	gitDir := filepath.Join(base, "repo-a")
+	subDir := filepath.Join(gitDir, "internal", "svc")
+	plainDir := filepath.Join(base, "plain-b")
+	for _, d := range []string{filepath.Join(gitDir, ".git"), subDir, plainDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(gitDir, ".git", "config"), []byte("[remote \"origin\"]\n\turl = https://github.com/acme/repo-a.git\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(gitDir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644)
+
+	c := NewCache()
+	paths := []string{"", subDir, filepath.Join(subDir, "."), plainDir}
+	want := make([]string, len(paths))
+	for i, p := range paths {
+		want[i] = Detect(p).Key + "|" + Detect(p).Name + "|" + Detect(p).GitBranch
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for iter := 0; iter < 10; iter++ {
+				for i, p := range paths {
+					got := c.Detect(p)
+					sig := got.Key + "|" + got.Name + "|" + got.GitBranch
+					if sig != want[i] {
+						t.Errorf("cached detect mismatch for %q: got %q want %q", p, sig, want[i])
+					}
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
