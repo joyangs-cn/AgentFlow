@@ -1,5 +1,16 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.29',
+    date: '2026-12-15',
+    tag: 'v0.2.29',
+    summary: '桌面端首次启动即自动连接已检测 AI 工具，并首次自动扫描同步近 30 天全量本地会话',
+    highlights: [
+      { type: 'feat', text: '桌面端首次启动时自动检测并连接本地已安装的 AI 编程工具（尊重用户手动断开设置），并持久化 InitialConnectDone 状态' },
+      { type: 'feat', text: '新安装完成授权登录或已登录老用户首次升级启动（InitialSyncAt 为空）时，自动并行扫描并脱敏同步近 30 天内所有启用工具的历史会话（仅自动执行一次，遵守拒绝/屏蔽/手动模式策略）' },
+      { type: 'ux', text: '桌面端实时接收 initial_sync_started / initial_sync_done SSE 进度通知，完成后自动弹出提示并刷新会话列表与近 7 天统计' }
+    ]
+  },
+  {
     version: '0.2.28',
     date: '2026-12-15',
     tag: 'v0.2.28',
@@ -215,7 +226,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.28',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.29',
     releases: RELEASE_NOTES
   };
 }
