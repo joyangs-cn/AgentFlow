@@ -1,5 +1,16 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.28',
+    date: '2026-12-15',
+    tag: 'v0.2.28',
+    summary: '新增 npm run update 一键在线升级服务端与 launcher 零停机 SIGHUP 自动重载能力',
+    highlights: [
+      { type: 'feat', text: '新增 npm run update（scripts/upgrade-server.js apply）命令，默认优先读取 releases/current 软链实时运行版本并完成检查、热备、升级与客户端下载同步' },
+      { type: 'feat', text: 'launcher.js 新增 data/releases/launcher.pid 托管与 SIGHUP 零停机重载，CLI 执行升级或回滚后自动发信号触发重载并轮询 /api/health 校验新版本生效' },
+      { type: 'fix', text: 'server.js 优雅退出前主动关闭空闲 HTTP keep-alive 连接（closeIdleConnections），加速服务端切换与重启响应' }
+    ]
+  },
+  {
     version: '0.2.27',
     date: '2026-12-15',
     tag: 'v0.2.27',
@@ -204,7 +215,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.27',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.28',
     releases: RELEASE_NOTES
   };
 }
