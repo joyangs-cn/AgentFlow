@@ -37,7 +37,7 @@ test('REST API endpoints, auth enforcement, ingestion, and static serving', asyn
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
     assert.equal(health.status, 'ok');
-    assert.equal(health.version, '0.2.26');
+    assert.equal(health.version, '0.2.27');
     assert.equal(health.db_events, 0);
     assert.equal(health.auth_required, true);
     assert.equal(health.ingest_auth_required, true);
@@ -47,12 +47,12 @@ test('REST API endpoints, auth enforcement, ingestion, and static serving', asyn
     const rnRes = await fetch(`${base}/api/release-notes`);
     assert.equal(rnRes.status, 200);
     const rnPayload = await rnRes.json();
-    assert.equal(rnPayload.latest_version, '0.2.26');
+    assert.equal(rnPayload.latest_version, '0.2.27');
     assert.ok(Array.isArray(rnPayload.releases) && rnPayload.releases.length > 0);
-    const v0226 = rnPayload.releases.find((item) => item.version === '0.2.26');
-    assert.ok(v0226);
-    assert.ok(typeof v0226.summary === 'string' && v0226.summary.length > 0);
-    assert.ok(Array.isArray(v0226.highlights) && v0226.highlights.length > 0);
+    const v0227 = rnPayload.releases.find((item) => item.version === '0.2.27');
+    assert.ok(v0227);
+    assert.ok(typeof v0227.summary === 'string' && v0227.summary.length > 0);
+    assert.ok(Array.isArray(v0227.highlights) && v0227.highlights.length > 0);
 
     // 2. Auth enforcement on ingest & admin endpoints
     const unauthIngest = await fetch(`${base}/api/v1/events/batch`, {
@@ -306,7 +306,7 @@ test('GET /downloads/:filename serves binaries safely and guards path traversal'
     const manifestRes = await fetch(`${instance.url}/downloads/manifest.json`);
     assert.equal(manifestRes.status, 200);
     const manifest = await manifestRes.json();
-    assert.equal(manifest.version, '0.2.26');
+    assert.equal(manifest.version, '0.2.27');
     assert.equal(manifest.binaries['linux-amd64'].filename, 'agent-flow-linux-amd64');
     assert.equal(manifest.binaries['linux-amd64'].size, linuxBytes.length);
     assert.match(manifest.binaries['linux-amd64'].sha256, /^[a-f0-9]{64}$/);

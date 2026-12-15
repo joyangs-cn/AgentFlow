@@ -67,7 +67,7 @@ test('GET /downloads/manifest.json keeps strict 3-key binaries and omits patches
     const res = await fetch(`${srv.url}/downloads/manifest.json`);
     assert.equal(res.status, 200);
     const manifest = await res.json();
-    assert.equal(manifest.version, '0.2.26');
+    assert.equal(manifest.version, '0.2.27');
     assert.deepEqual(Object.keys(manifest.binaries).sort(), [
       'linux-amd64',
       'macos-dmg',
@@ -147,7 +147,7 @@ test('Contract C: /downloads/manifest.json includes helpers and filtered patches
     assert.equal(res.status, 200);
     const manifest = await res.json();
 
-    assert.equal(manifest.version, '0.2.26');
+    assert.equal(manifest.version, '0.2.27');
     assert.deepEqual(Object.keys(manifest.binaries).sort(), [
       'linux-amd64',
       'macos-dmg',

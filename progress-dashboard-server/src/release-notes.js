@@ -1,5 +1,16 @@
 export const RELEASE_NOTES = [
   {
+    version: '0.2.27',
+    date: '2026-12-15',
+    tag: 'v0.2.27',
+    summary: '大幅优化全平台本地会话扫描速度，冷扫最高提速 10 倍以上并降低大图/高历史机器卡顿',
+    highlights: [
+      { type: 'perf', text: 'Antigravity、Codex、Claude Code、WorkBuddy 与 Cursor 改用定向目录发现与流式预过滤解析，跳过无关产物目录及大体积工具输出行' },
+      { type: 'perf', text: 'Codex SQLite 历史回填启用按时间窗口过滤、JSON1 字段裁剪投影及百条批处理，显著降低超大数据库查询与反序列化开销' },
+      { type: 'perf', text: '引入项目识别缓存、脱敏快路径、多 Agent / 多文件并发解析、(mtime, size) 内存缓存、单会话定向预览/同步及 GUI 扫描请求合并（skip app discovery）' }
+    ]
+  },
+  {
     version: '0.2.26',
     date: '2026-12-14',
     tag: 'v0.2.26',
@@ -193,7 +204,7 @@ export function normalizeReleaseVersion(version) {
 
 export function getReleaseNotesPayload(latestVersion) {
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.26',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.27',
     releases: RELEASE_NOTES
   };
 }
