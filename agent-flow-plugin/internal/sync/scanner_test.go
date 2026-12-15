@@ -837,3 +837,134 @@ func TestTargetedPreviewAndSyncWithSubagentsAndIgnoredDirs(t *testing.T) {
 		t.Fatalf("targeted cursor preview failed: prev=%+v err=%v", curPrev, err)
 	}
 }
+
+func TestSyncAllLocalSessionsRespectsDisabledAndDenyAndIsIdempotent(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	clAllowedPath := filepath.Join(userHome, ".claude", "projects", "proj-a", "cl-allow.jsonl")
+	clDeniedPath := filepath.Join(userHome, ".claude", "projects", "proj-a", "cl-deny.jsonl")
+	clDeletedPath := filepath.Join(userHome, ".claude", "projects", "proj-a", "cl-deleted.jsonl")
+	clOldPath := filepath.Join(userHome, ".claude", "projects", "proj-a", "cl-old.jsonl")
+	cxPath := filepath.Join(userHome, ".codex", "sessions", "2026", "12", "15", "rollout-cx-disabled.jsonl")
+	curPath := filepath.Join(userHome, ".cursor", "projects", "proj-c", "agent-transcripts", "cur-allow.jsonl")
+
+	writeFile(t, clAllowedPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-allow","cwd":"/work/proj-a","timestamp":"2026-12-10T10:00:00Z","message":{"content":"Ship secret MY_TOP_SECRET"}}`,
+		`{"type":"assistant","timestamp":"2026-12-10T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":50,"output_tokens":15},"content":[{"type":"text","text":"Done"}]}}`,
+	}, "\n")+"\n")
+	writeFile(t, clDeniedPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-deny","cwd":"/work/proj-a","timestamp":"2026-12-10T11:00:00Z","message":{"content":"Private task"}}`,
+		`{"type":"assistant","timestamp":"2026-12-10T11:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Private"}]}}`,
+	}, "\n")+"\n")
+	writeFile(t, clDeletedPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-deleted","cwd":"/work/proj-a","timestamp":"2026-12-10T12:00:00Z","message":{"content":"Deleted remote"}}`,
+		`{"type":"assistant","timestamp":"2026-12-10T12:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Deleted"}]}}`,
+	}, "\n")+"\n")
+	writeFile(t, clOldPath, strings.Join([]string{
+		`{"type":"user","sessionId":"cl-old","cwd":"/work/proj-a","timestamp":"2026-10-01T10:00:00Z","message":{"content":"Very old task"}}`,
+		`{"type":"assistant","timestamp":"2026-10-01T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Old"}]}}`,
+	}, "\n")+"\n")
+	oldTime := now.Add(-60 * 24 * time.Hour)
+	if err := os.Chtimes(clOldPath, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, cxPath, strings.Join([]string{
+		`{"type":"session_meta","payload":{"id":"cx-disabled","cwd":"/work/proj-cx"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-12T10:00:00Z","payload":{"type":"user_message","message":"Disabled agent"}}`,
+		`{"type":"event_msg","timestamp":"2026-12-12T10:00:05Z","payload":{"type":"agent_message","message":"Ignored"}}`,
+	}, "\n")+"\n")
+	writeFile(t, curPath, strings.Join([]string{
+		`{"role":"user","timestamp":"2026-12-14T09:00:00Z","message":{"content":[{"type":"text","text":"Cursor sync me"}]}}`,
+		`{"role":"assistant","timestamp":"2026-12-14T09:00:05Z","message":{"content":[{"type":"text","text":"Cursor done"}]}}`,
+	}, "\n")+"\n")
+
+	pol := policy.Policy{
+		FrontendEnabled:   true,
+		UploadMode:        policy.ModeAuto,
+		DisabledAgents:    []string{"codex"},
+		CustomRedactTerms: []string{"MY_TOP_SECRET"},
+		SessionDecisions: map[string]policy.SessionDecision{
+			"claude-code:cl-deny":    {SessionKey: "claude-code:cl-deny", Decision: policy.DecisionDeny},
+			"claude-code:cl-deleted": {SessionKey: "claude-code:cl-deleted", Decision: policy.DecisionAllow, DeletedRemote: true},
+		},
+	}
+	if err := policy.Save(homeDir, pol); err != nil {
+		t.Fatal(err)
+	}
+
+	syncOpts := SyncAllOptions{
+		ScanOptions: ScanOptions{
+			HomeDir:  homeDir,
+			UserHome: userHome,
+			Config:   config.Config{Employee: model.Employee{ID: "emp-1"}},
+			Now:      func() time.Time { return now },
+		},
+	}
+
+	summary, err := SyncAllLocalSessions(syncOpts)
+	if err != nil {
+		t.Fatalf("SyncAllLocalSessions failed: %v", err)
+	}
+	if summary.Days != DefaultDays {
+		t.Fatalf("expected default %d days, got %d", DefaultDays, summary.Days)
+	}
+	if summary.SessionsScanned != 2 || summary.EventsQueued != 2 {
+		t.Fatalf("expected 2 sessions / 2 events queued (cl-allow + cur-allow), got %+v", summary)
+	}
+
+	q, err := queue.New(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := q.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 queued items, got %d", len(items))
+	}
+	seenKeys := map[string]bool{}
+	for _, it := range items {
+		sk := string(it.Event.AgentType) + ":" + it.Event.SessionID
+		seenKeys[sk] = true
+		if sk == "claude-code:cl-allow" && strings.Contains(it.Event.Prompt, "MY_TOP_SECRET") {
+			t.Fatalf("expected custom secret redacted in queued prompt, got %q", it.Event.Prompt)
+		}
+	}
+	if !seenKeys["claude-code:cl-allow"] || !seenKeys["cursor:cur-allow"] {
+		t.Fatalf("unexpected queued sessions: %+v", seenKeys)
+	}
+
+	polAfter, _ := policy.LoadFrom(homeDir)
+	if polAfter.SessionDecisions["claude-code:cl-allow"].Decision != policy.DecisionAllow ||
+		polAfter.SessionDecisions["cursor:cur-allow"].Decision != policy.DecisionAllow {
+		t.Fatalf("expected DecisionAllow persisted for synced sessions, got %+v", polAfter.SessionDecisions)
+	}
+
+	scanAfter, err := ScanLocalSessions(syncOpts.ScanOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]LocalSessionItem{}
+	for _, s := range scanAfter.Sessions {
+		byKey[s.SessionKey] = s
+	}
+	if s := byKey["claude-code:cl-allow"]; s.SyncStatus != "synced" || s.SyncedTurns != 1 {
+		t.Fatalf("expected cl-allow synced/1 after initial sync, got %+v", s)
+	}
+	if s := byKey["cursor:cur-allow"]; s.SyncStatus != "synced" || s.SyncedTurns != 1 {
+		t.Fatalf("expected cur-allow synced/1 after initial sync, got %+v", s)
+	}
+
+	// Second call must be idempotent and skip already-synced sessions.
+	summary2, err := SyncAllLocalSessions(syncOpts)
+	if err != nil {
+		t.Fatalf("second SyncAllLocalSessions failed: %v", err)
+	}
+	if summary2.SessionsScanned != 0 || summary2.EventsQueued != 0 {
+		t.Fatalf("expected 0 sessions/events on idempotent re-run, got %+v", summary2)
+	}
+}

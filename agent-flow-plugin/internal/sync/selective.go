@@ -42,6 +42,12 @@ type SyncSelectedOptions struct {
 	CustomRedactTerms []string `json:"custom_redact_terms,omitempty"`
 }
 
+// SyncAllOptions configures scanning and syncing all eligible local sessions within the window.
+type SyncAllOptions struct {
+	ScanOptions
+	CustomRedactTerms []string `json:"custom_redact_terms,omitempty"`
+}
+
 func agentToTarget(agent model.AgentType) (installer.Target, bool) {
 	switch agent {
 	case model.AgentClaude:
@@ -285,7 +291,80 @@ func SyncSelectedSessions(opts SyncSelectedOptions) (Summary, error) {
 		return Summary{}, err
 	}
 
-	pol, err := policy.LoadFrom(opts.HomeDir)
+	return persistScannedSessions(opts.HomeDir, win.days, scanned, opts.CustomRedactTerms, opts.Now, func(sess scannedSession, _ policy.Policy) bool {
+		return selectedSet[sess.Item.SessionKey]
+	})
+}
+
+// SyncAllLocalSessions scans recent local sessions across enabled agents, skips denied,
+// remote-deleted, and already-synced sessions, redacts and enqueues events, and marks them allowed.
+func SyncAllLocalSessions(opts SyncAllOptions) (Summary, error) {
+	scanOpts := opts.ScanOptions
+	if scanOpts.Days <= 0 && strings.TrimSpace(scanOpts.StartDate) == "" && strings.TrimSpace(scanOpts.EndDate) == "" {
+		scanOpts.Days = DefaultDays
+	}
+	win, err := resolveScanWindow(scanOpts)
+	if err != nil {
+		return Summary{}, err
+	}
+
+	pol, err := policy.LoadFrom(scanOpts.HomeDir)
+	if err != nil {
+		return Summary{}, err
+	}
+
+	if len(scanOpts.Targets) == 0 {
+		allTargets := installer.AllTargets()
+		enabled := make([]installer.Target, 0, len(allTargets))
+		for _, target := range allTargets {
+			if !pol.IsAgentDisabled(string(target)) {
+				enabled = append(enabled, target)
+			}
+		}
+		if len(enabled) == 0 {
+			return Summary{
+				Days:    win.days,
+				ByAgent: make(map[model.AgentType]AgentStats),
+			}, nil
+		}
+		scanOpts.Targets = enabled
+	}
+
+	_, scanned, err := scanAllLocalSessions(scanOpts)
+	if err != nil {
+		return Summary{}, err
+	}
+
+	return persistScannedSessions(scanOpts.HomeDir, win.days, scanned, opts.CustomRedactTerms, scanOpts.Now, func(sess scannedSession, curPol policy.Policy) bool {
+		if len(sess.Events) == 0 || sess.Item.SyncStatus == "synced" {
+			return false
+		}
+		if sess.Item.PolicyDecision == string(policy.DecisionDeny) {
+			return false
+		}
+		if curPol.SessionDecisions != nil {
+			if sd, ok := curPol.SessionDecisions[sess.Item.SessionKey]; ok && (sd.Decision == policy.DecisionDeny || sd.DeletedRemote) {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func persistScannedSessions(
+	homeDir string,
+	days int,
+	scanned []scannedSession,
+	customRedactTerms []string,
+	nowFn func() time.Time,
+	shouldInclude func(sess scannedSession, pol policy.Policy) bool,
+) (Summary, error) {
+	summary := Summary{
+		Days:    days,
+		ByAgent: make(map[model.AgentType]AgentStats),
+	}
+
+	pol, err := policy.LoadFrom(homeDir)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -293,21 +372,20 @@ func SyncSelectedSessions(opts SyncSelectedOptions) (Summary, error) {
 		pol.SessionDecisions = make(map[string]policy.SessionDecision)
 	}
 
-	terms := opts.CustomRedactTerms
+	terms := customRedactTerms
 	if terms == nil {
 		terms = pol.CustomRedactTerms
 	}
 
-	q, err := queue.New(opts.HomeDir)
+	q, err := queue.New(homeDir)
 	if err != nil {
 		return Summary{}, err
 	}
-	stStore, err := state.NewStore(opts.HomeDir)
+	stStore, err := state.NewStore(homeDir)
 	if err != nil {
 		return Summary{}, err
 	}
 
-	nowFn := opts.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
@@ -315,7 +393,7 @@ func SyncSelectedSessions(opts SyncSelectedOptions) (Summary, error) {
 
 	policyChanged := false
 	for _, sess := range scanned {
-		if !selectedSet[sess.Item.SessionKey] {
+		if shouldInclude != nil && !shouldInclude(sess, pol) {
 			continue
 		}
 
@@ -373,7 +451,7 @@ func SyncSelectedSessions(opts SyncSelectedOptions) (Summary, error) {
 	}
 
 	if policyChanged {
-		if err := policy.Save(opts.HomeDir, pol); err != nil {
+		if err := policy.Save(homeDir, pol); err != nil {
 			return summary, err
 		}
 	}

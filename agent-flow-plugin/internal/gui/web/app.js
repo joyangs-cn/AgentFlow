@@ -615,6 +615,38 @@
       }
     });
 
+    es.addEventListener('initial_sync_started', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      showToast(`正在自动扫描并同步近 ${payload.days || 30} 天本地会话...`, 'info');
+    });
+
+    es.addEventListener('initial_sync_done', (ev) => {
+      let payload = {};
+      try {
+        payload = JSON.parse(ev.data || '{}');
+      } catch {
+        payload = {};
+      }
+      if (payload.error) {
+        showToast(`首次自动同步部分未完成：${payload.error}`, 'error');
+      } else if (Number(payload.sessions_synced || 0) > 0) {
+        showToast(`已自动同步近 ${payload.days || 30} 天 ${payload.sessions_synced} 个本地会话（${payload.events_uploaded || payload.events_queued || 0} 轮）`, 'success');
+      }
+      refreshStatusAndPending({ refresh: true });
+      loadOverview7dStats();
+      if (state.activeTab === 'sessions' || state.sessions.loaded) {
+        loadUnifiedSessions({ quiet: true }).catch(() => {});
+      }
+      if (state.activeTab === 'overview') {
+        loadOverviewAnalytics();
+      }
+    });
+
     es.addEventListener('open_window', (ev) => {
       if (state.mode !== 'control') return;
       let payload = {};

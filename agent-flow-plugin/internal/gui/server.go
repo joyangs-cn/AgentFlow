@@ -139,7 +139,8 @@ type Server struct {
 	now              func() time.Time
 	skipPersist      bool
 
-	mu        sync.Mutex
+	mu                sync.Mutex
+	lifecycleCtx      context.Context
 	listener          net.Listener
 	httpSrv           *http.Server
 	port              int
@@ -149,6 +150,11 @@ type Server struct {
 	loginCancel       context.CancelFunc
 	lastAuthSuccessAt time.Time
 	lastAuthServerURL string
+
+	bgWG             sync.WaitGroup
+	initialConnectMu sync.Mutex
+	initialSyncMu    sync.Mutex
+	initialSync      initialSyncStatus
 
 	sseMu      sync.Mutex
 	sseNextID  int64
@@ -165,6 +171,18 @@ type Server struct {
 
 	staticFS http.Handler
 	mux      *http.ServeMux
+}
+
+type initialSyncStatus struct {
+	Running        bool   `json:"running"`
+	Completed      bool   `json:"completed"`
+	Days           int    `json:"days,omitempty"`
+	SessionsSynced int    `json:"sessions_synced,omitempty"`
+	EventsQueued   int    `json:"events_queued,omitempty"`
+	EventsUploaded int    `json:"events_uploaded,omitempty"`
+	RemainingQueue int    `json:"remaining_queue,omitempty"`
+	Error          string `json:"error,omitempty"`
+	CompletedAt    string `json:"completed_at,omitempty"`
 }
 
 type inflightScan struct {
@@ -288,6 +306,7 @@ func NewServer(opts Options) (*Server, error) {
 		onQuit:           opts.OnQuit,
 		now:              nowFn,
 		skipPersist:      opts.SkipPersistGUIConfig,
+		lifecycleCtx:     context.Background(),
 		sseClients:       make(map[int64]*sseClient),
 		staticFS:         http.FileServer(http.FS(sub)),
 	}
@@ -369,6 +388,9 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	s.mu.Lock()
+	if ctx != nil {
+		s.lifecycleCtx = ctx
+	}
 	s.listener = ln
 	s.httpSrv = httpSrv
 	s.port = port
@@ -398,6 +420,12 @@ func (s *Server) Start(ctx context.Context) error {
 	}()
 
 	if !s.skipPersist {
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			_ = s.ensureInitialAutoConnect()
+			_, _ = s.runInitialSyncIfNeeded(ctx)
+		}()
 		s.startCodexWatcher(ctx)
 		s.startRelayPoller(ctx)
 		s.assistant.startScheduler(ctx)
@@ -427,10 +455,166 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if !s.skipPersist {
 		RemoveGUIConfig(s.homeDir, s.token)
 	}
+	var shutdownErr error
 	if srv != nil {
-		return srv.Shutdown(ctx)
+		shutdownErr = srv.Shutdown(ctx)
 	}
-	return nil
+	bgDone := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(bgDone)
+	}()
+	select {
+	case <-bgDone:
+	case <-ctx.Done():
+	}
+	return shutdownErr
+}
+
+func (s *Server) lifecycleContext() context.Context {
+	s.mu.Lock()
+	ctx := s.lifecycleCtx
+	s.mu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (s *Server) getInitialSyncStatus() initialSyncStatus {
+	s.initialSyncMu.Lock()
+	defer s.initialSyncMu.Unlock()
+	return s.initialSync
+}
+
+func (s *Server) ensureInitialAutoConnect() []string {
+	s.initialConnectMu.Lock()
+	defer s.initialConnectMu.Unlock()
+
+	pol, err := policy.LoadFrom(s.homeDir)
+	if err != nil || pol.InitialConnectDone {
+		return nil
+	}
+
+	connected := s.autoConnectDetectedAgents()
+	if latestPol, loadErr := policy.LoadFrom(s.homeDir); loadErr == nil {
+		latestPol.InitialConnectDone = true
+		_ = policy.Save(s.homeDir, latestPol)
+	}
+	if len(connected) > 0 {
+		s.notifyStateChanged()
+	}
+	return connected
+}
+
+func (s *Server) triggerInitialSyncAsync(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	cfg, err := config.LoadFrom(s.homeDir)
+	if err != nil || strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.ServerURL) == "" || strings.TrimSpace(cfg.InitialSyncAt) != "" {
+		return
+	}
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		_, _ = s.runInitialSyncIfNeeded(ctx)
+	}()
+}
+
+func (s *Server) runInitialSyncIfNeeded(ctx context.Context) (initialSyncStatus, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return s.getInitialSyncStatus(), false
+	}
+
+	cfg, err := config.LoadFrom(s.homeDir)
+	if err != nil || strings.TrimSpace(cfg.APIKey) == "" || strings.TrimSpace(cfg.ServerURL) == "" || strings.TrimSpace(cfg.InitialSyncAt) != "" {
+		return s.getInitialSyncStatus(), false
+	}
+	pol, _ := policy.LoadFrom(s.homeDir)
+	if pol.FrontendEnabled && (pol.UploadMode == policy.ModeManual || policy.IsPaused(pol, s.now().UTC())) {
+		return s.getInitialSyncStatus(), false
+	}
+
+	s.initialSyncMu.Lock()
+	if s.initialSync.Running {
+		cur := s.initialSync
+		s.initialSyncMu.Unlock()
+		return cur, false
+	}
+	s.initialSync = initialSyncStatus{
+		Running: true,
+		Days:    syncer.DefaultDays,
+	}
+	s.initialSyncMu.Unlock()
+
+	s.Broadcast("initial_sync_started", map[string]any{
+		"days": syncer.DefaultDays,
+	})
+
+	summary, syncErr := syncer.SyncAllLocalSessions(syncer.SyncAllOptions{
+		ScanOptions: syncer.ScanOptions{
+			HomeDir:  s.homeDir,
+			UserHome: s.userHome,
+			Config:   cfg,
+			Days:     syncer.DefaultDays,
+			Now:      s.now,
+		},
+	})
+
+	var flushRes uploader.FlushResult
+	var flushErr error
+	if syncErr == nil && summary.EventsQueued > 0 {
+		if q, qErr := queue.New(s.homeDir); qErr == nil {
+			flushCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			flushRes, flushErr = uploader.FlushQueue(flushCtx, q, uploader.NewClient(cfg))
+			cancel()
+		} else {
+			flushErr = qErr
+		}
+	}
+
+	if syncErr == nil && ctx.Err() == nil {
+		if latestCfg, loadErr := config.LoadFrom(s.homeDir); loadErr == nil {
+			if latestCfg.APIKey == cfg.APIKey && strings.TrimRight(latestCfg.ServerURL, "/") == strings.TrimRight(cfg.ServerURL, "/") {
+				latestCfg.InitialSyncAt = s.now().UTC().Format(time.RFC3339)
+				_ = config.Save(s.homeDir, latestCfg)
+			}
+		}
+	}
+
+	errMsg := ""
+	if syncErr != nil {
+		errMsg = syncErr.Error()
+	} else if flushErr != nil {
+		errMsg = flushErr.Error()
+	}
+
+	status := initialSyncStatus{
+		Running:        false,
+		Completed:      syncErr == nil,
+		Days:           syncer.DefaultDays,
+		SessionsSynced: summary.SessionsScanned,
+		EventsQueued:   summary.EventsQueued,
+		EventsUploaded: flushRes.Sent,
+		RemainingQueue: flushRes.Remaining,
+		Error:          errMsg,
+		CompletedAt:    s.now().UTC().Format(time.RFC3339),
+	}
+
+	s.initialSyncMu.Lock()
+	s.initialSync = status
+	s.initialSyncMu.Unlock()
+
+	s.Broadcast("initial_sync_done", status)
+	s.notifyStateChanged()
+	return status, true
 }
 
 // Broadcast pushes an SSE event to all connected clients.
@@ -1014,6 +1198,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"os":                      runtime.GOOS,
 		"auth_me":                 authMe,
 		"auth_error":              authErrStr,
+		"initial_sync":            s.getInitialSyncStatus(),
 	})
 }
 
@@ -2734,9 +2919,19 @@ func (s *Server) completeAuthConfig(res authcli.Result) ([]string, error) {
 	s.mu.Unlock()
 
 	s.invalidateAuthCache()
-	if pol, err := policy.LoadFrom(s.homeDir); err == nil && !pol.OnboardingCompleted {
-		pol.OnboardingCompleted = true
-		_ = policy.Save(s.homeDir, pol)
+	if pol, err := policy.LoadFrom(s.homeDir); err == nil {
+		changed := false
+		if !pol.OnboardingCompleted {
+			pol.OnboardingCompleted = true
+			changed = true
+		}
+		if !pol.InitialConnectDone {
+			pol.InitialConnectDone = true
+			changed = true
+		}
+		if changed {
+			_ = policy.Save(s.homeDir, pol)
+		}
 	}
 	connectedAgents := s.autoConnectDetectedAgents()
 	s.Broadcast("auth_login_done", map[string]any{
@@ -2749,6 +2944,9 @@ func (s *Server) completeAuthConfig(res authcli.Result) ([]string, error) {
 	})
 	s.notifyStateChanged()
 	s.bringMainWindowToFront("")
+	if !s.skipPersist {
+		s.triggerInitialSyncAsync(s.lifecycleContext())
+	}
 	return connectedAgents, nil
 }
 

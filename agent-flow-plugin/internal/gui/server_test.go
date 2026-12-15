@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"modelreporter/agent-flow/internal/authcli"
 	"modelreporter/agent-flow/internal/autostart"
 	"modelreporter/agent-flow/internal/config"
 	"modelreporter/agent-flow/internal/installer"
@@ -2804,4 +2805,291 @@ func TestSyncScanSingleflightDeduplicatesConcurrentRequests(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestFirstLaunchAutoConnectAndInitial30dSync(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	seedClaudeAndCodex := func(t *testing.T, userHome string) {
+		t.Helper()
+		clRecent := filepath.Join(userHome, ".claude", "projects", "proj-gui", "cl-recent.jsonl")
+		if err := os.MkdirAll(filepath.Dir(clRecent), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(clRecent, []byte(strings.Join([]string{
+			`{"type":"user","sessionId":"cl-recent","cwd":"/work/proj-gui","timestamp":"2026-12-10T10:00:00Z","message":{"content":"Recent Claude"}}`,
+			`{"type":"assistant","timestamp":"2026-12-10T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":40,"output_tokens":10},"content":[{"type":"text","text":"Reply Claude"}]}}`,
+		}, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		clOld := filepath.Join(userHome, ".claude", "projects", "proj-gui", "cl-too-old.jsonl")
+		if err := os.WriteFile(clOld, []byte(strings.Join([]string{
+			`{"type":"user","sessionId":"cl-too-old","cwd":"/work/proj-gui","timestamp":"2026-09-01T10:00:00Z","message":{"content":"Old Claude"}}`,
+			`{"type":"assistant","timestamp":"2026-09-01T10:01:00Z","message":{"model":"claude-sonnet-4","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"Old Reply"}]}}`,
+		}, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		oldMT := now.Add(-60 * 24 * time.Hour)
+		_ = os.Chtimes(clOld, oldMT, oldMT)
+
+		cxPath := filepath.Join(userHome, ".codex", "sessions", "2026", "12", "12", "rollout-cx-recent.jsonl")
+		if err := os.MkdirAll(filepath.Dir(cxPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cxPath, []byte(strings.Join([]string{
+			`{"type":"session_meta","payload":{"id":"cx-recent","cwd":"/work/proj-gui"}}`,
+			`{"type":"event_msg","timestamp":"2026-12-12T10:00:00Z","payload":{"type":"user_message","message":"Recent Codex"}}`,
+			`{"type":"event_msg","timestamp":"2026-12-12T10:00:05Z","payload":{"type":"agent_message","message":"Reply Codex"}}`,
+		}, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	waitCond := func(t *testing.T, timeout time.Duration, cond func() bool, msg string) {
+		t.Helper()
+		deadline := time.Now().Add(timeout)
+		for time.Now().Before(deadline) {
+			if cond() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", msg)
+	}
+
+	t.Run("fresh launch auto-connects tools then syncs 30d history upon login", func(t *testing.T) {
+		homeDir := t.TempDir()
+		userHome := t.TempDir()
+		seedClaudeAndCodex(t, userHome)
+		if _, err := policy.EnsureFrontendInitialized(homeDir); err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		uploadedSessions := map[string]bool{}
+		remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/events/batch" {
+				var req model.BatchRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				for _, ev := range req.Events {
+					uploadedSessions[string(ev.AgentType)+":"+ev.SessionID] = true
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(req.Events)})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer remoteSrv.Close()
+
+		srv, err := NewServer(Options{
+			HomeDir:  homeDir,
+			UserHome: userHome,
+			Tray:     &mockTray{},
+			Now:      nowFn,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := srv.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			cancel()
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer shutCancel()
+			_ = srv.Shutdown(shutCtx)
+		}()
+
+		// 1. Before login: detected tools are auto-connected on first launch, InitialConnectDone=true, no uploads yet.
+		waitCond(t, 5*time.Second, func() bool {
+			p, _ := policy.LoadFrom(homeDir)
+			return p.InitialConnectDone
+		}, "InitialConnectDone=true on startup")
+
+		dtos := srv.doctorDTOs()
+		installed := map[installer.Target]bool{}
+		for _, d := range dtos {
+			installed[d.Target] = d.Installed
+		}
+		if !installed[installer.TargetClaude] || !installed[installer.TargetCodex] {
+			t.Fatalf("expected both claude-code and codex auto-connected on fresh startup, got %+v", dtos)
+		}
+		mu.Lock()
+		beforeCount := len(uploadedSessions)
+		mu.Unlock()
+		if beforeCount != 0 {
+			t.Fatalf("expected 0 uploads while unauthenticated, got %d", beforeCount)
+		}
+
+		// 2. Complete auth -> automatically triggers 30d sync of all tools and records InitialSyncAt.
+		if _, err := srv.completeAuthConfig(authcli.Result{
+			Config: config.Config{
+				ServerURL: remoteSrv.URL,
+				APIKey:    "mr_pat_first_login",
+				Org:       "acme",
+				Employee:  model.Employee{ID: "emp-1", Name: "Alice"},
+			},
+		}); err != nil {
+			t.Fatalf("completeAuthConfig failed: %v", err)
+		}
+
+		waitCond(t, 8*time.Second, func() bool {
+			c, _ := config.LoadFrom(homeDir)
+			st := srv.getInitialSyncStatus()
+			return c.InitialSyncAt != "" && !st.Running && st.Completed
+		}, "initial 30d sync completion after login")
+
+		mu.Lock()
+		gotClaude := uploadedSessions["claude-code:cl-recent"]
+		gotCodex := uploadedSessions["codex:cx-recent"]
+		gotOld := uploadedSessions["claude-code:cl-too-old"]
+		mu.Unlock()
+		if !gotClaude || !gotCodex || gotOld {
+			t.Fatalf("unexpected uploaded sessions after login sync: claude=%v codex=%v old=%v", gotClaude, gotCodex, gotOld)
+		}
+	})
+
+	t.Run("upgrading logged-in user without InitialSyncAt connects enabled tools and syncs once", func(t *testing.T) {
+		homeDir := t.TempDir()
+		userHome := t.TempDir()
+		seedClaudeAndCodex(t, userHome)
+		if err := policy.Save(homeDir, policy.Policy{
+			FrontendEnabled: true,
+			UploadMode:      policy.ModeAuto,
+			DisabledAgents:  []string{"codex"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var uploadCalls atomic.Int32
+		var mu sync.Mutex
+		uploadedSessions := map[string]bool{}
+		remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/events/batch" {
+				uploadCalls.Add(1)
+				var req model.BatchRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				mu.Lock()
+				for _, ev := range req.Events {
+					uploadedSessions[string(ev.AgentType)+":"+ev.SessionID] = true
+				}
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"accepted": len(req.Events)})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer remoteSrv.Close()
+
+		if err := config.Save(homeDir, config.Config{
+			ServerURL: remoteSrv.URL,
+			APIKey:    "mr_pat_upgrade_user",
+			Org:       "acme",
+			Employee:  model.Employee{ID: "emp-2", Name: "Bob"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Launch 1: already logged in, InitialSyncAt == "" -> connects claude (not disabled codex) and uploads cl-recent.
+		srv1, err := NewServer(Options{HomeDir: homeDir, UserHome: userHome, Tray: &mockTray{}, Now: nowFn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx1, cancel1 := context.WithCancel(context.Background())
+		if err := srv1.Start(ctx1); err != nil {
+			t.Fatal(err)
+		}
+		waitCond(t, 8*time.Second, func() bool {
+			c, _ := config.LoadFrom(homeDir)
+			st := srv1.getInitialSyncStatus()
+			return c.InitialSyncAt != "" && !st.Running && st.Completed
+		}, "upgrade user initial 30d sync")
+		cancel1()
+		shutCtx1, shutCancel1 := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = srv1.Shutdown(shutCtx1)
+		shutCancel1()
+
+		mu.Lock()
+		if !uploadedSessions["claude-code:cl-recent"] || uploadedSessions["codex:cx-recent"] {
+			mu.Unlock()
+			t.Fatalf("expected only claude-code uploaded (codex disabled), got %+v", uploadedSessions)
+		}
+		mu.Unlock()
+
+		// Launch 2: InitialSyncAt is already set -> must NOT re-trigger initial sync.
+		callsBeforeSecond := uploadCalls.Load()
+		srv2, err := NewServer(Options{HomeDir: homeDir, UserHome: userHome, Tray: &mockTray{}, Now: nowFn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		if err := srv2.Start(ctx2); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(150 * time.Millisecond)
+		cancel2()
+		shutCtx2, shutCancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = srv2.Shutdown(shutCtx2)
+		shutCancel2()
+
+		if uploadCalls.Load() != callsBeforeSecond {
+			t.Fatalf("expected no uploads on subsequent restart with InitialSyncAt set, got before=%d after=%d", callsBeforeSecond, uploadCalls.Load())
+		}
+	})
+
+	t.Run("manual upload mode skips initial auto-sync", func(t *testing.T) {
+		homeDir := t.TempDir()
+		userHome := t.TempDir()
+		seedClaudeAndCodex(t, userHome)
+		if err := policy.Save(homeDir, policy.Policy{
+			FrontendEnabled: true,
+			UploadMode:      policy.ModeManual,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var uploadCalls atomic.Int32
+		remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/events/batch" {
+				uploadCalls.Add(1)
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer remoteSrv.Close()
+
+		if err := config.Save(homeDir, config.Config{
+			ServerURL: remoteSrv.URL,
+			APIKey:    "mr_pat_manual_mode",
+			Employee:  model.Employee{ID: "emp-3"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		srv, err := NewServer(Options{HomeDir: homeDir, UserHome: userHome, Tray: &mockTray{}, Now: nowFn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := srv.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		waitCond(t, 5*time.Second, func() bool {
+			p, _ := policy.LoadFrom(homeDir)
+			return p.InitialConnectDone
+		}, "InitialConnectDone in manual mode")
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = srv.Shutdown(shutCtx)
+		shutCancel()
+
+		c, _ := config.LoadFrom(homeDir)
+		if uploadCalls.Load() != 0 || c.InitialSyncAt != "" {
+			t.Fatalf("expected manual mode to skip initial auto-sync, uploads=%d initialSyncAt=%q", uploadCalls.Load(), c.InitialSyncAt)
+		}
+	})
 }
