@@ -7,9 +7,12 @@ import {
   RESTART_EXIT_CODE,
   atomicSymlink,
   compareSemver,
+  getLauncherPidPath,
   readPackageVersion,
   readSymlinkTarget,
   readUpgradeState,
+  removeLauncherPid,
+  writeLauncherPid,
   writeUpgradeState
 } from './upgrade.js';
 
@@ -185,6 +188,21 @@ export async function startLauncher(options = {}) {
   const previousLink = path.join(releasesDir, 'previous');
 
   bootstrapReleaseSymlink({ appRoot, releasesDir, entryRelPath });
+
+  const managePidFile =
+    options.writePidFile !== undefined
+      ? Boolean(options.writePidFile)
+      : options.installSignalHandlers !== false;
+  const pidFilePath = getLauncherPidPath(releasesDir);
+  const cleanupPidFile = () => {
+    if (managePidFile) {
+      removeLauncherPid(releasesDir, process.pid);
+    }
+  };
+  if (managePidFile) {
+    writeLauncherPid(releasesDir, { pid: process.pid, healthUrl });
+    process.once('exit', cleanupPidFile);
+  }
 
   let currentChild = null;
   let shuttingDown = false;
@@ -373,11 +391,7 @@ export async function startLauncher(options = {}) {
   const onSigHup = () => {
     if (shuttingDown || !currentChild) return;
     pendingSighupRestart = true;
-    try {
-      currentChild.kill('SIGTERM');
-    } catch {
-      // Ignore kill error
-    }
+    void terminateChild(currentChild, 3000);
   };
 
   if (options.installSignalHandlers !== false) {
@@ -390,13 +404,18 @@ export async function startLauncher(options = {}) {
     if (stopPromise) return stopPromise;
     shuttingDown = true;
     stopPromise = (async () => {
-      if (options.installSignalHandlers !== false) {
-        process.off('SIGINT', onSigInt);
-        process.off('SIGTERM', onSigTerm);
-        process.off('SIGHUP', onSigHup);
+      try {
+        if (options.installSignalHandlers !== false) {
+          process.off('SIGINT', onSigInt);
+          process.off('SIGTERM', onSigTerm);
+          process.off('SIGHUP', onSigHup);
+        }
+        process.off('exit', cleanupPidFile);
+        await terminateChild(currentChild, 4000);
+        currentChild = null;
+      } finally {
+        cleanupPidFile();
       }
-      await terminateChild(currentChild, 4000);
-      currentChild = null;
     })();
     return stopPromise;
   }
@@ -406,6 +425,7 @@ export async function startLauncher(options = {}) {
   return {
     appRoot,
     releasesDir,
+    pidFilePath,
     healthUrl,
     getActiveDir: resolveActiveDir,
     getChild: () => currentChild,

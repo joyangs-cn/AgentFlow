@@ -42,6 +42,7 @@ export function startServer(overrides = {}) {
         adminInit,
         url: `http://${boundHost}:${boundPort}`,
         async stop() {
+          server.closeIdleConnections?.();
           await new Promise((res) => server.close(res));
           repo.close();
         }

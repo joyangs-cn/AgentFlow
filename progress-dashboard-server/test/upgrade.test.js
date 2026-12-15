@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -17,7 +18,9 @@ import {
   createTarBuffer,
   createTarGzBuffer,
   extractTarGzSafe,
-  inspectTarGzBundle
+  inspectTarGzBundle,
+  readLauncherPid,
+  sha256Buffer
 } from '../src/upgrade.js';
 
 function createTempDir(prefix) {
@@ -909,6 +912,205 @@ test('build-server-bundle.js packages real progress-dashboard-server tree and bo
     assert.equal(fs.realpathSync(path.join(relDir, 'current')), fs.realpathSync(appRoot));
     assert.equal(fs.realpathSync(path.join(relDir, 'previous')), fs.realpathSync(oldHotDir));
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('runUpgradeCli (npm run update) upgrades, signals running launcher via SIGHUP, verifies health, and supports rollback', async (t) => {
+  if (process.platform === 'win32') {
+    t.skip('SIGHUP reload is POSIX-only');
+    return;
+  }
+
+  const tmp = createTempDir('af-cli-update-e2e-');
+  const appRoot = path.join(tmp, 'app-v21');
+  const v22Src = path.join(tmp, 'src-v22');
+  const releasesDir = path.join(tmp, 'data', 'releases');
+  const backupsDir = path.join(tmp, 'data', 'backups');
+  const downloadsDir = path.join(tmp, 'downloads');
+  const dbPath = path.join(tmp, 'data', 'model-reporter.db');
+  const port = await getFreePort();
+
+  const makeMockServer = (ver) => `
+import http from 'node:http';
+const port = Number(process.env.PORT);
+const host = process.env.HOST || '127.0.0.1';
+const srv = http.createServer((req, res) => {
+  if (req.url === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, status: 'ok', version: ${JSON.stringify(ver)} }));
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+srv.listen(port, host);
+const shutdown = () => {
+  srv.closeIdleConnections?.();
+  srv.close(() => process.exit(0));
+};
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+`;
+
+  writeMinimalServerTree(appRoot, { version: '0.2.21', serverJsBody: makeMockServer('0.2.21') });
+  writeMinimalServerTree(v22Src, { version: '0.2.22', serverJsBody: makeMockServer('0.2.22') });
+  fs.mkdirSync(downloadsDir, { recursive: true });
+
+  const bundle22 = createServerBundleTarGz({
+    rootDir: v22Src,
+    version: '0.2.22',
+    releaseNotes: 'test CLI update'
+  });
+  const linuxClientBytes = Buffer.from('mock-linux-client-0.2.22');
+
+  const upstream = http.createServer((req, res) => {
+    if (req.url === '/api/server-release/manifest.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '0.2.22',
+          bundle_filename: 'agentflow-server-v0.2.22.tar.gz',
+          bundle_url: '/api/server-release/bundle/agentflow-server-v0.2.22.tar.gz',
+          bundle_size: bundle22.tarGzBuffer.length,
+          bundle_sha256: sha256Buffer(bundle22.tarGzBuffer),
+          min_node_version: '22.0.0',
+          requires_container_rebuild: false
+        })
+      );
+      return;
+    }
+    if (req.url === '/api/server-release/bundle/agentflow-server-v0.2.22.tar.gz') {
+      res.writeHead(200, { 'Content-Type': 'application/gzip' });
+      res.end(bundle22.tarGzBuffer);
+      return;
+    }
+    if (req.url === '/downloads/manifest.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '0.2.22',
+          binaries: {
+            'linux-amd64': {
+              filename: 'agent-flow-linux-amd64',
+              size: linuxClientBytes.length,
+              sha256: sha256Buffer(linuxClientBytes),
+              url: '/downloads/agent-flow-linux-amd64'
+            }
+          }
+        })
+      );
+      return;
+    }
+    if (req.url === '/downloads/agent-flow-linux-amd64') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(linuxClientBytes);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamUrl = `http://127.0.0.1:${upstream.address().port}`;
+
+  const launcherChild = spawn(process.execPath, ['--no-warnings', path.join(PACKAGE_ROOT, 'src', 'launcher.js')], {
+    cwd: appRoot,
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      DB_PATH: dbPath,
+      ARTIFACTS_DIR: path.join(tmp, 'data', 'artifacts'),
+      DOWNLOADS_DIR: downloadsDir,
+      SERVER_RELEASES_DIR: releasesDir,
+      SERVER_BACKUPS_DIR: backupsDir,
+      AGENTFLOW_APP_ROOT: appRoot,
+      UPGRADE_HEALTH_TIMEOUT_MS: '5000'
+    },
+    stdio: 'ignore'
+  });
+
+  try {
+    const deadline = Date.now() + 8000;
+    let initialHealth = null;
+    while (Date.now() < deadline) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+        if (res.ok) {
+          initialHealth = await res.json();
+          break;
+        }
+      } catch {
+        // Wait for launcher child startup
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(initialHealth && initialHealth.version === '0.2.21');
+
+    const pidInfo = readLauncherPid(releasesDir);
+    assert.ok(pidInfo);
+    assert.equal(pidInfo.pid, launcherChild.pid);
+    assert.equal(pidInfo.health_url, `http://127.0.0.1:${port}/api/health`);
+
+    const cliCfg = {
+      dbPath,
+      downloadsDir,
+      serverReleasesDir: releasesDir,
+      serverBackupsDir: backupsDir,
+      upgradeHealthTimeoutMs: 5000,
+      packageRoot: appRoot
+    };
+
+    const upRes = await runUpgradeCli(['apply', '--source', upstreamUrl], cliCfg);
+    assert.equal(upRes.upgraded, true);
+    assert.equal(upRes.from_version, '0.2.21');
+    assert.equal(upRes.to_version, '0.2.22');
+    assert.equal(upRes.downloads_synced, true);
+    assert.equal(upRes.launcher_reload?.signaled, true);
+    assert.equal(upRes.launcher_reload?.pid, launcherChild.pid);
+    assert.equal(upRes.reload_verified, true);
+    assert.equal(upRes.running_version, '0.2.22');
+    assert.equal(
+      fs.readFileSync(path.join(downloadsDir, 'agent-flow-linux-amd64'), 'utf8'),
+      'mock-linux-client-0.2.22'
+    );
+
+    const secondRes = await runUpgradeCli(['apply', '--source', upstreamUrl], cliCfg);
+    assert.equal(secondRes.upgraded, false);
+    assert.equal(secondRes.from_version, '0.2.22');
+
+    const rbRes = await runUpgradeCli(['rollback'], cliCfg);
+    assert.equal(rbRes.rolled_back, true);
+    assert.equal(rbRes.from_version, '0.2.22');
+    assert.equal(rbRes.to_version, '0.2.21');
+    assert.equal(rbRes.launcher_reload?.signaled, true);
+    assert.equal(rbRes.reload_verified, true);
+    assert.equal(rbRes.running_version, '0.2.21');
+  } finally {
+    const exitPromise = new Promise((resolve) => {
+      if (launcherChild.exitCode !== null || launcherChild.signalCode !== null) {
+        resolve();
+        return;
+      }
+      launcherChild.once('exit', resolve);
+      try {
+        launcherChild.kill('SIGTERM');
+      } catch {
+        resolve();
+      }
+      setTimeout(() => {
+        if (launcherChild.exitCode === null && launcherChild.signalCode === null) {
+          try {
+            launcherChild.kill('SIGKILL');
+          } catch {}
+        }
+        resolve();
+      }, 3000);
+    });
+    await exitPromise;
+    assert.equal(readLauncherPid(releasesDir), null);
+    await new Promise((resolve) => upstream.close(resolve));
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

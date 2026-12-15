@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node --no-warnings src/server.js",
     "launcher": "node --no-warnings src/launcher.js",
+    "update": "node --no-warnings scripts/upgrade-server.js apply",
     "upgrade": "node --no-warnings scripts/upgrade-server.js",
     "bundle": "node --no-warnings scripts/build-server-bundle.js",
     "seed": "node --no-warnings scripts/seed-demo.js",

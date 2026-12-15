@@ -6,8 +6,12 @@ import {
   applyBundleBuffer,
   applyRemoteUpgrade,
   checkRemoteUpgrade,
+  getActiveReleaseDir,
   getUpgradeStatus,
-  rollbackUpgrade
+  readPackageVersion,
+  rollbackUpgrade,
+  signalLauncherReload,
+  waitForReloadedVersion
 } from '../src/upgrade.js';
 
 function printHelp() {
@@ -15,15 +19,16 @@ function printHelp() {
 
 Usage:
   node scripts/upgrade-server.js <command> [options]
+  npm run update [-- [options]]           (alias for apply)
 
 Commands:
   status                                  Show current release, backup, and upgrade status
   check [--source <url>]                  Check remote server release manifest
-  apply [--source <url>] [--no-sync-downloads] [--force]
-                                          Download & apply upgrade from upstream
-  upload --file <path> [--sha256 <hex>] [--sync-downloads] [--source <url>] [--force]
-                                          Apply a local .tar.gz server bundle
-  rollback                                Roll back current symlink to previous release
+  apply [--source <url>] [--no-sync-downloads] [--force] [--no-restart] [--no-wait]
+                                          Download, apply upgrade, and reload launcher if running
+  upload --file <path> [--sha256 <hex>] [--sync-downloads] [--source <url>] [--force] [--no-restart] [--no-wait]
+                                          Apply a local .tar.gz server bundle and reload launcher if running
+  rollback [--no-restart] [--no-wait]     Roll back current symlink to previous release and reload launcher
 `);
 }
 
@@ -36,7 +41,9 @@ function parseCliArgs(argv) {
     file: '',
     sha256: '',
     syncDownloads: undefined,
-    force: false
+    force: false,
+    noRestart: false,
+    noWait: false
   };
 
   for (let i = 0; i < args.length; i += 1) {
@@ -55,6 +62,10 @@ function parseCliArgs(argv) {
       flags.syncDownloads = false;
     } else if (arg === '--force') {
       flags.force = true;
+    } else if (arg === '--no-restart') {
+      flags.noRestart = true;
+    } else if (arg === '--no-wait') {
+      flags.noWait = true;
     } else {
       throw new Error(`Unknown or incomplete option: ${arg}`);
     }
@@ -79,6 +90,38 @@ async function openBackupRepoIfAvailable(config) {
   }
 }
 
+async function maybeReloadLauncher(result, config, flags, actionLabel) {
+  if (!result || flags.noRestart || (!result.upgraded && !result.rolled_back)) {
+    return result;
+  }
+
+  const reload = signalLauncherReload(config.serverReleasesDir);
+  result.launcher_reload = reload;
+  if (!reload.signaled) {
+    result.restarting = false;
+    result.message = `已切换软链至 v${result.to_version}，但未检测到运行中的 launcher 进程（${reload.reason}）；请使用 npm run launcher 启动或手动重启服务进程`;
+    return result;
+  }
+
+  result.restarting = true;
+  if (!flags.noWait && reload.health_url) {
+    const health = await waitForReloadedVersion(
+      reload.health_url,
+      result.to_version,
+      config.upgradeHealthTimeoutMs
+    );
+    result.reload_verified = health.verified;
+    result.running_version = health.version;
+    result.message = health.verified
+      ? `已${actionLabel}并自动重载 launcher 生效，当前运行版本 v${health.version || result.to_version}`
+      : `已${actionLabel}并向 launcher (PID ${reload.pid}) 发送 SIGHUP 重载信号，但等待健康检查超时，请检查 launcher 日志`;
+    return result;
+  }
+
+  result.message = `已${actionLabel}并向 launcher (PID ${reload.pid}) 发送 SIGHUP 重载信号`;
+  return result;
+}
+
 export async function runUpgradeCli(argv = process.argv.slice(2), configOverrides = {}) {
   const { command, flags } = parseCliArgs(argv);
   if (flags.help || !command) {
@@ -86,7 +129,13 @@ export async function runUpgradeCli(argv = process.argv.slice(2), configOverride
     return null;
   }
 
-  const config = loadConfig(configOverrides);
+  let config = loadConfig(configOverrides);
+  if (configOverrides.version === undefined) {
+    const activeVer = readPackageVersion(getActiveReleaseDir(config));
+    if (activeVer) {
+      config = { ...config, version: activeVer };
+    }
+  }
 
   if (command === 'status') {
     return getUpgradeStatus(config);
@@ -98,8 +147,9 @@ export async function runUpgradeCli(argv = process.argv.slice(2), configOverride
 
   if (command === 'apply') {
     const repo = await openBackupRepoIfAvailable(config);
+    let result;
     try {
-      return await applyRemoteUpgrade({
+      result = await applyRemoteUpgrade({
         config,
         repo,
         sourceUrl: flags.source,
@@ -109,6 +159,7 @@ export async function runUpgradeCli(argv = process.argv.slice(2), configOverride
     } finally {
       repo?.close?.();
     }
+    return maybeReloadLauncher(result, config, flags, '升级');
   }
 
   if (command === 'upload') {
@@ -118,8 +169,9 @@ export async function runUpgradeCli(argv = process.argv.slice(2), configOverride
     const bundlePath = path.resolve(flags.file);
     const bundleBuffer = fs.readFileSync(bundlePath);
     const repo = await openBackupRepoIfAvailable(config);
+    let result;
     try {
-      return await applyBundleBuffer({
+      result = await applyBundleBuffer({
         config,
         repo,
         bundleBuffer,
@@ -132,10 +184,12 @@ export async function runUpgradeCli(argv = process.argv.slice(2), configOverride
     } finally {
       repo?.close?.();
     }
+    return maybeReloadLauncher(result, config, flags, '升级');
   }
 
   if (command === 'rollback') {
-    return rollbackUpgrade({ config });
+    const result = rollbackUpgrade({ config });
+    return maybeReloadLauncher(result, config, flags, '回滚');
   }
 
   throw new Error(`Unknown command: ${command}`);

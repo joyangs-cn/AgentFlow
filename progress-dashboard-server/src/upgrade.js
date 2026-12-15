@@ -8,6 +8,7 @@ export const MAX_SERVER_BUNDLE_BYTES = 64 * 1024 * 1024;
 export const MAX_UNCOMPRESSED_TAR_BYTES = 256 * 1024 * 1024;
 export const RESTART_EXIT_CODE = 75;
 export const UPGRADE_STATE_FILENAME = 'upgrade-state.json';
+export const LAUNCHER_PID_FILENAME = 'launcher.pid';
 export const SERVER_BUNDLE_META_FILENAME = 'server-bundle.json';
 export const SERVER_MANIFEST_FILENAME = 'server-manifest.json';
 
@@ -1482,4 +1483,129 @@ export function rollbackUpgrade({ config }) {
   } finally {
     upgradeInProgress = false;
   }
+}
+
+export function getLauncherPidPath(releasesDir) {
+  return path.join(path.resolve(releasesDir), LAUNCHER_PID_FILENAME);
+}
+
+export function writeLauncherPid(releasesDir, { pid = process.pid, healthUrl = '' } = {}) {
+  const resolvedDir = path.resolve(releasesDir);
+  fs.mkdirSync(resolvedDir, { recursive: true });
+  const payload = {
+    pid: Number(pid),
+    health_url: String(healthUrl || ''),
+    started_at: new Date().toISOString()
+  };
+  atomicWriteFile(getLauncherPidPath(resolvedDir), JSON.stringify(payload, null, 2) + '\n', 0o644);
+}
+
+export function readLauncherPid(releasesDir) {
+  const pidPath = getLauncherPidPath(releasesDir);
+  let raw;
+  try {
+    raw = fs.readFileSync(pidPath, 'utf8').trim();
+  } catch {
+    return null;
+  }
+  if (!raw) return null;
+
+  try {
+    const parsed = JSON.parse(raw);
+    const pid = Number(parsed?.pid);
+    if (Number.isInteger(pid) && pid > 0) {
+      return {
+        pid,
+        health_url: String(parsed?.health_url || ''),
+        started_at: String(parsed?.started_at || '')
+      };
+    }
+  } catch {
+    const pid = Number(raw);
+    if (Number.isInteger(pid) && pid > 0) {
+      return { pid, health_url: '', started_at: '' };
+    }
+  }
+  return null;
+}
+
+export function removeLauncherPid(releasesDir, expectedPid = process.pid) {
+  const pidPath = getLauncherPidPath(releasesDir);
+  if (expectedPid !== null && expectedPid !== undefined) {
+    const existing = readLauncherPid(releasesDir);
+    if (!existing || existing.pid !== expectedPid) {
+      return;
+    }
+  }
+  try {
+    fs.rmSync(pidPath, { force: true });
+  } catch {
+    // Ignore PID cleanup errors
+  }
+}
+
+export function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+export function signalLauncherReload(releasesDir) {
+  const info = readLauncherPid(releasesDir);
+  if (!info) {
+    return { signaled: false, reason: 'pid_not_found', pid: null, health_url: '' };
+  }
+  if (!isProcessAlive(info.pid)) {
+    removeLauncherPid(releasesDir, info.pid);
+    return { signaled: false, reason: 'launcher_not_running', pid: info.pid, health_url: info.health_url };
+  }
+  if (process.platform === 'win32') {
+    return {
+      signaled: false,
+      reason: 'signal_unsupported_on_platform',
+      pid: info.pid,
+      health_url: info.health_url
+    };
+  }
+  process.kill(info.pid, 'SIGHUP');
+  return { signaled: true, reason: 'sighup_sent', pid: info.pid, health_url: info.health_url };
+}
+
+export async function waitForReloadedVersion(healthUrl, expectedVersion, timeoutMs = 15000) {
+  const target = normalizeVersion(expectedVersion);
+  if (!healthUrl || !target) {
+    return { verified: false, version: '' };
+  }
+  const deadline = Date.now() + Math.max(500, Number(timeoutMs) || 15000);
+  let lastVersion = '';
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetchWithTimeout(
+        healthUrl,
+        { headers: { Accept: 'application/json' } },
+        2000
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && (data.ok === true || data.status === 'ok')) {
+          lastVersion = normalizeVersion(data.version || '');
+          if (lastVersion === target) {
+            return { verified: true, version: lastVersion };
+          }
+        }
+      }
+    } catch {
+      // Child process is still restarting; keep polling until deadline.
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((r) => setTimeout(r, Math.min(250, remaining)));
+  }
+  return { verified: false, version: lastVersion };
 }
