@@ -299,8 +299,8 @@ const STATIC_DICT = {
     en: 'Launch at Login: <strong style="color:#059669;">Enabled</strong>'
   },
   'showcase.set.bot2Html': {
-    zh: '版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.29</strong> · 检查更新',
-    en: 'Version: <strong class="lp-mono-inline" data-lp-version>v0.2.29</strong> · Check Updates'
+    zh: '版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.30</strong> · 检查更新',
+    en: 'Version: <strong class="lp-mono-inline" data-lp-version>v0.2.30</strong> · Check Updates'
   },
   'showcase.set.bot3': { zh: '退出客户端', en: 'Quit Client' },
   'showcase.set.swClaude': { zh: '切换 Claude Code 连接', en: 'Toggle Claude Code hook' },

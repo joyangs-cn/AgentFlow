@@ -2,6 +2,34 @@ import { getCurrentLang } from './i18n.js';
 
 export const RELEASE_NOTES = [
   {
+    version: '0.2.30',
+    date: '2026-12-16',
+    tag: 'v0.2.30',
+    summary: '全端支持中英双语（zh-CN / en）与桌面 OS/浏览器环境自动语言适配',
+    summary_en:
+      'Full bilingual (zh-CN / en) support with automatic desktop OS and browser locale detection across web, server, client, tray, and docs',
+    highlights: [
+      {
+        type: 'feat',
+        text: '自动检测运行环境语言：Web 端基于 URL 参数 / localStorage / navigator.languages，桌面端依次读取 --lang、MODEL_REPORTER_LANG、POSIX 环境变量与 macOS / Windows / Linux 系统语言设置',
+        text_en:
+          'Automatic locale detection across Web (URL param, localStorage, navigator.languages) and Desktop (--lang, MODEL_REPORTER_LANG, POSIX locale vars, and native macOS / Windows / Linux OS APIs)'
+      },
+      {
+        type: 'feat',
+        text: '首页落地页、只读外链分享页、团队工作台、桌面端工作台/悬浮同意窗、系统托盘、macOS 菜单栏与 CLI（支持 --lang）全面提供中英双语实时切换与偏好持久化',
+        text_en:
+          'Live bilingual switching and preference persistence across Landing Page, Public Share links, Team Workspace, Desktop App & Consent popup, System Tray, macOS menu bar app, and CLI (--lang)'
+      },
+      {
+        type: 'ux',
+        text: '服务端 REST / MCP 接口按请求语言返回本地化提示、更新日志与权限范围标签，并补齐中英双语 README 与适配器文档',
+        text_en:
+          'Server REST & MCP APIs return localized errors, release notes, and RBAC scope labels per request, paired with bilingual READMEs and adapter guides'
+      }
+    ]
+  },
+  {
     version: '0.2.29',
     date: '2026-12-15',
     tag: 'v0.2.29',
@@ -561,7 +589,7 @@ export function getReleaseNotesPayload(latestVersion, lang = getCurrentLang()) {
       : []
   }));
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.29',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.30',
     releases
   };
 }

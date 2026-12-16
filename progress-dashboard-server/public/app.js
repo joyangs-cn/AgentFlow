@@ -9,7 +9,7 @@ import {
   translateWorkSummary,
   applyDomI18n,
   onLangChange
-} from "/i18n.js?v=0.2.29";
+} from "/i18n.js?v=0.2.30";
 
 const AGENT_META = {
   "claude-code": { label: "Claude Code", color: "#ea580c", cls: "agent-claude-code" },

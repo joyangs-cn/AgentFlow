@@ -883,7 +883,7 @@ test('build-server-bundle.js packages real progress-dashboard-server tree and bo
       rootDir: PACKAGE_ROOT,
       outDir
     });
-    assert.equal(res.manifest.version, '0.2.29');
+    assert.equal(res.manifest.version, '0.2.30');
     assert.equal(res.manifest.min_node_version, '22.0.0');
     assert.ok(fs.existsSync(res.bundlePath));
     assert.ok(fs.existsSync(res.manifestPath));
