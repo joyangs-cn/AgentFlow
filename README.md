@@ -9,6 +9,10 @@
 
 [English](./README.en.md) | **简体中文**
 
+<p align="center">
+  <img src="./docs/assets/agentflow-banner.png" alt="AgentFlow — Zero-Dependency AI Coding Context Collaboration Platform" width="100%" />
+</p>
+
 **AgentFlow** 是一个零外部依赖、跨 5 大 AI 编程智能体的团队级 AI 上下文协作与分享平台。它由桌面客户端与本地引擎 [`agent-flow-plugin`](./agent-flow-plugin/README.zh-CN.md)（纯 Go 标准库）以及团队协作服务端 [`progress-dashboard-server`](./progress-dashboard-server/README.md)（Node.js 22 + 内置 `node:sqlite`）组成，支持 **Claude Code**、**Codex**、**Antigravity**、**WorkBuddy / CodeBuddy** 与 **Cursor**，主打免登录只读分享外链、跨角色 AI 接力与按项目自主掌控的隐私边界。
 
 ## 系统架构

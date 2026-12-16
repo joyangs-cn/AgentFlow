@@ -2838,7 +2838,7 @@ func normalizeServerURL(raw string) (string, error) {
 	if trimmed == "" {
 		return "", nil
 	}
-	invalidErr := errors.New(i18n.Pick("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）", "Invalid server URL. Please start with http:// or https:// (e.g. http://10.226.20.229:8787)."))
+	invalidErr := errors.New(i18n.Pick("服务地址格式无效，请以 http:// 或 https:// 开头（例如 https://agentflow.example.com）", "Invalid server URL. Please start with http:// or https:// (e.g. https://agentflow.example.com)."))
 	if strings.ContainsAny(trimmed, " \t\r\n") {
 		return "", invalidErr
 	}

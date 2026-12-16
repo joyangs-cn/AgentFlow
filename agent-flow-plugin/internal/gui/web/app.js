@@ -1551,7 +1551,7 @@
     const raw = String(inputEl?.value || '').trim();
     if (!resetDefault) {
       if (!raw) {
-        const msg = I18N.tr('请输入远端服务地址（例如 http://10.226.20.229:8787）', 'Enter a remote server URL (e.g. http://10.226.20.229:8787)');
+        const msg = I18N.tr('请输入远端服务地址（例如 https://agentflow.example.com）', 'Enter a remote server URL (e.g. https://agentflow.example.com)');
         setServerUrlHint(hintEl, msg, 'error');
         showToast(I18N.tr('请输入远端服务地址', 'Please enter a server URL'), 'error');
         return;
