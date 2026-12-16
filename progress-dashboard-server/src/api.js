@@ -11,6 +11,7 @@ import {
   parseCookies
 } from './auth.js';
 import { createMcpHandler } from './mcp.js';
+import { resolveRequestLang, runWithLang, tr } from './i18n.js';
 import { enrichUserRecord, normalizeRole } from './rbac.js';
 import { getReleaseNotesPayload } from './release-notes.js';
 import {
@@ -42,7 +43,7 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, Authorization, X-API-Key, Mcp-Session-Id, X-Expected-SHA256, X-Artifact-Filename, X-Artifact-Mime-Type, X-Artifact-Stage, X-Artifact-Note, X-Artifact-Round-Number',
+    'Content-Type, Authorization, X-API-Key, Mcp-Session-Id, X-Expected-SHA256, X-Artifact-Filename, X-Artifact-Mime-Type, X-Artifact-Stage, X-Artifact-Note, X-Artifact-Round-Number, X-AgentFlow-Lang, Accept-Language',
   'Access-Control-Expose-Headers': 'Mcp-Session-Id'
 };
 
@@ -72,19 +73,19 @@ async function parseArtifactUpload(req, sp, config) {
     const body = await readJsonBody(req, Math.ceil(MAX_ARTIFACT_BYTES * 1.45));
     const fileName = String(body?.file_name ?? body?.filename ?? '').trim();
     if (!fileName) {
-      const err = new Error('file_name 不能为空');
+      const err = new Error(tr('file_name 不能为空', 'file_name cannot be empty'));
       err.statusCode = 400;
       throw err;
     }
     const b64 = String(body?.content_base64 ?? '').trim();
     if (!b64) {
-      const err = new Error('content_base64 不能为空');
+      const err = new Error(tr('content_base64 不能为空', 'content_base64 cannot be empty'));
       err.statusCode = 400;
       throw err;
     }
     const buf = Buffer.from(b64, 'base64');
     if (buf.length === 0) {
-      const err = new Error('附件内容不能为空');
+      const err = new Error(tr('附件内容不能为空', 'Artifact content cannot be empty'));
       err.statusCode = 400;
       throw err;
     }
@@ -182,7 +183,7 @@ async function parseArtifactUpload(req, sp, config) {
     } catch {
       // Ignore temp file cleanup error
     }
-    const err = new Error('附件内容不能为空');
+    const err = new Error(tr('附件内容不能为空', 'Artifact content cannot be empty'));
     err.statusCode = 400;
     throw err;
   }
@@ -205,7 +206,7 @@ function sendArtifactDownload(req, res, filePath, artifact, inlineRequested = fa
   try {
     stat = fs.statSync(filePath);
   } catch {
-    return sendJson(res, 404, { error: '附件文件不存在' });
+    return sendJson(res, 404, { error: tr('附件文件不存在', 'Artifact file does not exist') });
   }
   const baseMime =
     String(artifact?.mime_type || 'application/octet-stream')
@@ -378,6 +379,8 @@ function resolveShareMcpPrompts(payload, req, config) {
     text
       .replaceAll('<AgentFlow 服务地址>/mcp', mcpUrl)
       .replaceAll('<AgentFlow 服务地址>', baseUrl)
+      .replaceAll('<AgentFlow Server URL>/mcp', mcpUrl)
+      .replaceAll('<AgentFlow Server URL>', baseUrl)
       .replaceAll('<AgentReporter 服务地址>/mcp', mcpUrl)
       .replaceAll('<AgentReporter 服务地址>', baseUrl);
   const patchArtifact = (art) => {
@@ -472,7 +475,7 @@ function buildMcpConfigPayload(req, config) {
     clients: {
       'claude-code': {
         name: 'Claude Code',
-        config_file: '~/.claude.json 或项目根目录 .mcp.json',
+        config_file: tr('~/.claude.json 或项目根目录 .mcp.json', '~/.claude.json or project root .mcp.json'),
         http: {
           mcpServers: {
             'agent-flow': httpConfig
@@ -521,7 +524,7 @@ function buildMcpConfigPayload(req, config) {
           '[mcp_servers.agent-flow]',
           `url = "${mcpUrl}"`,
           '',
-          '# 或使用本地 stdio 模式:',
+          tr('# 或使用本地 stdio 模式:', '# Or use local stdio mode:'),
           '# [mcp_servers.agent-flow]',
           '# command = "node"',
           `# args = ["--no-warnings", "${stdioScriptPath}"]`
@@ -559,14 +562,24 @@ function buildMcpConfigPayload(req, config) {
         }
       }
     },
-    sample_prompts: [
-      '帮我查一下订单中心项目最近推进到哪一步了？主要改了哪些文件？',
-      '张伟最近在干啥？主要在用哪些 AI 工具和模型？',
-      '过去 7 天团队整体 Token 消耗、费用估算和各智能体占比怎么样？',
-      '帮我查看当前我权限范围内的组织架构树和各部门成员分布。',
-      '查看同事分享给我的会话，读取最新那条并总结关键结论形成记忆',
-      '把我最近在订单中心完成的会话分享给设计部同事，并附上交接说明'
-    ]
+    sample_prompts: tr(
+      [
+        '帮我查一下订单中心项目最近推进到哪一步了？主要改了哪些文件？',
+        '张伟最近在干啥？主要在用哪些 AI 工具和模型？',
+        '过去 7 天团队整体 Token 消耗、费用估算和各智能体占比怎么样？',
+        '帮我查看当前我权限范围内的组织架构树和各部门成员分布。',
+        '查看同事分享给我的会话，读取最新那条并总结关键结论形成记忆',
+        '把我最近在订单中心完成的会话分享给设计部同事，并附上交接说明'
+      ],
+      [
+        'Check the recent progress of the order-center project and list the main files modified.',
+        'What has Alice been working on recently, and which AI agents and models is she using?',
+        'Summarize our team token usage, estimated cost, and agent breakdown over the last 7 days.',
+        'Show the organization tree and member distribution within my permission scope.',
+        'List sessions shared with me by colleagues, read the latest one, and summarize key takeaways.',
+        'Share my recent order-center session with the Design team along with handoff notes.'
+      ]
+    )
   };
 }
 
@@ -981,7 +994,7 @@ export function createApiHandler({ config, repo }) {
         user: enrichUserRecord({
           id: 0,
           username: 'api-key',
-          display_name: 'API Key 超级管理员',
+          display_name: tr('API Key 超级管理员', 'API Key Super Admin'),
           role: 'super_admin',
           enterprise_id: null,
           department_id: null,
@@ -1073,6 +1086,14 @@ export function createApiHandler({ config, repo }) {
   }
 
   return async function handleRequest(req, res) {
+    let parsedUrl = null;
+    try {
+      parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    } catch {
+      parsedUrl = null;
+    }
+    const reqLang = resolveRequestLang(req, parsedUrl);
+    return runWithLang(reqLang, async () => {
     try {
       res._acceptsGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
       const method = (req.method || 'GET').toUpperCase();
@@ -1080,7 +1101,7 @@ export function createApiHandler({ config, repo }) {
         return sendEmpty(res, 204);
       }
 
-      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      const url = parsedUrl || new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       const pathname = url.pathname;
       const sp = url.searchParams;
 
@@ -1140,7 +1161,9 @@ export function createApiHandler({ config, repo }) {
           return sendJson(res, 401, { error: 'Unauthorized: please log in or provide a valid admin API key' });
         }
         if (effectiveRole(auth) !== 'super_admin') {
-          return sendJson(res, 403, { error: 'Forbidden: 仅超级管理员可执行系统升级操作' });
+          return sendJson(res, 403, {
+            error: tr('Forbidden: 仅超级管理员可执行系统升级操作', 'Forbidden: Only super admins can perform system upgrades')
+          });
         }
 
         if (method === 'GET' && pathname === '/api/admin/upgrade/status') {
@@ -1247,7 +1270,12 @@ export function createApiHandler({ config, repo }) {
 
       if (method === 'POST' && pathname === '/api/auth/login') {
         if (!config.authEnabled) {
-          return sendJson(res, 400, { error: '当前服务未启用账号密码登录（AUTH_ENABLED=false）' });
+          return sendJson(res, 400, {
+            error: tr(
+              '当前服务未启用账号密码登录（AUTH_ENABLED=false）',
+              'Username/password login is disabled on this server (AUTH_ENABLED=false)'
+            )
+          });
         }
 
         const body = await readJsonBody(req, 64 * 1024);
@@ -1259,7 +1287,12 @@ export function createApiHandler({ config, repo }) {
           return sendJson(
             res,
             429,
-            { error: `登录失败次数过多，请在 ${rate.retryAfterSec} 秒后重试` },
+            {
+              error: tr(
+                `登录失败次数过多，请在 ${rate.retryAfterSec} 秒后重试`,
+                `Too many failed login attempts, please retry in ${rate.retryAfterSec}s`
+              )
+            },
             { 'Retry-After': String(rate.retryAfterSec) }
           );
         }
@@ -1267,7 +1300,9 @@ export function createApiHandler({ config, repo }) {
         const user = repo.authenticateAdmin(identifier, password);
         if (!user) {
           loginRateLimiter.recordFailure(limitKey);
-          return sendJson(res, 401, { error: '用户名/邮箱或密码错误' });
+          return sendJson(res, 401, {
+            error: tr('用户名/邮箱或密码错误', 'Invalid username/email or password')
+          });
         }
 
         loginRateLimiter.reset(limitKey);
@@ -1301,19 +1336,25 @@ export function createApiHandler({ config, repo }) {
       if (method === 'POST' && pathname === '/api/auth/password') {
         const auth = resolveAdminAuth(req);
         if (!auth.authenticated || auth.method !== 'session' || !auth.user?.id) {
-          return sendJson(res, 401, { error: '请先使用账号登录后再修改密码' });
+          return sendJson(res, 401, {
+            error: tr('请先使用账号登录后再修改密码', 'Please sign in with your account before changing password')
+          });
         }
 
         const body = await readJsonBody(req, 64 * 1024);
         const currentPassword = String(body?.current_password ?? '');
         const newPassword = String(body?.new_password ?? '');
         if (newPassword.length < 6) {
-          return sendJson(res, 400, { error: '新密码长度不能少于 6 位' });
+          return sendJson(res, 400, {
+            error: tr('新密码长度不能少于 6 位', 'New password must be at least 6 characters')
+          });
         }
 
         const verified = repo.authenticateAdmin(auth.user.username, currentPassword);
         if (!verified) {
-          return sendJson(res, 400, { error: '当前密码不正确' });
+          return sendJson(res, 400, {
+            error: tr('当前密码不正确', 'Current password is incorrect')
+          });
         }
 
         repo.updateAdminPassword(auth.user.id, newPassword);
@@ -1335,7 +1376,12 @@ export function createApiHandler({ config, repo }) {
       if (method === 'POST' && pathname === '/api/auth/token/rotate') {
         const auth = resolveAdminAuth(req);
         if (!auth.authenticated || auth.method !== 'session' || !auth.user?.id) {
-          return sendJson(res, 401, { error: '请先使用账号密码登录后再生成个人 MCP Token' });
+          return sendJson(res, 401, {
+            error: tr(
+              '请先使用账号密码登录后再生成个人 MCP Token',
+              'Please sign in with your account before generating a personal MCP Token'
+            )
+          });
         }
         const token = repo.rotateUserApiToken(auth.user.id);
         if (!token) {
@@ -1352,7 +1398,12 @@ export function createApiHandler({ config, repo }) {
       // 1.6 CLI browser-based login & personal API key issuance
       if (method === 'POST' && pathname === '/api/auth/cli/start') {
         if (!config.authEnabled) {
-          return sendJson(res, 400, { error: '当前服务未启用账号密码登录（AUTH_ENABLED=false）' });
+          return sendJson(res, 400, {
+            error: tr(
+              '当前服务未启用账号密码登录（AUTH_ENABLED=false）',
+              'Username/password login is disabled on this server (AUTH_ENABLED=false)'
+            )
+          });
         }
         const created = repo.createCliAuthRequest({ ttlSec: 600 });
         const baseUrl = getBaseUrl(req, config);
@@ -1371,7 +1422,9 @@ export function createApiHandler({ config, repo }) {
         const requestId = String(sp.get('request_id') || '').trim();
         const meta = repo.getCliAuthRequestMeta(requestId);
         if (!meta) {
-          return sendJson(res, 404, { error: '授权请求不存在或已过期' });
+          return sendJson(res, 404, {
+            error: tr('授权请求不存在或已过期', 'Authorization request not found or expired')
+          });
         }
         return sendJson(res, 200, meta);
       }
@@ -1379,7 +1432,9 @@ export function createApiHandler({ config, repo }) {
       if (method === 'POST' && pathname === '/api/auth/cli/approve') {
         const auth = resolveAdminAuth(req);
         if (!auth.authenticated || auth.method !== 'session' || !auth.user?.id) {
-          return sendJson(res, 401, { error: '请先登录您的账号后再确认授权' });
+          return sendJson(res, 401, {
+            error: tr('请先登录您的账号后再确认授权', 'Please sign in to your account before approving authorization')
+          });
         }
         const body = await readJsonBody(req, 64 * 1024);
         const requestId = String(body?.request_id ?? '').trim();
@@ -1387,11 +1442,11 @@ export function createApiHandler({ config, repo }) {
 
         const ent = auth.user.enterprise_id ? repo.getEnterpriseById(auth.user.enterprise_id) : null;
         const orgSlug = auth.user.enterprise_slug || ent?.slug || 'default';
-        const enterpriseName = auth.user.enterprise_name || ent?.name || '默认企业';
+        const enterpriseName = auth.user.enterprise_name || ent?.name || tr('默认企业', 'Default Enterprise');
 
         const apiKey = repo.issueUserApiKey(auth.user.id, 'cli-login');
         if (!apiKey) {
-          return sendJson(res, 404, { error: '用户不存在' });
+          return sendJson(res, 404, { error: tr('用户不存在', 'User not found') });
         }
 
         const payload = {
@@ -1431,7 +1486,13 @@ export function createApiHandler({ config, repo }) {
           return sendJson(
             res,
             429,
-            { status: 'rate_limited', error: `尝试次数过多，请在 ${rate.retryAfterSec} 秒后重试` },
+            {
+              status: 'rate_limited',
+              error: tr(
+                `尝试次数过多，请在 ${rate.retryAfterSec} 秒后重试`,
+                `Too many attempts, please retry in ${rate.retryAfterSec}s`
+              )
+            },
             { 'Retry-After': String(rate.retryAfterSec) }
           );
         }
@@ -1439,7 +1500,10 @@ export function createApiHandler({ config, repo }) {
         const body = await readJsonBody(req, 32 * 1024);
         const exchangeCode = String(body?.exchange_code ?? body?.code ?? '').trim();
         if (!exchangeCode) {
-          return sendJson(res, 400, { status: 'invalid', error: '请输入授权码' });
+          return sendJson(res, 400, {
+            status: 'invalid',
+            error: tr('请输入授权码', 'Please enter the authorization code')
+          });
         }
 
         const outcome = repo.exchangeCliAuthCode(exchangeCode);
@@ -1448,16 +1512,25 @@ export function createApiHandler({ config, repo }) {
           return sendJson(res, 200, outcome);
         }
         if (outcome.status === 'consumed') {
-          return sendJson(res, 409, { status: 'consumed', error: '该授权码已被使用' });
+          return sendJson(res, 409, {
+            status: 'consumed',
+            error: tr('该授权码已被使用', 'This authorization code has already been used')
+          });
         }
         if (outcome.status === 'expired') {
-          return sendJson(res, 410, { status: 'expired', error: '授权码已过期，请在客户端重新发起授权' });
+          return sendJson(res, 410, {
+            status: 'expired',
+            error: tr('授权码已过期，请在客户端重新发起授权', 'Authorization code expired; please restart login in the client')
+          });
         }
         cliExchangeRateLimiter.recordFailure(ipKey);
         const statusCode = outcome.status === 'invalid' ? 400 : 404;
         return sendJson(res, statusCode, {
           status: outcome.status,
-          error: outcome.status === 'invalid' ? '授权码格式无效，请核对后重试' : '授权码无效或已失效'
+          error:
+            outcome.status === 'invalid'
+              ? tr('授权码格式无效，请核对后重试', 'Invalid authorization code format; please check and retry')
+              : tr('授权码无效或已失效', 'Authorization code is invalid or expired')
         });
       }
 
@@ -1617,7 +1690,9 @@ export function createApiHandler({ config, repo }) {
         const projAliasMatch = pathname.match(/^\/api\/v1\/projects\/([^/]+?)(?:\/alias)?$/);
         if (projAliasMatch && (method === 'PATCH' || method === 'PUT')) {
           if (role !== 'super_admin' && role !== 'org_admin' && role !== 'dept_admin') {
-            return sendJson(res, 403, { error: 'Forbidden: 仅管理员可修改项目显示名' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 仅管理员可修改项目显示名', 'Forbidden: Only admins can update project display names')
+            });
           }
           const projectKey = decodeURIComponent(projAliasMatch[1]);
           const body = await readJsonBody(req, 32 * 1024);
@@ -1986,7 +2061,9 @@ export function createApiHandler({ config, repo }) {
 
         if (method === 'POST' && pathname === '/api/v1/enterprises') {
           if (role !== 'super_admin') {
-            return sendJson(res, 403, { error: 'Forbidden: 仅平台超级管理员可创建企业' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 仅平台超级管理员可创建企业', 'Forbidden: Only platform super admins can create enterprises')
+            });
           }
           const body = await readJsonBody(req, 64 * 1024);
           const enterprise = repo.createEnterprise({
@@ -2002,7 +2079,9 @@ export function createApiHandler({ config, repo }) {
           const allowed =
             role === 'super_admin' || (role === 'org_admin' && auth.user?.enterprise_id === entId);
           if (!allowed) {
-            return sendJson(res, 403, { error: 'Forbidden: 无权轮换该企业的上报密钥' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 无权轮换该企业的上报密钥', 'Forbidden: Not allowed to rotate the ingest key for this enterprise')
+            });
           }
           const enterprise = repo.rotateEnterpriseIngestKey(entId);
           if (!enterprise) {
@@ -2025,13 +2104,17 @@ export function createApiHandler({ config, repo }) {
 
         if (method === 'POST' && pathname === '/api/v1/org/departments') {
           if (role !== 'super_admin' && role !== 'org_admin') {
-            return sendJson(res, 403, { error: 'Forbidden: 无权创建部门' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 无权创建部门', 'Forbidden: Not allowed to create departments')
+            });
           }
           const body = await readJsonBody(req, 64 * 1024);
           let targetEntId = body?.enterprise_id ? String(body.enterprise_id).trim() : '';
           if (role === 'org_admin') {
             if (targetEntId && targetEntId !== auth.user?.enterprise_id) {
-              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业创建部门' });
+              return sendJson(res, 403, {
+                error: tr('Forbidden: 企业管理员不可跨企业创建部门', 'Forbidden: Org admins cannot create departments across enterprises')
+              });
             }
             targetEntId = auth.user?.enterprise_id || '';
           } else if (!targetEntId) {
@@ -2051,7 +2134,9 @@ export function createApiHandler({ config, repo }) {
         const deptMatch = pathname.match(/^\/api\/v1\/org\/departments\/([^/]+)$/);
         if (deptMatch && (method === 'PATCH' || method === 'DELETE')) {
           if (role !== 'super_admin' && role !== 'org_admin') {
-            return sendJson(res, 403, { error: 'Forbidden: 无权操作部门' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 无权操作部门', 'Forbidden: Not allowed to manage departments')
+            });
           }
           const deptId = decodeURIComponent(deptMatch[1]);
           const existing = repo.getDepartmentById(deptId);
@@ -2059,7 +2144,9 @@ export function createApiHandler({ config, repo }) {
             return sendJson(res, 404, { error: `Department not found: ${deptId}` });
           }
           if (role === 'org_admin' && existing.enterprise_id !== auth.user?.enterprise_id) {
-            return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可操作其他企业的部门' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 企业管理员不可操作其他企业的部门', 'Forbidden: Org admins cannot manage departments of other enterprises')
+            });
           }
 
           if (method === 'PATCH') {
@@ -2080,12 +2167,19 @@ export function createApiHandler({ config, repo }) {
         // 3.4 Organization user management endpoints
         if (pathname === '/api/v1/org/users' && method === 'GET') {
           if (role !== 'super_admin' && role !== 'org_admin') {
-            return sendJson(res, 403, { error: 'Forbidden: 仅超级管理员或企业管理员可查看成员列表' });
+            return sendJson(res, 403, {
+              error: tr(
+                'Forbidden: 仅超级管理员或企业管理员可查看成员列表',
+                'Forbidden: Only super admins or org admins can list organization members'
+              )
+            });
           }
           const reqEntId = String(sp.get('enterprise_id') || '').trim();
           if (role === 'org_admin') {
             if (reqEntId && reqEntId !== auth.user?.enterprise_id) {
-              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业查看成员' });
+              return sendJson(res, 403, {
+                error: tr('Forbidden: 企业管理员不可跨企业查看成员', 'Forbidden: Org admins cannot view members of other enterprises')
+              });
             }
             return sendJson(res, 200, {
               users: repo.listOrgUsers({ enterpriseId: auth.user?.enterprise_id || '' })
@@ -2096,16 +2190,22 @@ export function createApiHandler({ config, repo }) {
 
         if (pathname === '/api/v1/org/users' && method === 'POST') {
           if (role !== 'super_admin' && role !== 'org_admin') {
-            return sendJson(res, 403, { error: 'Forbidden: 无权创建成员账号' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 无权创建成员账号', 'Forbidden: Not allowed to create member accounts')
+            });
           }
           const body = await readJsonBody(req, 64 * 1024);
           let targetEntId = body?.enterprise_id;
           if (role === 'org_admin') {
             if (String(body?.role || '') === 'super_admin') {
-              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可创建超级管理员' });
+              return sendJson(res, 403, {
+                error: tr('Forbidden: 企业管理员不可创建超级管理员', 'Forbidden: Org admins cannot create super admins')
+              });
             }
             if (targetEntId && String(targetEntId).trim() !== auth.user?.enterprise_id) {
-              return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业创建成员' });
+              return sendJson(res, 403, {
+                error: tr('Forbidden: 企业管理员不可跨企业创建成员', 'Forbidden: Org admins cannot create members across enterprises')
+              });
             }
             targetEntId = auth.user?.enterprise_id;
           }
@@ -2126,7 +2226,9 @@ export function createApiHandler({ config, repo }) {
         const userMatch = pathname.match(/^\/api\/v1\/org\/users\/([^/]+)$/);
         if (userMatch && (method === 'PATCH' || method === 'DELETE')) {
           if (role !== 'super_admin' && role !== 'org_admin') {
-            return sendJson(res, 403, { error: 'Forbidden: 无权修改或删除成员账号' });
+            return sendJson(res, 403, {
+              error: tr('Forbidden: 无权修改或删除成员账号', 'Forbidden: Not allowed to update or delete member accounts')
+            });
           }
           const targetId = Number(decodeURIComponent(userMatch[1]));
           if (!Number.isFinite(targetId) || targetId <= 0) {
@@ -2139,7 +2241,12 @@ export function createApiHandler({ config, repo }) {
 
           if (role === 'org_admin') {
             if (target.enterprise_id !== auth.user?.enterprise_id || target.role === 'super_admin') {
-              return sendJson(res, 403, { error: 'Forbidden: 无权操作其他企业或超级管理员账号' });
+              return sendJson(res, 403, {
+                error: tr(
+                  'Forbidden: 无权操作其他企业或超级管理员账号',
+                  'Forbidden: Not allowed to manage users of other enterprises or super admins'
+                )
+              });
             }
           }
 
@@ -2147,10 +2254,20 @@ export function createApiHandler({ config, repo }) {
             const body = await readJsonBody(req, 64 * 1024);
             if (role === 'org_admin') {
               if (body?.role !== undefined && String(body.role) === 'super_admin') {
-                return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可提升账号为超级管理员' });
+                return sendJson(res, 403, {
+                  error: tr(
+                    'Forbidden: 企业管理员不可提升账号为超级管理员',
+                    'Forbidden: Org admins cannot promote accounts to super admin'
+                  )
+                });
               }
               if (body?.enterprise_id !== undefined && body.enterprise_id !== auth.user?.enterprise_id) {
-                return sendJson(res, 403, { error: 'Forbidden: 企业管理员不可跨企业迁移成员' });
+                return sendJson(res, 403, {
+                  error: tr(
+                    'Forbidden: 企业管理员不可跨企业迁移成员',
+                    'Forbidden: Org admins cannot move members across enterprises'
+                  )
+                });
               }
             }
             const updated = repo.updateOrgUser(targetId, body);
@@ -2159,7 +2276,9 @@ export function createApiHandler({ config, repo }) {
 
           // DELETE
           if (auth.user?.id && Number(auth.user.id) === targetId) {
-            return sendJson(res, 400, { error: '不能删除当前登录账号自己' });
+            return sendJson(res, 400, {
+              error: tr('不能删除当前登录账号自己', 'Cannot delete your own currently signed-in account')
+            });
           }
           repo.deleteOrgUser(targetId);
           return sendJson(res, 200, { ok: true });
@@ -2254,5 +2373,6 @@ export function createApiHandler({ config, repo }) {
       const status = err?.statusCode || 500;
       return sendJson(res, status, { error: err?.message || 'Internal server error' });
     }
+    });
   };
 }

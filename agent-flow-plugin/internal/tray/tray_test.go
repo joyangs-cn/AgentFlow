@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 func TestBuildAppURL(t *testing.T) {
@@ -38,21 +40,40 @@ func TestValidateAppURL(t *testing.T) {
 }
 
 func TestFormatTrayTooltip(t *testing.T) {
-	tip := formatTrayTooltip(State{
+	tipZH := formatTrayTooltip(State{
 		PendingCount: 2,
 		QueueCount:   5,
 		UploadMode:   "ask",
 		ServerOnline: true,
+		Language:     i18n.LangZH,
 	})
 	for _, want := range []string{"在线", "策略:ask", "待确认:2", "队列:5"} {
-		if !strings.Contains(tip, want) {
-			t.Fatalf("tooltip %q missing %q", tip, want)
+		if !strings.Contains(tipZH, want) {
+			t.Fatalf("zh tooltip %q missing %q", tipZH, want)
 		}
 	}
 
-	pausedTip := formatTrayTooltip(State{Paused: true, UploadMode: "auto"})
-	if !strings.Contains(pausedTip, "已暂停") {
-		t.Fatalf("expected paused indicator in %q", pausedTip)
+	pausedZH := formatTrayTooltip(State{Paused: true, UploadMode: "auto", Language: i18n.LangZH})
+	if !strings.Contains(pausedZH, "已暂停") {
+		t.Fatalf("expected paused indicator in %q", pausedZH)
+	}
+
+	tipEN := formatTrayTooltip(State{
+		PendingCount: 2,
+		QueueCount:   5,
+		UploadMode:   "ask",
+		ServerOnline: true,
+		Language:     i18n.LangEN,
+	})
+	for _, want := range []string{"Online", "Mode:ask", "Pending:2", "Queue:5"} {
+		if !strings.Contains(tipEN, want) {
+			t.Fatalf("en tooltip %q missing %q", tipEN, want)
+		}
+	}
+
+	pausedEN := formatTrayTooltip(State{Paused: true, UploadMode: "auto", Language: i18n.LangEN})
+	if !strings.Contains(pausedEN, "Paused") {
+		t.Fatalf("expected English paused indicator in %q", pausedEN)
 	}
 }
 

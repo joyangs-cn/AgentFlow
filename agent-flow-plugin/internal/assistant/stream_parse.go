@@ -3,6 +3,8 @@ package assistant
 import (
 	"encoding/json"
 	"strings"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 // StreamEvent represents a normalized event parsed from a local CLI stdout stream.
@@ -197,7 +199,7 @@ func (p *StreamParser) ParseLine(rawLine string) []StreamEvent {
 		if isErr {
 			errMsg := firstNonEmptyStr(obj, "result", "error", "message")
 			if errMsg == "" {
-				errMsg = "CLI 执行返回错误"
+				errMsg = i18n.Pick("CLI 执行返回错误", "CLI returned an error")
 			}
 			events = append(events, StreamEvent{Error: errMsg, Done: true})
 			return events

@@ -20,6 +20,7 @@ import (
 	"modelreporter/agent-flow/internal/authcli"
 	"modelreporter/agent-flow/internal/autostart"
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/installer"
 	"modelreporter/agent-flow/internal/model"
 	"modelreporter/agent-flow/internal/policy"
@@ -1188,6 +1189,7 @@ func TestRemoteOverviewForwardsParams(t *testing.T) {
 }
 
 func TestEnrichShareMCPPrompt(t *testing.T) {
+	t.Cleanup(i18n.WithLang(i18n.LangZH))
 	basePrompt := "【AgentFlow MCP 调用配置】\n- MCP 地址（Streamable HTTP）：<AgentFlow 服务地址>/mcp\n- 认证请求头：Authorization: Bearer <你的个人 API Key (mr_pat_...)>\n\n请调用 AgentFlow MCP 工具 get_shared_session(share_id=\"shr_1\")\n下载：<AgentFlow 服务地址>/api/v1/shares/shr_1/artifacts/art_1/download"
 
 	recipientOut := enrichShareMCPPrompt(basePrompt, "https://mr.example.com/", "mr_pat_recipient_123", true)
@@ -1219,6 +1221,13 @@ func TestEnrichShareMCPPrompt(t *testing.T) {
 	}
 	if !strings.Contains(legacyOut, "https://mr.example.com/mcp") || !strings.Contains(legacyOut, "Authorization: Bearer mr_pat_recipient_456") {
 		t.Fatalf("expected MCP URL and API key in legacy prompt, got: %s", legacyOut)
+	}
+
+	restoreEN := i18n.WithLang(i18n.LangEN)
+	defer restoreEN()
+	legacyEN := enrichShareMCPPrompt(`Call get_shared_session(share_id="shr_3")`, "https://mr.example.com", "mr_pat_789", true)
+	if !strings.HasPrefix(legacyEN, "[AgentFlow MCP Configuration]") || !strings.Contains(legacyEN, "Authorization: Bearer mr_pat_789") {
+		t.Fatalf("expected English MCP config header prepended to legacy prompt, got: %s", legacyEN)
 	}
 }
 
@@ -1585,10 +1594,14 @@ func TestHealAndSyncHooksMigratesLegacyManagedBinaryAndWindowsPaths(t *testing.T
 }
 
 func TestAgentDetectionConfigPickPathAndInstallGating(t *testing.T) {
+	t.Cleanup(func() { i18n.SetPreference("") })
 	homeDir := t.TempDir()
 	userHome := t.TempDir()
 	// Create WorkBuddy AI International dir under userHome so WorkBuddy is auto-detected.
 	if err := os.MkdirAll(filepath.Join(userHome, ".workbuddy-ai"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Save(homeDir, config.Config{Language: i18n.LangZH}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1637,10 +1650,34 @@ func TestAgentDetectionConfigPickPathAndInstallGating(t *testing.T) {
 		t.Fatalf("expected cursor undetected in clean userHome, got %+v", byTarget[installer.TargetCursor])
 	}
 
-	// 2. /api/local/hooks/install rejects undetected Cursor with HTTP 400.
+	// 2. /api/local/hooks/install rejects undetected Cursor with HTTP 400 in both zh-CN and en.
 	code, errBody := doReq(http.MethodPost, "/api/local/hooks/install", map[string]any{"targets": []string{"cursor"}})
 	if code != http.StatusBadRequest || !strings.Contains(errBody["error"].(string), "未检测到") {
 		t.Fatalf("expected 400 未检测到 for cursor install, got status=%d body=%v", code, errBody)
+	}
+
+	// Switch to English offline and verify both WorkBuddy variant and 400 install gating message localize.
+	code, langRes := doReq(http.MethodPost, "/api/local/language", map[string]any{"language": "en"})
+	if code != http.StatusOK || langRes["resolved_language"] != "en" {
+		t.Fatalf("switch to en failed: code=%d body=%v", code, langRes)
+	}
+	code, detResEN := doReq(http.MethodPost, "/api/local/agents/detect", map[string]any{"deep": false})
+	if code != http.StatusOK {
+		t.Fatalf("detect en status=%d body=%v", code, detResEN)
+	}
+	rawTargetsEN, _ := json.Marshal(detResEN["hook_targets"])
+	var dtosEN []hookTargetDTO
+	_ = json.Unmarshal(rawTargetsEN, &dtosEN)
+	byTargetEN := make(map[installer.Target]hookTargetDTO)
+	for _, d := range dtosEN {
+		byTargetEN[d.Target] = d
+	}
+	if byTargetEN[installer.TargetWorkBuddy].Variant != "International" {
+		t.Fatalf("expected English workbuddy variant International, got %+v", byTargetEN[installer.TargetWorkBuddy])
+	}
+	code, errBodyEN := doReq(http.MethodPost, "/api/local/hooks/install", map[string]any{"targets": []string{"cursor"}})
+	if code != http.StatusBadRequest || !strings.Contains(errBodyEN["error"].(string), "No application or config directory detected") {
+		t.Fatalf("expected English 400 for cursor install, got status=%d body=%v", code, errBodyEN)
 	}
 
 	// 3. Configure custom Cursor directory via /api/local/agents/config with connect=true.
@@ -3092,4 +3129,150 @@ func TestFirstLaunchAutoConnectAndInitial30dSync(t *testing.T) {
 			t.Fatalf("expected manual mode to skip initial auto-sync, uploads=%d initialSyncAt=%q", uploadCalls.Load(), c.InitialSyncAt)
 		}
 	})
+}
+
+func TestLanguageAPIOfflinePersistencePendingDetailAndAuthPreservation(t *testing.T) {
+	t.Setenv(config.EnvLanguage, "")
+	t.Cleanup(func() { i18n.SetPreference("") })
+
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	var healthHits atomic.Int32
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/health" {
+			healthHits.Add(1)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "version": "0.2.20"})
+	}))
+	defer remoteSrv.Close()
+
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_lang_test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	if _, _, err := policy.StagePendingEvent(homeDir, model.Event{
+		EventUID:  "evt-lang-1",
+		SessionID: "sess-lang-1",
+		AgentType: model.AgentClaude,
+		HookEvent: model.EventPromptSubmit,
+		Project:   model.Project{Key: "proj", Name: "proj", WorkspacePath: "/tmp/proj"},
+		Prompt:    "test prompt",
+		Timestamp: now.Format(time.RFC3339),
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	mt := &mockTray{}
+	srv, ts := newTestServer(t, homeDir, userHome, mt)
+
+	doReq := func(method, path string, body any) (int, map[string]any) {
+		t.Helper()
+		var rBody io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rBody = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, rBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Local-Token", srv.Token())
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Initial /api/local/status and /api/local/pending/detail expose language + resolved_language.
+	code, stBody := doReq(http.MethodGet, "/api/local/status", nil)
+	if code != http.StatusOK || stBody["language"] != "" || (stBody["resolved_language"] != "zh-CN" && stBody["resolved_language"] != "en") {
+		t.Fatalf("unexpected initial status language fields: code=%d body=%v", code, stBody)
+	}
+	code, pdBody := doReq(http.MethodGet, "/api/local/pending/detail?session_key=claude-code:sess-lang-1", nil)
+	if code != http.StatusOK || pdBody["language"] != "" || (pdBody["resolved_language"] != "zh-CN" && pdBody["resolved_language"] != "en") {
+		t.Fatalf("unexpected pending/detail language fields: code=%d body=%v", code, pdBody)
+	}
+
+	// Reset health hits counter after status call, then test /api/local/language works completely offline (0 remote probes).
+	healthHits.Store(0)
+
+	// Invalid language -> HTTP 400.
+	code, _ = doReq(http.MethodPost, "/api/local/language", map[string]any{"language": "fr"})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid language, got %d", code)
+	}
+
+	// POST -> en.
+	code, res := doReq(http.MethodPost, "/api/local/language", map[string]any{"language": "en"})
+	if code != http.StatusOK || res["ok"] != true || res["language"] != "en" || res["resolved_language"] != "en" {
+		t.Fatalf("POST /api/local/language en failed: code=%d body=%v", code, res)
+	}
+	if healthHits.Load() != 0 {
+		t.Fatalf("expected zero remote health probes during /api/local/language, got %d", healthHits.Load())
+	}
+
+	// PUT -> zh-CN.
+	code, res = doReq(http.MethodPut, "/api/local/language", map[string]any{"language": "zh-CN"})
+	if code != http.StatusOK || res["language"] != "zh-CN" || res["resolved_language"] != "zh-CN" {
+		t.Fatalf("PUT /api/local/language zh-CN failed: code=%d body=%v", code, res)
+	}
+
+	// POST -> en again to verify persistence across completeAuthConfig and logout.
+	code, res = doReq(http.MethodPost, "/api/local/language", map[string]any{"language": "en"})
+	if code != http.StatusOK || res["resolved_language"] != "en" {
+		t.Fatalf("POST en failed: code=%d body=%v", code, res)
+	}
+
+	mt.mu.Lock()
+	lastTray := mt.states[len(mt.states)-1]
+	mt.mu.Unlock()
+	if lastTray.Language != "en" {
+		t.Fatalf("expected tray UpdateState Language=en, got %+v", lastTray)
+	}
+
+	// completeAuthConfig and logout preserve Language="en".
+	if _, err := srv.completeAuthConfig(authcli.Result{
+		Config: config.Config{
+			ServerURL: remoteSrv.URL,
+			APIKey:    "mr_pat_new",
+			Org:       "geekcloud",
+		},
+	}); err != nil {
+		t.Fatalf("completeAuthConfig failed: %v", err)
+	}
+	afterLogin, _ := config.LoadFileFrom(homeDir)
+	if afterLogin.Language != "en" {
+		t.Fatalf("expected completeAuthConfig to preserve Language=en, got %q", afterLogin.Language)
+	}
+
+	code, _ = doReq(http.MethodPost, "/api/local/auth/logout", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("logout failed: %d", code)
+	}
+	afterLogout, _ := config.LoadFileFrom(homeDir)
+	if afterLogout.Language != "en" {
+		t.Fatalf("expected logout to preserve Language=en, got %q", afterLogout.Language)
+	}
+
+	// POST -> auto clears saved Language while honoring env fallback.
+	t.Setenv(config.EnvLanguage, "en")
+	code, res = doReq(http.MethodPost, "/api/local/language", map[string]any{"language": "auto"})
+	if code != http.StatusOK || res["language"] != "" || res["resolved_language"] != "en" {
+		t.Fatalf("POST auto failed: code=%d body=%v", code, res)
+	}
+	if _, pdBody2 := doReq(http.MethodGet, "/api/local/pending/detail?session_key=claude-code:sess-lang-1", nil); pdBody2["language"] != "" || pdBody2["resolved_language"] != "en" {
+		t.Fatalf("pending/detail after auto mismatch: %v", pdBody2)
+	}
 }

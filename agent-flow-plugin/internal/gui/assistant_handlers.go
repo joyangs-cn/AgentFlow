@@ -13,6 +13,7 @@ import (
 
 	"modelreporter/agent-flow/internal/assistant"
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/installer"
 )
 
@@ -139,13 +140,16 @@ func (e *engineNotInstalledError) Error() string {
 }
 
 func newEngineNotInstalledError(reqEngine assistant.EngineID, engInfo assistant.EngineInfo, hasInfo bool) *engineNotInstalledError {
-	msg := "未检测到可用的本地 AI CLI 工具（claude / codex / agy / cursor-agent / codebuddy）"
+	msg := i18n.Pick(
+		"未检测到可用的本地 AI CLI 工具（claude / codex / agy / cursor-agent / codebuddy）",
+		"No local AI CLI tool found (claude / codex / agy / cursor-agent / codebuddy).",
+	)
 	if reqEngine != "" {
 		hint := ""
 		if hasInfo && engInfo.InstallHint != "" {
-			hint = "（安装参考：" + engInfo.InstallHint + "）"
+			hint = i18n.Pickf("（安装参考：%s）", " (Install hint: %s)", engInfo.InstallHint)
 		}
-		msg = fmt.Sprintf("本地未检测到可用的 %s CLI 工具%s", assistant.EngineDisplayName(reqEngine), hint)
+		msg = i18n.Pickf("本地未检测到可用的 %s CLI 工具%s", "Local %s CLI tool is not installed or unavailable%s.", assistant.EngineDisplayName(reqEngine), hint)
 	}
 	return &engineNotInstalledError{
 		EngineID: reqEngine,
@@ -364,7 +368,7 @@ func (s *Server) handleAssistantMCPSync(w http.ResponseWriter, r *http.Request) 
 
 	_, mcpCfg, _, engines := s.assistant.contextBundle(r.Context())
 	if !mcpCfg.Configured {
-		writeError(w, http.StatusBadRequest, "请先在「设置」中登录或配置服务端连接地址与密钥")
+		writeError(w, http.StatusBadRequest, i18n.Pick("请先在「设置」中登录或配置服务端连接地址与密钥", "Please sign in or configure the server URL and API key in Settings first."))
 		return
 	}
 
@@ -417,7 +421,7 @@ func (s *Server) handleAssistantEngineLogin(w http.ResponseWriter, r *http.Reque
 
 	reqEngine := assistant.NormalizeEngineID(body.Engine)
 	if !assistant.IsValidEngine(reqEngine) {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("不支持的本地工具: %s", strings.TrimSpace(body.Engine)))
+		writeError(w, http.StatusBadRequest, i18n.Pickf("不支持的本地工具: %s", "Unsupported local tool: %s", strings.TrimSpace(body.Engine)))
 		return
 	}
 
@@ -450,7 +454,7 @@ func (s *Server) handleAssistantEngineLogin(w http.ResponseWriter, r *http.Reque
 		"login_cmd":   res.LoginCmd,
 		"terminal":    res.Terminal,
 		"script_path": res.ScriptPath,
-		"message":     fmt.Sprintf("已打开本地终端（%s）引导登录 %s", res.Terminal, res.EngineName),
+		"message":     i18n.Pickf("已打开本地终端（%s）引导登录 %s", "Opened local terminal (%s) to sign in to %s", res.Terminal, res.EngineName),
 	})
 }
 
@@ -488,7 +492,7 @@ func (s *Server) handleAssistantChats(w http.ResponseWriter, r *http.Request) {
 		}
 		title := strings.TrimSpace(body.Title)
 		if title == "" {
-			title = "新对话"
+			title = i18n.Pick("新对话", "New Chat")
 		}
 		nowStr := s.now().UTC().Format(time.RFC3339)
 		chat := assistant.ChatSession{
@@ -564,7 +568,7 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 	}
 	userPrompt := strings.TrimSpace(body.Prompt)
 	if userPrompt == "" {
-		writeError(w, http.StatusBadRequest, "请输入对话内容")
+		writeError(w, http.StatusBadRequest, i18n.Pick("请输入对话内容", "Please enter a message."))
 		return
 	}
 
@@ -611,7 +615,7 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 		}
 		chat.Engine = reqEngine
 		chat.PermissionMode = perm
-		if chat.Title == "" || chat.Title == "新对话" {
+		if chat.Title == "" || chat.Title == "新对话" || chat.Title == "New Chat" {
 			chat.Title = truncateTitle(userPrompt, 26)
 		}
 		chat.UpdatedAt = nowStr
@@ -717,7 +721,7 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 		}
 
 		// Persist final result back into chat session.
-		chatTitle := "AI 助手对话"
+		chatTitle := i18n.Pick("AI 助手对话", "AI Assistant Chat")
 		if latest, loadErr := s.assistant.store.GetChat(chatID); loadErr == nil {
 			if strings.TrimSpace(latest.Title) != "" {
 				chatTitle = strings.TrimSpace(latest.Title)
@@ -762,13 +766,14 @@ func (s *Server) handleAssistantChatSend(w http.ResponseWriter, r *http.Request)
 		}
 		s.Broadcast("assistant_chat_done", donePayload)
 
+		assistantTitle := i18n.Pick("AgentFlow AI 助手", "AgentFlow AI Assistant")
 		if status == "done" {
-			s.sendDesktopNotification("AgentFlow AI 助手", chatTitle+" · 回答完毕", truncateNotifyBody(res.Content, 80), "assistant", map[string]string{
+			s.sendDesktopNotification(assistantTitle, i18n.Pickf("%s · 回答完毕", "%s · Response Ready", chatTitle), truncateNotifyBody(res.Content, 80), "assistant", map[string]string{
 				"subtab":  "chat",
 				"chat_id": chatID,
 			})
 		} else if status == "error" {
-			s.sendDesktopNotification("AgentFlow AI 助手", chatTitle+" · 回答失败", truncateNotifyBody(errStr, 80), "assistant", map[string]string{
+			s.sendDesktopNotification(assistantTitle, i18n.Pickf("%s · 回答失败", "%s · Request Failed", chatTitle), truncateNotifyBody(errStr, 80), "assistant", map[string]string{
 				"subtab":  "chat",
 				"chat_id": chatID,
 			})
@@ -1086,7 +1091,7 @@ func (am *assistantManager) startReportGeneration(ctx context.Context, req repor
 			record.Error = runErr.Error()
 		} else if strings.TrimSpace(res.Content) == "" {
 			record.Status = "error"
-			record.Error = "本地 CLI 未返回报告内容"
+			record.Error = i18n.Pick("本地 CLI 未返回报告内容", "Local CLI returned empty report content")
 		} else {
 			record.Status = "done"
 			record.Error = ""
@@ -1137,13 +1142,14 @@ func (am *assistantManager) startReportGeneration(ctx context.Context, req repor
 		}
 		am.srv.Broadcast("assistant_report_done", repDonePayload)
 
+		assistantTitle := i18n.Pick("AgentFlow AI 助手", "AgentFlow AI Assistant")
 		if record.Status == "done" {
-			am.srv.sendDesktopNotification("AgentFlow AI 助手", record.Title, "报告已生成，点击客户端查看或导出 Markdown。", "assistant", map[string]string{
+			am.srv.sendDesktopNotification(assistantTitle, record.Title, i18n.Pick("报告已生成，点击客户端查看或导出 Markdown。", "Report generated. Click to view or export Markdown."), "assistant", map[string]string{
 				"subtab":    "reports",
 				"report_id": record.ID,
 			})
 		} else {
-			am.srv.sendDesktopNotification("AgentFlow AI 助手", record.Title+" 生成失败", record.Error, "assistant", map[string]string{
+			am.srv.sendDesktopNotification(assistantTitle, i18n.Pickf("%s 生成失败", "%s Generation Failed", record.Title), record.Error, "assistant", map[string]string{
 				"subtab":    "reports",
 				"report_id": record.ID,
 			})
@@ -1161,16 +1167,16 @@ func buildEffectiveChatPrompt(chat *assistant.ChatSession, userPrompt string, rc
 	sb.WriteString(assistant.BuildChatSystemPreamble(rc, perm, mcpCfg))
 	// If resuming locally in a new CLI session after prior messages (e.g. engine switch), include recent turns.
 	if chat != nil && len(chat.Messages) > 2 {
-		sb.WriteString("\n【此前对话摘要】\n")
+		sb.WriteString(i18n.Pick("\n【此前对话摘要】\n", "\n[Previous Conversation Summary]\n"))
 		start := 0
 		prev := chat.Messages[:len(chat.Messages)-2]
 		if len(prev) > 6 {
 			start = len(prev) - 6
 		}
 		for _, m := range prev[start:] {
-			roleLabel := "用户"
+			roleLabel := i18n.Pick("用户", "User")
 			if m.Role == "assistant" {
-				roleLabel = "助手"
+				roleLabel = i18n.Pick("助手", "Assistant")
 			}
 			content := strings.TrimSpace(m.Content)
 			if len([]rune(content)) > 400 {
@@ -1181,21 +1187,21 @@ func buildEffectiveChatPrompt(chat *assistant.ChatSession, userPrompt string, rc
 			}
 		}
 	}
-	sb.WriteString("\n【用户提问】\n")
+	sb.WriteString(i18n.Pick("\n【用户提问】\n", "\n[User Question]\n"))
 	sb.WriteString(userPrompt)
 	return sb.String()
 }
 
 func buildReportTitle(kind, periodKey string, rc assistant.RoleContext) string {
-	scopeTag := "个人"
+	scopeTag := i18n.Pick("个人", "Personal")
 	if rc.IsAdmin {
-		scopeTag = "个人 + 团队"
+		scopeTag = i18n.Pick("个人 + 团队", "Personal + Team")
 	}
 	switch kind {
 	case "weekly":
-		return fmt.Sprintf("工作周报（%s · %s）", periodKey, scopeTag)
+		return i18n.Pickf("工作周报（%s · %s）", "Weekly Work Report (%s · %s)", periodKey, scopeTag)
 	default:
-		return fmt.Sprintf("工作日报（%s · %s）", periodKey, scopeTag)
+		return i18n.Pickf("工作日报（%s · %s）", "Daily Work Report (%s · %s)", periodKey, scopeTag)
 	}
 }
 

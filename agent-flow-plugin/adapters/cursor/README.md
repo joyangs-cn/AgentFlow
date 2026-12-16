@@ -1,5 +1,7 @@
 # Cursor Adapter (`model-reporter`)
 
+**English** | [简体中文](./README.zh-CN.md)
+
 Native hook configuration for **Cursor** integration with **AgentFlow**.
 
 ## Included Files

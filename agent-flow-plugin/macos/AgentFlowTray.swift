@@ -36,6 +36,48 @@ struct TrayStatusState {
     var uploadMode: String = "ask"
     var paused: Bool = false
     var autoStart: Bool = false
+    var resolvedLanguage: String = ""
+}
+
+enum TrayI18n {
+    static func normalize(_ raw: String?) -> String? {
+        guard let raw = raw else { return nil }
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return nil }
+        if let dotIdx = s.firstIndex(where: { $0 == "." || $0 == "@" }) {
+            s = String(s[..<dotIdx])
+        }
+        let lower = s.replacingOccurrences(of: "_", with: "-").lowercased()
+        switch lower {
+        case "", "auto", "c", "posix":
+            return nil
+        default:
+            if lower == "zh" || lower.hasPrefix("zh-") || lower.hasPrefix("chinese") {
+                return "zh-CN"
+            }
+            if lower == "en" || lower.hasPrefix("en-") || lower.hasPrefix("english") {
+                return "en"
+            }
+            return nil
+        }
+    }
+
+    static func detectSystemLanguage() -> String {
+        let env = ProcessInfo.processInfo.environment
+        if let v = normalize(env["MODEL_REPORTER_LANG"]) { return v }
+        if let v = normalize(env["LC_ALL"]) { return v }
+        if let v = normalize(env["LC_MESSAGES"]) { return v }
+        if let langList = env["LANGUAGE"] {
+            for part in langList.split(separator: ":") {
+                if let v = normalize(String(part)) { return v }
+            }
+        }
+        if let v = normalize(env["LANG"]) { return v }
+        if let primary = Locale.preferredLanguages.first, let v = normalize(primary) {
+            return v
+        }
+        return "zh-CN"
+    }
 }
 
 final class SSEClient: NSObject, URLSessionDataDelegate {
@@ -168,6 +210,17 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private var sseClient: SSEClient?
 
     private var statusItem: NSStatusItem!
+    private var openConsoleMenuItem: NSMenuItem?
+    private var quitMenuItem: NSMenuItem?
+    private var hideWindowMenuItem: NSMenuItem?
+    private var appQuitMenuItem: NSMenuItem?
+    private var editSubmenu: NSMenu?
+    private var undoMenuItem: NSMenuItem?
+    private var redoMenuItem: NSMenuItem?
+    private var cutMenuItem: NSMenuItem?
+    private var copyMenuItem: NSMenuItem?
+    private var pasteMenuItem: NSMenuItem?
+    private var selectAllMenuItem: NSMenuItem?
 
     private var mainWindow: NSWindow?
     private var mainWebView: WKWebView?
@@ -253,6 +306,15 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
     }
 
+    private var isEnglish: Bool {
+        let effective = TrayI18n.normalize(state.resolvedLanguage) ?? TrayI18n.detectSystemLanguage()
+        return effective == "en"
+    }
+
+    private func l(_ zh: String, _ en: String) -> String {
+        return isEnglish ? en : zh
+    }
+
     // MARK: - Hidden Main Menu (enables Cmd+C/V/X/A/Z in WKWebView)
 
     private func setupHiddenMainMenu() {
@@ -261,23 +323,27 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "隐藏窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let hideItem = appMenu.addItem(withTitle: l("隐藏窗口", "Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        hideWindowMenuItem = hideItem
         appMenu.addItem(NSMenuItem.separator())
-        appMenu.addItem(withTitle: "退出 AgentFlow", action: #selector(quitApp), keyEquivalent: "q")
+        let appQuitItem = appMenu.addItem(withTitle: l("退出 AgentFlow", "Quit AgentFlow"), action: #selector(quitApp), keyEquivalent: "q")
+        appQuitMenuItem = appQuitItem
         appMenuItem.submenu = appMenu
 
         let editMenuItem = NSMenuItem()
         mainMenu.addItem(editMenuItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: l("编辑", "Edit"))
+        editSubmenu = editMenu
+        undoMenuItem = editMenu.addItem(withTitle: l("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redoItem = NSMenuItem(title: l("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         redoItem.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(redoItem)
+        redoMenuItem = redoItem
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        cutMenuItem = editMenu.addItem(withTitle: l("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        copyMenuItem = editMenu.addItem(withTitle: l("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        pasteMenuItem = editMenu.addItem(withTitle: l("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        selectAllMenuItem = editMenu.addItem(withTitle: l("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
         NSApp.mainMenu = mainMenu
@@ -296,13 +362,15 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
         }
 
         let menu = NSMenu()
-        let openItem = NSMenuItem(title: "打开控制台", action: #selector(openConsoleFromMenu), keyEquivalent: "")
+        let openItem = NSMenuItem(title: l("打开控制台", "Open Control Center"), action: #selector(openConsoleFromMenu), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
+        openConsoleMenuItem = openItem
 
-        let quitItem = NSMenuItem(title: "退出", action: #selector(quitApp), keyEquivalent: "")
+        let quitItem = NSMenuItem(title: l("退出", "Quit"), action: #selector(quitApp), keyEquivalent: "")
         quitItem.target = self
         menu.addItem(quitItem)
+        quitMenuItem = quitItem
 
         statusItem.menu = menu
         refreshMenuUI()
@@ -353,9 +421,27 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
     private func refreshMenuUI() {
         if let button = statusItem.button {
             button.title = state.pendingCount > 0 ? " \(state.pendingCount)" : ""
-            let onlineLabel = state.paused ? "已暂停" : (state.serverOnline ? "在线" : "离线")
-            button.toolTip = "AgentFlow (\(onlineLabel)) · 待确认 \(state.pendingCount) · 队列 \(state.queueCount)"
+            if isEnglish {
+                let onlineLabel = state.paused ? "Paused" : (state.serverOnline ? "Online" : "Offline")
+                button.toolTip = "AgentFlow (\(onlineLabel)) · Pending \(state.pendingCount) · Queue \(state.queueCount)"
+            } else {
+                let onlineLabel = state.paused ? "已暂停" : (state.serverOnline ? "在线" : "离线")
+                button.toolTip = "AgentFlow (\(onlineLabel)) · 待确认 \(state.pendingCount) · 队列 \(state.queueCount)"
+            }
         }
+        openConsoleMenuItem?.title = l("打开控制台", "Open Control Center")
+        quitMenuItem?.title = l("退出", "Quit")
+        hideWindowMenuItem?.title = l("隐藏窗口", "Close Window")
+        appQuitMenuItem?.title = l("退出 AgentFlow", "Quit AgentFlow")
+        editSubmenu?.title = l("编辑", "Edit")
+        undoMenuItem?.title = l("撤销", "Undo")
+        redoMenuItem?.title = l("重做", "Redo")
+        cutMenuItem?.title = l("剪切", "Cut")
+        copyMenuItem?.title = l("拷贝", "Copy")
+        pasteMenuItem?.title = l("粘贴", "Paste")
+        selectAllMenuItem?.title = l("全选", "Select All")
+        mainWindow?.title = l("AgentFlow 控制中心", "AgentFlow Control Center")
+        consentPanel?.title = l("AgentFlow · 会话同步确认", "AgentFlow · Session Sync Consent")
     }
 
     // MARK: - Config & Backend Lifecycle
@@ -481,7 +567,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
                 if !self.localURL.isEmpty {
                     self.startConnectedServices()
                 } else {
-                    self.statusItem.button?.toolTip = "未找到 agent-flow 本地服务"
+                    self.statusItem.button?.toolTip = self.l("未找到 agent-flow 本地服务", "Local agent-flow service not found")
                 }
             }
         }
@@ -765,6 +851,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             let queueCount = (obj["queue_count"] as? Int) ?? 0
             let pendingCount = (obj["pending_count"] as? Int) ?? 0
             let autoStart = (obj["autostart"] as? Bool) ?? false
+            let resolvedLang = (obj["resolved_language"] as? String) ?? ""
             let hookTargets = (obj["hook_targets"] as? [[String: Any]]) ?? []
             let installedHooksCount = hookTargets.reduce(0) { count, item in
                 count + (((item["installed"] as? Bool) == true) ? 1 : 0)
@@ -792,6 +879,9 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
                 self.state.uploadMode = uploadMode
                 self.state.paused = paused
                 self.state.autoStart = autoStart
+                if !resolvedLang.isEmpty {
+                    self.state.resolvedLanguage = resolvedLang
+                }
                 self.refreshMenuUI()
                 if self.launchSilent && !self.didHandleInitialLaunch {
                     self.didHandleInitialLaunch = true
@@ -899,7 +989,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             backing: .buffered,
             defer: false
         )
-        win.title = "AgentFlow 控制中心"
+        win.title = l("AgentFlow 控制中心", "AgentFlow Control Center")
         win.minSize = NSSize(width: 560, height: 460)
         win.isReleasedWhenClosed = false
         win.delegate = self
@@ -1035,7 +1125,7 @@ final class TrayAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, 
             backing: .buffered,
             defer: false
         )
-        panel.title = "AgentFlow · 会话同步确认"
+        panel.title = l("AgentFlow · 会话同步确认", "AgentFlow · Session Sync Consent")
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
         panel.level = .statusBar

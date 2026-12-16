@@ -2,11 +2,11 @@ package gui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/remote"
 )
 
@@ -109,14 +109,14 @@ func (s *Server) pollRelayOnce(ctx context.Context, st *relayPollState) {
 	first := newPending[0]
 	firstTitle := strings.TrimSpace(first.Title)
 	if firstTitle == "" {
-		firstTitle = "新的团队接力任务"
+		firstTitle = i18n.Pick("新的团队接力任务", "New team relay task")
 	}
 	firstFrom := strings.TrimSpace(first.SharedByName)
 	if firstFrom == "" {
 		firstFrom = strings.TrimSpace(first.SharedByUsername)
 	}
 	if firstFrom == "" {
-		firstFrom = "同事"
+		firstFrom = i18n.Pick("同事", "Teammate")
 	}
 	firstProj := strings.TrimSpace(first.ProjectName)
 	if firstProj == "" {
@@ -126,23 +126,24 @@ func (s *Server) pollRelayOnce(ctx context.Context, st *relayPollState) {
 	var subtitle, body string
 	if len(newPending) == 1 {
 		if firstProj != "" {
-			subtitle = fmt.Sprintf("来自 %s · %s", firstFrom, firstProj)
+			subtitle = i18n.Pickf("来自 %s · %s", "From %s · %s", firstFrom, firstProj)
 		} else {
-			subtitle = fmt.Sprintf("来自 %s", firstFrom)
+			subtitle = i18n.Pickf("来自 %s", "From %s", firstFrom)
 		}
 		body = truncateNotifyBody(firstTitle, 80)
 	} else {
-		subtitle = fmt.Sprintf("收到 %d 条新的团队接力", len(newPending))
-		body = truncateNotifyBody(fmt.Sprintf("%s 等 %d 条任务", firstTitle, len(newPending)), 80)
+		subtitle = i18n.Pickf("收到 %d 条新的团队接力", "Received %d new team relays", len(newPending))
+		body = truncateNotifyBody(i18n.Pickf("%s 等 %d 条任务", "%s and %d more tasks", firstTitle, len(newPending)), 80)
 	}
 
+	notifyTitle := i18n.Pick("AgentFlow 团队接力", "AgentFlow Team Relay")
 	if st.notifyFn != nil {
-		st.notifyFn("AgentFlow 团队接力", subtitle, body, "relay", map[string]string{
+		st.notifyFn(notifyTitle, subtitle, body, "relay", map[string]string{
 			"subtab": "received",
 			"status": "pending",
 		})
 	} else {
-		s.sendDesktopNotification("AgentFlow 团队接力", subtitle, body, "relay", map[string]string{
+		s.sendDesktopNotification(notifyTitle, subtitle, body, "relay", map[string]string{
 			"subtab": "received",
 			"status": "pending",
 		})

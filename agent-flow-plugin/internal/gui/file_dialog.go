@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 // pathPickerRunner is replaceable in tests.
@@ -25,11 +27,11 @@ func pickLocalPath(ctx context.Context, kind, title string) (path string, cancel
 	if t == "" {
 		switch k {
 		case "app":
-			t = "选择 AI 应用位置"
+			t = i18n.Pick("选择 AI 应用位置", "Select AI Application")
 		case "file":
-			t = "选择配置文件"
+			t = i18n.Pick("选择配置文件", "Select Config File")
 		case "dir":
-			t = "选择目录"
+			t = i18n.Pick("选择目录", "Select Directory")
 		}
 	}
 	return pathPickerRunner(ctx, k, t)
@@ -98,7 +100,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.FileName) {
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		return "", false, fmt.Errorf("打开系统选择器失败: %v (%s)", err, strings.TrimSpace(errBuf.String()))
+		return "", false, fmt.Errorf(i18n.Pick("打开系统选择器失败: %v (%s)", "failed to open system picker: %v (%s)"), err, strings.TrimSpace(errBuf.String()))
 	}
 
 	line := strings.TrimSpace(out.String())
@@ -129,7 +131,7 @@ func runDarwinPathPicker(ctx context.Context, kind, title string) (string, bool,
 		if strings.Contains(errText, "-128") || strings.Contains(strings.ToLower(errText), "cancel") {
 			return "", true, nil
 		}
-		return "", false, fmt.Errorf("打开 Finder 选择器失败: %v (%s)", err, errText)
+		return "", false, fmt.Errorf(i18n.Pick("打开 Finder 选择器失败: %v (%s)", "failed to open Finder picker: %v (%s)"), err, errText)
 	}
 	selected := strings.TrimSpace(out.String())
 	if selected == "" {
@@ -141,7 +143,7 @@ func runDarwinPathPicker(ctx context.Context, kind, title string) (string, bool,
 func runLinuxPathPicker(ctx context.Context, kind, title string) (string, bool, error) {
 	zenityBin, err := exec.LookPath("zenity")
 	if err != nil {
-		return "", false, errors.New("当前桌面环境未找到 zenity 文件选择器，请直接在输入框粘贴路径")
+		return "", false, errors.New(i18n.Pick("当前桌面环境未找到 zenity 文件选择器，请直接在输入框粘贴路径", "zenity file picker was not found on this desktop; please paste the path directly"))
 	}
 	args := []string{"--file-selection", "--title", title}
 	if kind == "dir" {
@@ -155,7 +157,7 @@ func runLinuxPathPicker(ctx context.Context, kind, title string) (string, bool, 
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 			return "", true, nil
 		}
-		return "", false, fmt.Errorf("打开文件选择器失败: %w", err)
+		return "", false, fmt.Errorf(i18n.Pick("打开文件选择器失败: %w", "failed to open file picker: %w"), err)
 	}
 	selected := strings.TrimSpace(out.String())
 	if selected == "" {

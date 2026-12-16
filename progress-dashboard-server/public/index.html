@@ -33,19 +33,27 @@
             <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF" />
           </svg>
           <span>AgentFlow</span>
-          <span class="lp-version-chip lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志">v0.2.29</span>
+          <span class="lp-version-chip lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志" data-i18n-title="nav.releaseNotesTitle">v0.2.29</span>
         </a>
 
-        <nav class="lp-nav-links" aria-label="首页导航">
-          <a href="#landing-features">协作能力</a>
-          <a href="#landing-agents">支持工具</a>
-          <a href="#landing-downloads">下载客户端</a>
-          <a href="#release-notes" data-open-release-notes>更新日志</a>
+        <nav class="lp-nav-links" aria-label="首页导航" data-i18n-aria-label="nav.aria">
+          <a href="#landing-features" data-i18n="nav.features">协作能力</a>
+          <a href="#landing-agents" data-i18n="nav.agents">支持工具</a>
+          <a href="#landing-downloads" data-i18n="nav.downloads">下载客户端</a>
+          <a href="#release-notes" data-open-release-notes data-i18n="nav.releaseNotes">更新日志</a>
         </nav>
 
         <div class="lp-nav-actions">
-          <button type="button" id="btn-open-login" class="lp-btn lp-btn-outline lp-btn-sm">团队空间</button>
-          <a id="landing-nav-download" href="/downloads/AgentFlow-macos.dmg" download="AgentFlow-macos.dmg" class="lp-btn lp-btn-primary lp-btn-sm" title="下载对应系统的 AgentFlow 客户端">立即下载</a>
+          <button type="button" class="lp-btn lp-btn-ghost lp-btn-sm lang-toggle-btn" data-lang-toggle title="Switch to English" aria-label="Switch to English">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="2" y1="12" x2="22" y2="12"/>
+              <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+            </svg>
+            <span data-lang-toggle-label>EN</span>
+          </button>
+          <button type="button" id="btn-open-login" class="lp-btn lp-btn-outline lp-btn-sm" data-i18n="nav.workspace">团队空间</button>
+          <a id="landing-nav-download" href="/downloads/AgentFlow-macos.dmg" download="AgentFlow-macos.dmg" class="lp-btn lp-btn-primary lp-btn-sm" title="下载对应系统的 AgentFlow 客户端" data-i18n="nav.downloadNow" data-i18n-title="nav.downloadNowTitle">立即下载</a>
         </div>
       </div>
     </header>
@@ -61,17 +69,17 @@
         <div class="lp-hero-inner">
           <div class="lp-eyebrow-pill">
             <span class="lp-pulse-dot" aria-hidden="true"></span>
-            <span>AgentFlow Desktop · 跨 AI 编程工具的上下文协作、分享与 AI 助手桌面端</span>
+            <span data-i18n="hero.eyebrow">AgentFlow Desktop · 跨 AI 编程工具的上下文协作、分享与 AI 助手桌面端</span>
             <span class="lp-eyebrow-sep" aria-hidden="true"></span>
-            <span class="lp-eyebrow-ver lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志">v0.2.29</span>
+            <span class="lp-eyebrow-ver lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志" data-i18n-title="nav.releaseNotesTitle">v0.2.29</span>
           </div>
 
-          <h1 class="lp-hero-title">
+          <h1 class="lp-hero-title" data-i18n-html="hero.titleHtml">
             AI 编程上下文，<br />
             <span class="lp-hero-title-accent">团队一键流转与分享</span>
           </h1>
 
-          <p class="lp-hero-sub">
+          <p class="lp-hero-sub" data-i18n="hero.sub">
             告别把长对话截图贴进群聊。支持 Claude Code、Codex、Antigravity、Cursor 与 WorkBuddy，内置独立「接力」工作台、本地+云端统一「会话」树、只读 MCP 本地「AI 助手」与定时日/周报，并按项目规则本地脱敏后再同步。
           </p>
 
@@ -82,13 +90,13 @@
                 <polyline points="7 10 12 15 17 10" />
                 <line x1="12" y1="15" x2="12" y2="3" />
               </svg>
-              <span id="landing-primary-download-label">下载 macOS 客户端 (.dmg)</span>
+              <span id="landing-primary-download-label" data-i18n="hero.primaryDownload">下载 macOS 客户端 (.dmg)</span>
             </a>
-            <button type="button" id="btn-hero-login" class="lp-btn lp-btn-outline lp-btn-lg">进入团队空间</button>
+            <button type="button" id="btn-hero-login" class="lp-btn lp-btn-outline lp-btn-lg" data-i18n="hero.enterWorkspace">进入团队空间</button>
           </div>
 
           <div class="lp-hero-platforms">
-            <span id="landing-primary-meta">Universal 通用镜像 · Apple Silicon &amp; Intel</span>
+            <span id="landing-primary-meta" data-i18n="hero.primaryMeta">Universal 通用镜像 · Apple Silicon &amp; Intel</span>
             <span class="lp-hero-platform-dot" aria-hidden="true">·</span>
             <a href="/downloads/AgentFlow-macos.dmg" download>macOS (.dmg)</a>
             <span class="lp-hero-platform-dot" aria-hidden="true">·</span>
@@ -98,7 +106,7 @@
           </div>
 
           <!-- 可交互桌面端协作工作台预览 -->
-          <div class="desktop-client-showcase" aria-label="AgentFlow 桌面客户端界面预览">
+          <div class="desktop-client-showcase" aria-label="AgentFlow 桌面客户端界面预览" data-i18n-aria-label="showcase.aria">
             <div class="lp-window">
               <div class="lp-window-bar">
                 <div class="lp-traffic-lights" aria-hidden="true">
@@ -106,12 +114,12 @@
                   <span class="lp-tl-yellow"></span>
                   <span class="lp-tl-green"></span>
                 </div>
-                <div class="lp-window-title">AgentFlow Desktop · 控制中心</div>
+                <div class="lp-window-title" data-i18n="showcase.windowTitle">AgentFlow Desktop · 控制中心</div>
                 <div id="lp-showcase-status" class="lp-window-status">已连接云端 · 4 工具已接入</div>
               </div>
 
               <div class="lp-window-body">
-                <aside class="lp-window-sidebar" role="tablist" aria-label="客户端界面预览切换">
+                <aside class="lp-window-sidebar" role="tablist" aria-label="客户端界面预览切换" data-i18n-aria-label="showcase.tabsAria">
                   <div class="lp-sidebar-brand" title="AgentFlow">
                     <svg width="22" height="22" viewBox="0 0 64 64" fill="none" aria-hidden="true">
                       <defs>
@@ -135,38 +143,38 @@
                     </div>
                   </div>
 
-                  <button type="button" class="lp-nav-tab is-active" data-showcase-tab="relay" role="tab" aria-selected="true" title="接力" aria-label="接力">
+                  <button type="button" class="lp-nav-tab is-active" data-showcase-tab="relay" role="tab" aria-selected="true" title="接力" aria-label="接力" data-i18n-title="showcase.tab.relay" data-i18n-aria-label="showcase.tab.relay">
                     <span class="lp-nav-tab-left">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="m22 2-7 20-4-9-9-4Z"/></svg>
-                      <span class="lp-nav-tab-label">接力</span>
+                      <span class="lp-nav-tab-label" data-i18n="showcase.tab.relay">接力</span>
                     </span>
                     <span class="lp-nav-tab-badge">2</span>
                   </button>
-                  <button type="button" class="lp-nav-tab" data-showcase-tab="sessions" role="tab" aria-selected="false" title="会话" aria-label="会话">
+                  <button type="button" class="lp-nav-tab" data-showcase-tab="sessions" role="tab" aria-selected="false" title="会话" aria-label="会话" data-i18n-title="showcase.tab.sessions" data-i18n-aria-label="showcase.tab.sessions">
                     <span class="lp-nav-tab-left">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                      <span class="lp-nav-tab-label">会话</span>
+                      <span class="lp-nav-tab-label" data-i18n="showcase.tab.sessions">会话</span>
                     </span>
                   </button>
-                  <button type="button" class="lp-nav-tab" data-showcase-tab="overview" role="tab" aria-selected="false" title="概览" aria-label="概览">
+                  <button type="button" class="lp-nav-tab" data-showcase-tab="overview" role="tab" aria-selected="false" title="概览" aria-label="概览" data-i18n-title="showcase.tab.overview" data-i18n-aria-label="showcase.tab.overview">
                     <span class="lp-nav-tab-left">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-                      <span class="lp-nav-tab-label">概览</span>
+                      <span class="lp-nav-tab-label" data-i18n="showcase.tab.overview">概览</span>
                     </span>
                   </button>
-                  <button type="button" class="lp-nav-tab" data-showcase-tab="assistant" role="tab" aria-selected="false" title="AI 助手" aria-label="AI 助手">
+                  <button type="button" class="lp-nav-tab" data-showcase-tab="assistant" role="tab" aria-selected="false" title="AI 助手" aria-label="AI 助手" data-i18n-title="showcase.tab.assistant" data-i18n-aria-label="showcase.tab.assistant">
                     <span class="lp-nav-tab-left">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
-                      <span class="lp-nav-tab-label">AI 助手</span>
+                      <span class="lp-nav-tab-label" data-i18n="showcase.tab.assistant">AI 助手</span>
                     </span>
                   </button>
 
                   <div class="lp-sidebar-spacer" aria-hidden="true"></div>
 
-                  <button type="button" class="lp-nav-tab" data-showcase-tab="settings" role="tab" aria-selected="false" title="设置" aria-label="设置">
+                  <button type="button" class="lp-nav-tab" data-showcase-tab="settings" role="tab" aria-selected="false" title="设置" aria-label="设置" data-i18n-title="showcase.tab.settings" data-i18n-aria-label="showcase.tab.settings">
                     <span class="lp-nav-tab-left">
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                      <span class="lp-nav-tab-label">设置</span>
+                      <span class="lp-nav-tab-label" data-i18n="showcase.tab.settings">设置</span>
                     </span>
                   </button>
                 </aside>
@@ -176,53 +184,53 @@
                   <div class="lp-showcase-panel is-active" data-showcase-panel="relay">
                     <div class="lp-tree-toolbar">
                       <div class="lp-tree-filter-pills">
-                        <span class="lp-tree-pill is-on">待我接力 (2)</span>
-                        <span class="lp-tree-pill">我发起的</span>
-                        <span class="lp-tree-pill">外链分享</span>
+                        <span class="lp-tree-pill is-on" data-i18n="showcase.relay.pill1">待我接力 (2)</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.relay.pill2">我发起的</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.relay.pill3">外链分享</span>
                       </div>
-                      <span class="lp-relay-cta-pill">+ 发起接力</span>
+                      <span class="lp-relay-cta-pill" data-i18n="showcase.relay.cta">+ 发起接力</span>
                     </div>
                     <div class="lp-cloud-cards">
                       <div class="lp-cloud-card">
                         <div class="lp-cloud-card-main">
                           <div class="lp-relay-title-row">
-                            <span class="lp-stage-tag lp-stage-dev">研发</span>
-                            <strong>order-center · 支付超时重试幂等设计</strong>
+                            <span class="lp-stage-tag lp-stage-dev" data-i18n="showcase.relay.stage1">研发</span>
+                            <strong data-i18n="showcase.relay.title1">order-center · 支付超时重试幂等设计</strong>
                           </div>
                           <div class="lp-cloud-card-meta">
-                            <span>PM 需求 → Claude Code 设计 · 14 轮对话</span>
-                            <span>随附 <code>design.md</code></span>
-                            <span>外链阅读 12 次</span>
+                            <span data-i18n="showcase.relay.meta1a">PM 需求 → Claude Code 设计 · 14 轮对话</span>
+                            <span data-i18n-html="showcase.relay.meta1bHtml">随附 <code>design.md</code></span>
+                            <span data-i18n="showcase.relay.meta1c">外链阅读 12 次</span>
                           </div>
                         </div>
-                        <span class="lp-share-badge">/s/k9x4m · 7天有效</span>
+                        <span class="lp-share-badge" data-i18n="showcase.relay.badge1">/s/k9x4m · 7天有效</span>
                       </div>
                       <div class="lp-cloud-card">
                         <div class="lp-cloud-card-main">
                           <div class="lp-relay-title-row">
-                            <span class="lp-stage-tag lp-stage-qa">QA</span>
-                            <strong>checkout-ui · 收银台键盘无障碍导航改造</strong>
+                            <span class="lp-stage-tag lp-stage-qa" data-i18n="showcase.relay.stage2">QA</span>
+                            <strong data-i18n="showcase.relay.title2">checkout-ui · 收银台键盘无障碍导航改造</strong>
                           </div>
                           <div class="lp-cloud-card-meta">
-                            <span>Cursor → 分享至测试组</span>
-                            <span>一键复制 MCP 接力提示词</span>
-                            <span>已脱敏</span>
+                            <span data-i18n="showcase.relay.meta2a">Cursor → 分享至测试组</span>
+                            <span data-i18n="showcase.relay.meta2b">一键复制 MCP 接力提示词</span>
+                            <span data-i18n="showcase.relay.meta2c">已脱敏</span>
                           </div>
                         </div>
-                        <span class="lp-share-badge">复制 MCP 提示词</span>
+                        <span class="lp-share-badge" data-i18n="showcase.relay.badge2">复制 MCP 提示词</span>
                       </div>
                       <div class="lp-cloud-card">
                         <div class="lp-cloud-card-main">
                           <div class="lp-relay-title-row">
-                            <span class="lp-stage-tag lp-stage-arch">架构</span>
-                            <strong>gateway-core · 限流中间件压测与调优记录</strong>
+                            <span class="lp-stage-tag lp-stage-arch" data-i18n="showcase.relay.stage3">架构</span>
+                            <strong data-i18n="showcase.relay.title3">gateway-core · 限流中间件压测与调优记录</strong>
                           </div>
                           <div class="lp-cloud-card-meta">
-                            <span>Antigravity · 21 轮完整推理轨迹</span>
-                            <span>随附 <code>bench-report.png</code></span>
+                            <span data-i18n="showcase.relay.meta3a">Antigravity · 21 轮完整推理轨迹</span>
+                            <span data-i18n-html="showcase.relay.meta3bHtml">随附 <code>bench-report.png</code></span>
                           </div>
                         </div>
-                        <span class="lp-share-badge">生成只读外链</span>
+                        <span class="lp-share-badge" data-i18n="showcase.relay.badge3">生成只读外链</span>
                       </div>
                     </div>
                   </div>
@@ -231,32 +239,32 @@
                   <div class="lp-showcase-panel" data-showcase-panel="sessions">
                     <div class="lp-tree-toolbar">
                       <div class="lp-tree-filter-pills">
-                        <span class="lp-tree-pill is-on">近 7 天</span>
-                        <span class="lp-tree-pill">全部工具</span>
-                        <span class="lp-tree-pill">本地 + 云端</span>
+                        <span class="lp-tree-pill is-on" data-i18n="showcase.sess.pill1">近 7 天</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.sess.pill2">全部工具</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.sess.pill3">本地 + 云端</span>
                       </div>
-                      <span class="lp-mini-panel-sub">工具 → 项目目录 → 会话</span>
+                      <span class="lp-mini-panel-sub" data-i18n="showcase.sess.sub">工具 → 项目目录 → 会话</span>
                     </div>
                     <div class="lp-tree-list">
                       <div class="lp-tree-row is-agent">
                         <span>▾ Claude Code</span>
-                        <span class="lp-tree-tag">18 个统一会话</span>
+                        <span class="lp-tree-tag" data-i18n="showcase.sess.row1Tag">18 个统一会话</span>
                       </div>
                       <div class="lp-tree-row is-folder">
                         <span>▾ ~/git/order-center</span>
-                        <span class="lp-tree-tag">已授权 · 本地 + 云端</span>
+                        <span class="lp-tree-tag" data-i18n="showcase.sess.row2Tag">已授权 · 本地 + 云端</span>
                       </div>
                       <div class="lp-tree-row is-leaf">
-                        <span>☑ 支付超时重试幂等锁重构 · 14 轮</span>
-                        <span class="lp-tree-tag">已同步 · 可接力 / 外链</span>
+                        <span data-i18n="showcase.sess.row3">☑ 支付超时重试幂等锁重构 · 14 轮</span>
+                        <span class="lp-tree-tag" data-i18n="showcase.sess.row3Tag">已同步 · 可接力 / 外链</span>
                       </div>
                       <div class="lp-tree-row is-leaf">
-                        <span>☑ 结算页并发单测补全 · 8 轮</span>
-                        <span class="lp-tree-tag lp-tree-tag-muted">仅本地 · 脱敏后上传</span>
+                        <span data-i18n="showcase.sess.row4">☑ 结算页并发单测补全 · 8 轮</span>
+                        <span class="lp-tree-tag lp-tree-tag-muted" data-i18n="showcase.sess.row4Tag">仅本地 · 脱敏后上传</span>
                       </div>
                       <div class="lp-tree-row is-folder">
                         <span>▸ ~/tmp/scratch-pad</span>
-                        <span class="lp-tree-tag lp-tree-tag-muted">仅保留本地</span>
+                        <span class="lp-tree-tag lp-tree-tag-muted" data-i18n="showcase.sess.row5Tag">仅保留本地</span>
                       </div>
                     </div>
                   </div>
@@ -264,41 +272,41 @@
                   <!-- Tab 3: 概览 (直接聚焦 AI 消耗与占比看板) -->
                   <div class="lp-showcase-panel" data-showcase-panel="overview">
                     <div class="lp-tree-toolbar">
-                      <span class="lp-mini-panel-title">AI 消耗与占比看板</span>
+                      <span class="lp-mini-panel-title" data-i18n="showcase.ov.title">AI 消耗与占比看板</span>
                       <div class="lp-tree-filter-pills">
-                        <span class="lp-tree-pill">今天</span>
-                        <span class="lp-tree-pill is-on">近 7 天</span>
-                        <span class="lp-tree-pill">近 30 天</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.ov.p1">今天</span>
+                        <span class="lp-tree-pill is-on" data-i18n="showcase.ov.p2">近 7 天</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.ov.p3">近 30 天</span>
                       </div>
                     </div>
                     <div class="lp-kpi-row lp-kpi-row-4">
                       <div class="lp-kpi-box">
-                        <span>总 Token 消耗</span>
+                        <span data-i18n="showcase.ov.k1">总 Token 消耗</span>
                         <strong>1.48M</strong>
-                        <div class="lp-kpi-trend">含缓存命中统计</div>
+                        <div class="lp-kpi-trend" data-i18n="showcase.ov.k1s">含缓存命中统计</div>
                       </div>
                       <div class="lp-kpi-box">
-                        <span>预估费用 (USD)</span>
+                        <span data-i18n="showcase.ov.k2">预估费用 (USD)</span>
                         <strong>$14.20</strong>
-                        <div class="lp-kpi-trend">按模型单价实时估算</div>
+                        <div class="lp-kpi-trend" data-i18n="showcase.ov.k2s">按模型单价实时估算</div>
                       </div>
                       <div class="lp-kpi-box">
-                        <span>活跃项目与会话</span>
+                        <span data-i18n="showcase.ov.k3">活跃项目与会话</span>
                         <strong>8 / 42</strong>
-                        <div class="lp-kpi-trend">云端已归档会话</div>
+                        <div class="lp-kpi-trend" data-i18n="showcase.ov.k3s">云端已归档会话</div>
                       </div>
                       <div class="lp-kpi-box">
-                        <span>近 7 天本地会话</span>
+                        <span data-i18n="showcase.ov.k4">近 7 天本地会话</span>
                         <strong>18</strong>
-                        <div class="lp-kpi-trend">统一三层树可追溯</div>
+                        <div class="lp-kpi-trend" data-i18n="showcase.ov.k4s">统一三层树可追溯</div>
                       </div>
                     </div>
 
                     <div class="lp-overview-split">
                       <div class="lp-mini-panel">
                         <div class="lp-mini-panel-head">
-                          <span class="lp-mini-panel-title">每日消耗趋势</span>
-                          <span class="lp-mini-panel-sub">Token 用量</span>
+                          <span class="lp-mini-panel-title" data-i18n="showcase.ov.trendTitle">每日消耗趋势</span>
+                          <span class="lp-mini-panel-sub" data-i18n="showcase.ov.trendSub">Token 用量</span>
                         </div>
                         <svg viewBox="0 0 360 100" width="100%" height="100" aria-hidden="true">
                           <defs>
@@ -321,8 +329,8 @@
 
                       <div class="lp-mini-panel">
                         <div class="lp-mini-panel-head">
-                          <span class="lp-mini-panel-title">AI 工具消耗占比</span>
-                          <span class="lp-mini-panel-sub">5 端互通</span>
+                          <span class="lp-mini-panel-title" data-i18n="showcase.ov.agentTitle">AI 工具消耗占比</span>
+                          <span class="lp-mini-panel-sub" data-i18n="showcase.ov.agentSub">5 端互通</span>
                         </div>
                         <div class="lp-donut-row">
                           <svg width="82" height="82" viewBox="0 0 36 36" aria-hidden="true">
@@ -354,67 +362,67 @@
                   <div class="lp-showcase-panel" data-showcase-panel="assistant">
                     <div class="lp-tree-toolbar">
                       <div class="lp-tree-filter-pills">
-                        <span class="lp-tree-pill is-on">对话</span>
-                        <span class="lp-tree-pill">定时报告</span>
-                        <span class="lp-tree-pill">历史报告</span>
+                        <span class="lp-tree-pill is-on" data-i18n="showcase.asst.p1">对话</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.asst.p2">定时报告</span>
+                        <span class="lp-tree-pill" data-i18n="showcase.asst.p3">历史报告</span>
                       </div>
-                      <span class="lp-mini-panel-sub">内置只读 MCP · 本地 CLI 引擎</span>
+                      <span class="lp-mini-panel-sub" data-i18n="showcase.asst.sub">内置只读 MCP · 本地 CLI 引擎</span>
                     </div>
                     <div class="lp-asst-split">
                       <div class="lp-asst-sidebar">
                         <div class="lp-asst-item is-active">
-                          <strong>本周研发进度复盘</strong>
-                          <span>刚刚 · 2 次 MCP 调用</span>
+                          <strong data-i18n="showcase.asst.item1Title">本周研发进度复盘</strong>
+                          <span data-i18n="showcase.asst.item1Sub">刚刚 · 2 次 MCP 调用</span>
                         </div>
                         <div class="lp-asst-item">
-                          <strong>每日 18:30 自动日报</strong>
-                          <span style="color:#059669;">已开启 · 定时推送</span>
+                          <strong data-i18n="showcase.asst.item2Title">每日 18:30 自动日报</strong>
+                          <span style="color:#059669;" data-i18n="showcase.asst.item2Sub">已开启 · 定时推送</span>
                         </div>
                         <div class="lp-asst-item">
-                          <strong>每周五 17:30 自动周报</strong>
-                          <span style="color:#059669;">已开启 · 可导出 Markdown</span>
+                          <strong data-i18n="showcase.asst.item3Title">每周五 17:30 自动周报</strong>
+                          <span style="color:#059669;" data-i18n="showcase.asst.item3Sub">已开启 · 可导出 Markdown</span>
                         </div>
                       </div>
                       <div class="lp-asst-chat">
-                        <div class="lp-asst-msg-user">帮我总结本周 order-center 与 checkout-ui 的核心进展与待办。</div>
+                        <div class="lp-asst-msg-user" data-i18n="showcase.asst.userMsg">帮我总结本周 order-center 与 checkout-ui 的核心进展与待办。</div>
                         <div class="lp-asst-mcp-row">
                           <span class="lp-asst-mcp-chip">MCP · get_project_progress</span>
                           <span class="lp-asst-mcp-chip">MCP · search_work_logs</span>
                         </div>
                         <div class="lp-asst-msg-ai">
-                          <strong>本周项目进展摘要（已关联 14 条会话）：</strong>
+                          <strong data-i18n="showcase.asst.aiHead">本周项目进展摘要（已关联 14 条会话）：</strong>
                           <ul>
-                            <li><code>order-center</code> 完成支付超时重试幂等锁方案（已随附 <code>design.md</code>）。</li>
-                            <li><code>checkout-ui</code> 无障碍改造已移交 QA 接力，建议今日完成键盘焦点回归验证。</li>
+                            <li data-i18n-html="showcase.asst.aiLi1Html"><code>order-center</code> 完成支付超时重试幂等锁方案（已随附 <code>design.md</code>）。</li>
+                            <li data-i18n-html="showcase.asst.aiLi2Html"><code>checkout-ui</code> 无障碍改造已移交 QA 接力，建议今日完成键盘焦点回归验证。</li>
                           </ul>
                         </div>
                       </div>
                     </div>
                   </div>
 
-                  <!-- Tab 5: 设置 (顶部紧凑三卡 + 5 工具开关 + 折叠规则脱敏 + 底部自启动/版本/退出) -->
+                  <!-- Tab 5: 设置 -->
                   <div class="lp-showcase-panel" data-showcase-panel="settings">
                     <div class="lp-settings-top-strip">
                       <div class="lp-settings-mini-card">
                         <div class="lp-settings-mini-head">
-                          <strong>账号与服务端连接</strong>
-                          <span class="lp-pill-ok">在线已连接</span>
+                          <strong data-i18n="showcase.set.c1Title">账号与服务端连接</strong>
+                          <span class="lp-pill-ok" data-i18n="showcase.set.c1Badge">在线已连接</span>
                         </div>
-                        <div class="lp-settings-mini-val">团队空间 · 已连接 4 / 5 工具</div>
+                        <div class="lp-settings-mini-val" data-i18n="showcase.set.c1Val">团队空间 · 已连接 4 / 5 工具</div>
                       </div>
                       <div class="lp-settings-mini-card">
                         <div class="lp-settings-mini-head">
-                          <strong>实时连接上传模式</strong>
-                          <span class="lp-share-badge">询问模式</span>
+                          <strong data-i18n="showcase.set.c2Title">实时连接上传模式</strong>
+                          <span class="lp-share-badge" data-i18n="showcase.set.c2Badge">询问模式</span>
                         </div>
-                        <div class="lp-settings-mini-val">每次询问 / 自动同步 / 仅手动</div>
+                        <div class="lp-settings-mini-val" data-i18n="showcase.set.c2Val">每次询问 / 自动同步 / 仅手动</div>
                       </div>
                       <div class="lp-settings-mini-card">
                         <div class="lp-settings-mini-head">
-                          <strong>本地离线上传队列</strong>
+                          <strong data-i18n="showcase.set.c3Title">本地离线上传队列</strong>
                           <span class="lp-settings-mini-num">0</span>
                         </div>
-                        <div class="lp-settings-mini-val">立即上传 · 清空队列</div>
+                        <div class="lp-settings-mini-val" data-i18n="showcase.set.c3Val">立即上传 · 清空队列</div>
                       </div>
                     </div>
 
@@ -424,47 +432,47 @@
                           <strong>Claude Code</strong>
                           <span>~/.claude/settings.json</span>
                         </div>
-                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Claude Code 连接"></button>
+                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Claude Code 连接" data-i18n-aria-label="showcase.set.swClaude"></button>
                       </div>
                       <div class="lp-switch-card">
                         <div class="lp-switch-info">
                           <strong>Codex</strong>
                           <span>~/.codex/hooks.json</span>
                         </div>
-                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Codex 连接"></button>
+                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Codex 连接" data-i18n-aria-label="showcase.set.swCodex"></button>
                       </div>
                       <div class="lp-switch-card">
                         <div class="lp-switch-info">
                           <strong>Antigravity</strong>
                           <span>~/.gemini/config/hooks.json</span>
                         </div>
-                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Antigravity 连接"></button>
+                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Antigravity 连接" data-i18n-aria-label="showcase.set.swAntigravity"></button>
                       </div>
                       <div class="lp-switch-card">
                         <div class="lp-switch-info">
                           <strong>Cursor</strong>
                           <span>~/.cursor/hooks.json</span>
                         </div>
-                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Cursor 连接"></button>
+                        <button type="button" class="lp-switch-btn is-on" data-showcase-switch aria-pressed="true" aria-label="切换 Cursor 连接" data-i18n-aria-label="showcase.set.swCursor"></button>
                       </div>
                       <div class="lp-switch-card">
                         <div class="lp-switch-info">
                           <strong>WorkBuddy / CodeBuddy</strong>
                           <span>~/.codebuddy/settings.json</span>
                         </div>
-                        <button type="button" class="lp-switch-btn" data-showcase-switch aria-pressed="false" aria-label="切换 WorkBuddy 连接"></button>
+                        <button type="button" class="lp-switch-btn" data-showcase-switch aria-pressed="false" aria-label="切换 WorkBuddy 连接" data-i18n-aria-label="showcase.set.swWorkbuddy"></button>
                       </div>
                     </div>
 
                     <div class="lp-settings-fold-pill">
-                      <span>▸ 项目文件夹规则与自定义脱敏（默认折叠）</span>
-                      <span class="lp-tree-tag lp-tree-tag-muted">4 条规则 · 3 条敏感词</span>
+                      <span data-i18n="showcase.set.foldTitle">▸ 项目文件夹规则与自定义脱敏（默认折叠）</span>
+                      <span class="lp-tree-tag lp-tree-tag-muted" data-i18n="showcase.set.foldTag">4 条规则 · 3 条敏感词</span>
                     </div>
 
                     <div class="lp-settings-bottom-bar">
-                      <span>开机自启动：<strong style="color:#059669;">默认开启</strong></span>
-                      <span>版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.29</strong> · 检查更新</span>
-                      <span>退出客户端</span>
+                      <span data-i18n-html="showcase.set.bot1Html">开机自启动：<strong style="color:#059669;">默认开启</strong></span>
+                      <span data-i18n-html="showcase.set.bot2Html">版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.29</strong> · 检查更新</span>
+                      <span data-i18n="showcase.set.bot3">退出客户端</span>
                     </div>
                   </div>
                 </div>
@@ -472,29 +480,29 @@
             </div>
 
             <!-- 右下角悬浮隐私边界弹窗演示 -->
-            <div class="lp-consent-toast" aria-label="按项目加入云端协作的隐私授权演示">
+            <div class="lp-consent-toast" aria-label="按项目加入云端协作的隐私授权演示" data-i18n-aria-label="consentDemo.aria">
               <div class="lp-consent-head">
                 <div class="lp-consent-head-left">
-                  <span class="lp-consent-badge">隐私授权</span>
-                  <strong>是否加入云端协作？</strong>
+                  <span class="lp-consent-badge" data-i18n="consentDemo.badge">隐私授权</span>
+                  <strong data-i18n="consentDemo.title">是否加入云端协作？</strong>
                 </div>
                 <span class="lp-consent-agent">Claude Code</span>
               </div>
-              <p class="lp-consent-path">项目目录：<code>~/git/checkout-service</code></p>
-              <p class="lp-consent-prompt">仅在您授权的项目目录内归档以便分享与接力，个人临时对话默认留在本地。</p>
+              <p class="lp-consent-path" data-i18n-html="consentDemo.pathHtml">项目目录：<code>~/git/checkout-service</code></p>
+              <p class="lp-consent-prompt" data-i18n="consentDemo.prompt">仅在您授权的项目目录内归档以便分享与接力，个人临时对话默认留在本地。</p>
               <div id="lp-consent-controls">
                 <label class="lp-consent-check">
                   <input type="checkbox" checked />
-                  <span>允许此项目后续对话自动归档以便分享</span>
+                  <span data-i18n="consentDemo.check">允许此项目后续对话自动归档以便分享</span>
                 </label>
                 <div class="lp-consent-actions">
-                  <button type="button" class="lp-consent-btn-ghost" data-consent-demo="skip">留在本地</button>
-                  <button type="button" class="lp-consent-btn-primary" data-consent-demo="allow">允许并归档</button>
+                  <button type="button" class="lp-consent-btn-ghost" data-consent-demo="skip" data-i18n="consentDemo.skip">留在本地</button>
+                  <button type="button" class="lp-consent-btn-primary" data-consent-demo="allow" data-i18n="consentDemo.allow">允许并归档</button>
                 </div>
               </div>
               <div id="lp-consent-feedback" class="lp-consent-feedback is-hidden">
-                <span id="lp-consent-feedback-text"><strong>✓ 已加入协作项目</strong> · 后续可随时生成外链或接力</span>
-                <button type="button" class="lp-consent-btn-ghost" data-consent-demo="reset">重新演示</button>
+                <span id="lp-consent-feedback-text" data-i18n-html="consentDemo.feedbackHtml"><strong>✓ 已加入协作项目</strong> · 后续可随时生成外链或接力</span>
+                <button type="button" class="lp-consent-btn-ghost" data-consent-demo="reset" data-i18n="consentDemo.reset">重新演示</button>
               </div>
             </div>
           </div>
@@ -502,23 +510,23 @@
       </section>
 
       <!-- 技术规格指标带 -->
-      <section class="lp-metrics-strip" aria-label="协作核心特性">
+      <section class="lp-metrics-strip" aria-label="协作核心特性" data-i18n-aria-label="metrics.aria">
         <div class="lp-metrics-inner">
           <div class="lp-metric-cell">
-            <div class="lp-metric-val">独立接力工作台</div>
-            <div class="lp-metric-desc">待我接力 / 我发起的 / 外链分享，交付物与 MCP 提示词一键交接</div>
+            <div class="lp-metric-val" data-i18n="metrics.m1Title">独立接力工作台</div>
+            <div class="lp-metric-desc" data-i18n="metrics.m1Desc">待我接力 / 我发起的 / 外链分享，交付物与 MCP 提示词一键交接</div>
           </div>
           <div class="lp-metric-cell">
-            <div class="lp-metric-val">本地 + 云端统一会话</div>
-            <div class="lp-metric-desc">工具 → 目录 → 会话三层归并，5 大工具上下文自由流转</div>
+            <div class="lp-metric-val" data-i18n="metrics.m2Title">本地 + 云端统一会话</div>
+            <div class="lp-metric-desc" data-i18n="metrics.m2Desc">工具 → 目录 → 会话三层归并，5 大工具上下文自由流转</div>
           </div>
           <div class="lp-metric-cell">
-            <div class="lp-metric-val">内置 AI 助手与日/周报</div>
-            <div class="lp-metric-desc">本地 CLI 引擎配合只读 MCP，支持每日/每周自动总结归档</div>
+            <div class="lp-metric-val" data-i18n="metrics.m3Title">内置 AI 助手与日/周报</div>
+            <div class="lp-metric-desc" data-i18n="metrics.m3Desc">本地 CLI 引擎配合只读 MCP，支持每日/每周自动总结归档</div>
           </div>
           <div class="lp-metric-cell">
-            <div class="lp-metric-val">隐私边界与极简常驻</div>
-            <div class="lp-metric-desc">项目规则弹窗确认 + 自定义脱敏，开机自启与一键在线更新</div>
+            <div class="lp-metric-val" data-i18n="metrics.m4Title">隐私边界与极简常驻</div>
+            <div class="lp-metric-desc" data-i18n="metrics.m4Desc">项目规则弹窗确认 + 自定义脱敏，开机自启与一键在线更新</div>
           </div>
         </div>
       </section>
@@ -528,8 +536,8 @@
         <div class="lp-container">
           <div class="lp-section-head">
             <span class="lp-kicker">COLLABORATION · ASSISTANT · GOVERNANCE</span>
-            <h2>从个人 AI 编程沉淀，到团队接力与日常复盘</h2>
-            <p>统一接管 5 大 AI 工具的工作区会话、交付产物、团队接力流与内置 AI 助手，边界由你掌控，开箱即用。</p>
+            <h2 data-i18n="feat.title">从个人 AI 编程沉淀，到团队接力与日常复盘</h2>
+            <p data-i18n="feat.sub">统一接管 5 大 AI 工具的工作区会话、交付产物、团队接力流与内置 AI 助手，边界由你掌控，开箱即用。</p>
           </div>
 
           <div class="lp-bento-grid">
@@ -537,23 +545,23 @@
               <div class="lp-bento-visual" aria-hidden="true">
                 <div class="lp-diagram-box">
                   <div class="lp-diagram-row lp-diagram-row-tint">
-                    <span>待我接力 · <code>https://…/s/k9x4m</code></span>
-                    <span class="lp-pill-ok">免登录只读 · 7天有效</span>
+                    <span data-i18n-html="feat.b1.r1aHtml">待我接力 · <code>https://…/s/k9x4m</code></span>
+                    <span class="lp-pill-ok" data-i18n="feat.b1.r1b">免登录只读 · 7天有效</span>
                   </div>
                   <div class="lp-diagram-row">
-                    <span>交付物附件 · <code>design.md</code></span>
-                    <span style="color:#2563eb;font-weight:600;">复制 MCP 提示词</span>
+                    <span data-i18n-html="feat.b1.r2aHtml">交付物附件 · <code>design.md</code></span>
+                    <span style="color:#2563eb;font-weight:600;" data-i18n="feat.b1.r2b">复制 MCP 提示词</span>
                   </div>
                   <div class="lp-diagram-row lp-diagram-row-tint">
                     <span><code>get_shared_session</code> + <code>get_shared_artifact</code></span>
-                    <span style="color:#059669;font-weight:600;">✓ 跨工具接力</span>
+                    <span style="color:#059669;font-weight:600;" data-i18n="feat.b1.r3b">✓ 跨工具接力</span>
                   </div>
                 </div>
               </div>
               <div class="lp-bento-copy">
-                <span class="lp-bento-num">01 · 团队接力与只读外链</span>
-                <h3>独立「接力」工作台，一键交接上下文与产物</h3>
-                <p>将完整的 AI 排查轨迹与交付文件打包发起团队接力或生成免登录只读外链，下游同事在自己的 AI 工具中通过 MCP 直接继承前序记忆。</p>
+                <span class="lp-bento-num" data-i18n="feat.b1.num">01 · 团队接力与只读外链</span>
+                <h3 data-i18n="feat.b1.title">独立「接力」工作台，一键交接上下文与产物</h3>
+                <p data-i18n="feat.b1.desc">将完整的 AI 排查轨迹与交付文件打包发起团队接力或生成免登录只读外链，下游同事在自己的 AI 工具中通过 MCP 直接继承前序记忆。</p>
               </div>
             </article>
 
@@ -562,22 +570,22 @@
                 <div class="lp-diagram-box">
                   <div class="lp-diagram-row lp-diagram-row-tint">
                     <span style="font-weight:600;">Claude Code / Codex / Cursor / Antigravity</span>
-                    <span class="lp-pill-ok">5 端统一视图</span>
+                    <span class="lp-pill-ok" data-i18n="feat.b2.r1b">5 端统一视图</span>
                   </div>
                   <div class="lp-diagram-row">
-                    <span><code>~/git/order-center</code> · 14 轮对话</span>
-                    <span style="color:#2563eb;font-weight:600;">已同步可分享</span>
+                    <span data-i18n-html="feat.b2.r2aHtml"><code>~/git/order-center</code> · 14 轮对话</span>
+                    <span style="color:#2563eb;font-weight:600;" data-i18n="feat.b2.r2b">已同步可分享</span>
                   </div>
                   <div class="lp-diagram-row lp-diagram-row-tint">
-                    <span>未同步本地会话 · 一键补传或预览</span>
-                    <span class="lp-pill-skip">本地 + 云端合一</span>
+                    <span data-i18n="feat.b2.r3a">未同步本地会话 · 一键补传或预览</span>
+                    <span class="lp-pill-skip" data-i18n="feat.b2.r3b">本地 + 云端合一</span>
                   </div>
                 </div>
               </div>
               <div class="lp-bento-copy">
-                <span class="lp-bento-num">02 · 统一会话三层视图</span>
-                <h3>本地会话与云端归档合并管理</h3>
-                <p>按「工具 → 项目目录 → 会话」三层树聚合本地与云端记录，支持时间范围筛选、批量补传与子代理折叠，清晰追溯每次交互细节。</p>
+                <span class="lp-bento-num" data-i18n="feat.b2.num">02 · 统一会话三层视图</span>
+                <h3 data-i18n="feat.b2.title">本地会话与云端归档合并管理</h3>
+                <p data-i18n="feat.b2.desc">按「工具 → 项目目录 → 会话」三层树聚合本地与云端记录，支持时间范围筛选、批量补传与子代理折叠，清晰追溯每次交互细节。</p>
               </div>
             </article>
 
@@ -585,23 +593,23 @@
               <div class="lp-bento-visual" aria-hidden="true">
                 <div class="lp-diagram-box">
                   <div class="lp-diagram-row lp-diagram-row-tint">
-                    <span style="font-weight:600;">内置 AI 助手 · 本地 CLI 引擎</span>
-                    <span class="lp-pill-ok">只读 MCP 查询</span>
+                    <span style="font-weight:600;" data-i18n="feat.b3.r1a">内置 AI 助手 · 本地 CLI 引擎</span>
+                    <span class="lp-pill-ok" data-i18n="feat.b3.r1b">只读 MCP 查询</span>
                   </div>
                   <div class="lp-diagram-row">
-                    <span>每日 18:30 日报 · 每周五 17:30 周报</span>
-                    <span style="color:#2563eb;font-weight:600;">自动生成归档</span>
+                    <span data-i18n="feat.b3.r2a">每日 18:30 日报 · 每周五 17:30 周报</span>
+                    <span style="color:#2563eb;font-weight:600;" data-i18n="feat.b3.r2b">自动生成归档</span>
                   </div>
                   <div class="lp-diagram-row lp-diagram-row-tint">
-                    <span>实时流式问答 · 导出 Markdown 报告</span>
-                    <span style="color:#059669;font-weight:600;">✓ 零额外配置</span>
+                    <span data-i18n="feat.b3.r3a">实时流式问答 · 导出 Markdown 报告</span>
+                    <span style="color:#059669;font-weight:600;" data-i18n="feat.b3.r3b">✓ 零额外配置</span>
                   </div>
                 </div>
               </div>
               <div class="lp-bento-copy">
-                <span class="lp-bento-num">03 · 内置本地 AI 助手与日/周报</span>
-                <h3>直接调用本机 CLI 与团队 MCP 的智能助手</h3>
-                <p>自动检测本机已登录的 Claude / Codex / WorkBuddy 等引擎，以只读 MCP 检索项目与会话进度，支持多轮对话与定时日报、周报自动生成。</p>
+                <span class="lp-bento-num" data-i18n="feat.b3.num">03 · 内置本地 AI 助手与日/周报</span>
+                <h3 data-i18n="feat.b3.title">直接调用本机 CLI 与团队 MCP 的智能助手</h3>
+                <p data-i18n="feat.b3.desc">自动检测本机已登录的 Claude / Codex / WorkBuddy 等引擎，以只读 MCP 检索项目与会话进度，支持多轮对话与定时日报、周报自动生成。</p>
               </div>
             </article>
 
@@ -610,22 +618,22 @@
                 <div class="lp-diagram-box">
                   <div class="lp-diagram-row lp-diagram-row-tint">
                     <span><code>~/git/order-center</code></span>
-                    <span class="lp-pill-ok">白名单自动同步</span>
+                    <span class="lp-pill-ok" data-i18n="feat.b4.r1b">白名单自动同步</span>
                   </div>
                   <div class="lp-diagram-row">
                     <span><code>~/tmp/quick-question</code></span>
-                    <span class="lp-pill-skip">留在本地不上传</span>
+                    <span class="lp-pill-skip" data-i18n="feat.b4.r2b">留在本地不上传</span>
                   </div>
                   <div class="lp-diagram-row lp-diagram-row-tint">
-                    <span>密钥 / 内网域名 / 自定义 <code>re:</code> 词库</span>
-                    <span style="color:#059669;font-weight:600;">上传前本地脱敏</span>
+                    <span data-i18n-html="feat.b4.r3aHtml">密钥 / 内网域名 / 自定义 <code>re:</code> 词库</span>
+                    <span style="color:#059669;font-weight:600;" data-i18n="feat.b4.r3b">上传前本地脱敏</span>
                   </div>
                 </div>
               </div>
               <div class="lp-bento-copy">
-                <span class="lp-bento-num">04 · 隐私边界与自定义脱敏</span>
-                <h3>新项目弹窗确认 + 本地规则与词库脱敏</h3>
-                <p>支持「每次询问 / 自动同步 / 仅手动」模式与项目文件夹规则（允许 / 询问 / 忽略），上传前自动擦除敏感密钥并支持自定义正则实时测试。</p>
+                <span class="lp-bento-num" data-i18n="feat.b4.num">04 · 隐私边界与自定义脱敏</span>
+                <h3 data-i18n="feat.b4.title">新项目弹窗确认 + 本地规则与词库脱敏</h3>
+                <p data-i18n="feat.b4.desc">支持「每次询问 / 自动同步 / 仅手动」模式与项目文件夹规则（允许 / 询问 / 忽略），上传前自动擦除敏感密钥并支持自定义正则实时测试。</p>
               </div>
             </article>
 
@@ -633,8 +641,8 @@
               <div class="lp-bento-visual" aria-hidden="true">
                 <div class="lp-diagram-box">
                   <div class="lp-diagram-row" style="padding:0 2px;">
-                    <span style="font-weight:700;color:#09090b;">个人投入 · 1.48M Tokens</span>
-                    <span style="color:#059669;font-weight:600;">$14.20 估算</span>
+                    <span style="font-weight:700;color:#09090b;" data-i18n="feat.b5.r1a">个人投入 · 1.48M Tokens</span>
+                    <span style="color:#059669;font-weight:600;" data-i18n="feat.b5.r1b">$14.20 估算</span>
                   </div>
                   <div class="lp-mini-bars">
                     <span style="height:36%"></span>
@@ -648,9 +656,9 @@
                 </div>
               </div>
               <div class="lp-bento-copy">
-                <span class="lp-bento-num">05 · 个人与团队 AI 消耗看板</span>
-                <h3>概览直接聚焦 Token 趋势与工具占比</h3>
-                <p>概览页直达 AI 消耗看板，一目了然掌握每日 Token 用量、预估费用、活跃项目会话以及 5 大工具和各模型的分布排行。</p>
+                <span class="lp-bento-num" data-i18n="feat.b5.num">05 · 个人与团队 AI 消耗看板</span>
+                <h3 data-i18n="feat.b5.title">概览直接聚焦 Token 趋势与工具占比</h3>
+                <p data-i18n="feat.b5.desc">概览页直达 AI 消耗看板，一目了然掌握每日 Token 用量、预估费用、活跃项目会话以及 5 大工具和各模型的分布排行。</p>
               </div>
             </article>
 
@@ -658,23 +666,23 @@
               <div class="lp-bento-visual" aria-hidden="true">
                 <div class="lp-diagram-box">
                   <div class="lp-diagram-row lp-diagram-row-tint">
-                    <span>左侧导航窄屏自动收起为图标栏</span>
-                    <span class="lp-pill-ok">响应式布局</span>
+                    <span data-i18n="feat.b6.r1a">左侧导航窄屏自动收起为图标栏</span>
+                    <span class="lp-pill-ok" data-i18n="feat.b6.r1b">响应式布局</span>
                   </div>
                   <div class="lp-diagram-row">
-                    <span>默认开机静默自启 · 托盘唤醒记住窗口尺寸</span>
+                    <span data-i18n="feat.b6.r2a">默认开机静默自启 · 托盘唤醒记住窗口尺寸</span>
                     <span style="color:#2563eb;font-weight:600;">macOS / Win</span>
                   </div>
                   <div class="lp-diagram-row lp-diagram-row-tint">
-                    <span>设置页一键检查并应用服务端新版</span>
-                    <span style="color:#059669;font-weight:600;">✓ 在线更新</span>
+                    <span data-i18n="feat.b6.r3a">设置页一键检查并应用服务端新版</span>
+                    <span style="color:#059669;font-weight:600;" data-i18n="feat.b6.r3b">✓ 在线更新</span>
                   </div>
                 </div>
               </div>
               <div class="lp-bento-copy">
-                <span class="lp-bento-num">06 · 智能窗口与一键在线更新</span>
-                <h3>默认开机常驻、窗口记忆与内置升级</h3>
-                <p>安装后默认开启静默自启动，macOS 与 Windows 均支持托盘快速唤起与窗口尺寸记忆；左侧导航窄屏自动图标化，设置底栏即可检查更新。</p>
+                <span class="lp-bento-num" data-i18n="feat.b6.num">06 · 智能窗口与一键在线更新</span>
+                <h3 data-i18n="feat.b6.title">默认开机常驻、窗口记忆与内置升级</h3>
+                <p data-i18n="feat.b6.desc">安装后默认开启静默自启动，macOS 与 Windows 均支持托盘快速唤起与窗口尺寸记忆；左侧导航窄屏自动图标化，设置底栏即可检查更新。</p>
               </div>
             </article>
           </div>
@@ -686,8 +694,8 @@
         <div class="lp-container">
           <div class="lp-section-head">
             <span class="lp-kicker">FIVE AGENTS · SEAMLESS HANDOFF</span>
-            <h2>各用各的 AI 工具，上下文依然可以自由流转</h2>
-            <p>无论团队成员偏好 Claude Code、Codex、Antigravity、WorkBuddy 还是 Cursor，桌面端拨动开关即可加入协作流。</p>
+            <h2 data-i18n="agents.title">各用各的 AI 工具，上下文依然可以自由流转</h2>
+            <p data-i18n="agents.sub">无论团队成员偏好 Claude Code、Codex、Antigravity、WorkBuddy 还是 Cursor，桌面端拨动开关即可加入协作流。</p>
           </div>
 
           <div class="lp-agents-grid">
@@ -696,7 +704,7 @@
                 <h3>Claude Code</h3>
                 <span class="lp-agent-dot" style="background:#ea580c;" aria-hidden="true"></span>
               </div>
-              <p>完整沉淀提示词、子代理协作轨迹与产出文件，随时打包分享给队友。</p>
+              <p data-i18n="agents.claude">完整沉淀提示词、子代理协作轨迹与产出文件，随时打包分享给队友。</p>
               <div class="lp-agent-hook">~/.claude/settings.json</div>
             </article>
 
@@ -705,7 +713,7 @@
                 <h3>Codex</h3>
                 <span class="lp-agent-dot" style="background:#059669;" aria-hidden="true"></span>
               </div>
-              <p>一键接入本地与云端会话树，代码代理的排查步骤与修改结论清晰可复用。</p>
+              <p data-i18n="agents.codex">一键接入本地与云端会话树，代码代理的排查步骤与修改结论清晰可复用。</p>
               <div class="lp-agent-hook">~/.codex/hooks.json</div>
             </article>
 
@@ -714,7 +722,7 @@
                 <h3>Antigravity</h3>
                 <span class="lp-agent-dot" style="background:#2563eb;" aria-hidden="true"></span>
               </div>
-              <p>多步骤规划与并行子代理对话自动归并到主会话，一键接力给下游同事。</p>
+              <p data-i18n="agents.antigravity">多步骤规划与并行子代理对话自动归并到主会话，一键接力给下游同事。</p>
               <div class="lp-agent-hook">~/.gemini/config/hooks.json</div>
             </article>
 
@@ -723,7 +731,7 @@
                 <h3>WorkBuddy</h3>
                 <span class="lp-agent-dot" style="background:#7c3aed;" aria-hidden="true"></span>
               </div>
-              <p>兼容国内版与国际版 WorkBuddy / CodeBuddy，研发与产品协作会话一键互通。</p>
+              <p data-i18n="agents.workbuddy">兼容国内版与国际版 WorkBuddy / CodeBuddy，研发与产品协作会话一键互通。</p>
               <div class="lp-agent-hook">~/.codebuddy/settings.json</div>
             </article>
 
@@ -732,7 +740,7 @@
                 <h3>Cursor</h3>
                 <span class="lp-agent-dot" style="background:#0891b2;" aria-hidden="true"></span>
               </div>
-              <p>编辑器内编码问答按项目归档，本地脱敏后即可生成免登录分享外链。</p>
+              <p data-i18n="agents.cursor">编辑器内编码问答按项目归档，本地脱敏后即可生成免登录分享外链。</p>
               <div class="lp-agent-hook">~/.cursor/hooks.json</div>
             </article>
           </div>
@@ -744,25 +752,25 @@
         <div class="lp-container">
           <div class="lp-section-head">
             <span class="lp-kicker">GET STARTED IN 60 SECONDS</span>
-            <h2>选择您的系统，三步开启协作流</h2>
-            <p>macOS 与 Windows 提供开箱即用的原生桌面客户端；无桌面环境的 Linux 服务器提供单文件 CLI。</p>
+            <h2 data-i18n="dl.title">选择您的系统，三步开启协作流</h2>
+            <p data-i18n="dl.sub">macOS 与 Windows 提供开箱即用的原生桌面客户端；无桌面环境的 Linux 服务器提供单文件 CLI。</p>
           </div>
 
           <div class="lp-steps-grid">
             <div class="lp-step-card">
               <span class="lp-step-num">01</span>
-              <h3>下载并运行客户端</h3>
-              <p>macOS 打开 <code>.dmg</code> 拖入「应用程序」，Windows 双击 <code>.exe</code> 即可常驻菜单栏与托盘。</p>
+              <h3 data-i18n="dl.s1Title">下载并运行客户端</h3>
+              <p data-i18n-html="dl.s1DescHtml">macOS 打开 <code>.dmg</code> 拖入「应用程序」，Windows 双击 <code>.exe</code> 即可常驻菜单栏与托盘。</p>
             </div>
             <div class="lp-step-card">
               <span class="lp-step-num">02</span>
-              <h3>浏览器一键授权登录</h3>
-              <p>点击客户端内「登录」跳转到团队空间确认授权码，您的身份与个人密钥自动写回本机。</p>
+              <h3 data-i18n="dl.s2Title">浏览器一键授权登录</h3>
+              <p data-i18n="dl.s2Desc">点击客户端内「登录」跳转到团队空间确认授权码，您的身份与个人密钥自动写回本机。</p>
             </div>
             <div class="lp-step-card">
               <span class="lp-step-num">03</span>
-              <h3>按项目归档、分享与接力</h3>
-              <p>开启需要的 AI 工具开关，挑选要分享的项目会话，一键生成外链或向队友发起 AI 接力。</p>
+              <h3 data-i18n="dl.s3Title">按项目归档、分享与接力</h3>
+              <p data-i18n="dl.s3Desc">开启需要的 AI 工具开关，挑选要分享的项目会话，一键生成外链或向队友发起 AI 接力。</p>
             </div>
           </div>
 
@@ -776,14 +784,14 @@
                     </svg>
                   </div>
                   <div>
-                    <h3>macOS 客户端</h3>
+                    <h3 data-i18n="dl.macTitle">macOS 客户端</h3>
                     <div class="lp-os-arch">Universal · Apple Silicon &amp; Intel</div>
                   </div>
                 </div>
-                <span class="lp-rec-badge">推荐当前系统</span>
+                <span class="lp-rec-badge" data-i18n="dl.recBadge">推荐当前系统</span>
               </div>
 
-              <p class="lp-download-desc">原生 Cocoa 菜单栏桌面端，集成接力工作台、统一会话树、本地 AI 助手与定时日/周报，默认开机静默常驻并支持应用内一键更新。</p>
+              <p class="lp-download-desc" data-i18n="dl.macDesc">原生 Cocoa 菜单栏桌面端，集成接力工作台、统一会话树、本地 AI 助手与定时日/周报，默认开机静默常驻并支持应用内一键更新。</p>
 
               <div class="lp-download-meta">
                 <span data-lp-version>v0.2.29</span>
@@ -792,7 +800,7 @@
               </div>
 
               <div class="lp-download-actions">
-                <a href="/downloads/AgentFlow-macos.dmg" download class="lp-btn lp-btn-accent lp-btn-md lp-btn-full">下载 AgentFlow-macos.dmg</a>
+                <a href="/downloads/AgentFlow-macos.dmg" download class="lp-btn lp-btn-accent lp-btn-md lp-btn-full" data-i18n="dl.macBtn">下载 AgentFlow-macos.dmg</a>
               </div>
             </article>
 
@@ -805,14 +813,14 @@
                     </svg>
                   </div>
                   <div>
-                    <h3>Windows 客户端</h3>
+                    <h3 data-i18n="dl.winTitle">Windows 客户端</h3>
                     <div class="lp-os-arch">Windows 10 / 11 · x64</div>
                   </div>
                 </div>
-                <span class="lp-rec-badge">推荐当前系统</span>
+                <span class="lp-rec-badge" data-i18n="dl.recBadge">推荐当前系统</span>
               </div>
 
-              <p class="lp-download-desc">单文件原生桌面应用，常驻系统托盘并自动记忆窗口尺寸，零命令行即可完成接力分享、本地 AI 助手问答与在线更新。</p>
+              <p class="lp-download-desc" data-i18n="dl.winDesc">单文件原生桌面应用，常驻系统托盘并自动记忆窗口尺寸，零命令行即可完成接力分享、本地 AI 助手问答与在线更新。</p>
 
               <div class="lp-download-meta">
                 <span data-lp-version>v0.2.29</span>
@@ -821,7 +829,7 @@
               </div>
 
               <div class="lp-download-actions">
-                <a href="/downloads/AgentFlow-windows-amd64.exe" download class="lp-btn lp-btn-primary lp-btn-md lp-btn-full">下载 AgentFlow-windows-amd64.exe</a>
+                <a href="/downloads/AgentFlow-windows-amd64.exe" download class="lp-btn lp-btn-primary lp-btn-md lp-btn-full" data-i18n="dl.winBtn">下载 AgentFlow-windows-amd64.exe</a>
               </div>
             </article>
 
@@ -835,14 +843,14 @@
                     </svg>
                   </div>
                   <div>
-                    <h3>Linux CLI</h3>
-                    <div class="lp-os-arch">Linux x86_64 · 无桌面环境</div>
+                    <h3 data-i18n="dl.linuxTitle">Linux CLI</h3>
+                    <div class="lp-os-arch" data-i18n="dl.linuxArch">Linux x86_64 · 无桌面环境</div>
                   </div>
                 </div>
-                <span class="lp-rec-badge">推荐当前系统</span>
+                <span class="lp-rec-badge" data-i18n="dl.recBadge">推荐当前系统</span>
               </div>
 
-              <p class="lp-download-desc">面向远程开发机与容器环境的零依赖二进制，支持浏览器授权登录与会话分享管理。</p>
+              <p class="lp-download-desc" data-i18n="dl.linuxDesc">面向远程开发机与容器环境的零依赖二进制，支持浏览器授权登录与会话分享管理。</p>
 
               <div class="lp-download-meta">
                 <span data-lp-version>v0.2.29</span>
@@ -856,8 +864,8 @@
               </div>
 
               <div class="lp-download-actions">
-                <a href="/downloads/agent-flow-linux-amd64" download class="lp-btn lp-btn-outline lp-btn-md lp-btn-full">下载二进制</a>
-                <button type="button" class="lp-btn lp-btn-ghost lp-btn-md btn-copy-cmd" data-copy-target="landing-linux-cli-cmd">复制命令</button>
+                <a href="/downloads/agent-flow-linux-amd64" download class="lp-btn lp-btn-outline lp-btn-md lp-btn-full" data-i18n="dl.linuxBtn">下载二进制</a>
+                <button type="button" class="lp-btn lp-btn-ghost lp-btn-md btn-copy-cmd" data-copy-target="landing-linux-cli-cmd" data-i18n="dl.copyCmd">复制命令</button>
               </div>
             </article>
           </div>
@@ -870,14 +878,15 @@
         <div class="lp-footer-left">
           <strong>AgentFlow</strong>
           <span>·</span>
-          <span>跨 5 大 AI 编程工具的协作与分享平台</span>
+          <span data-i18n="lp.footerTagline">跨 5 大 AI 编程工具的协作与分享平台</span>
         </div>
         <div class="lp-footer-links">
           <a href="/downloads/AgentFlow-macos.dmg" download>macOS (.dmg)</a>
           <a href="/downloads/AgentFlow-windows-amd64.exe" download>Windows (.exe)</a>
           <a href="/downloads/agent-flow-linux-amd64" download>Linux CLI</a>
-          <button type="button" class="lp-footer-login-btn" data-open-release-notes>更新日志</button>
-          <button type="button" id="btn-footer-login" class="lp-footer-login-btn">团队空间</button>
+          <button type="button" class="lp-footer-login-btn" data-open-release-notes data-i18n="nav.releaseNotes">更新日志</button>
+          <button type="button" class="lp-footer-login-btn" data-lang-toggle>English</button>
+          <button type="button" id="btn-footer-login" class="lp-footer-login-btn" data-i18n="nav.workspace">团队空间</button>
         </div>
       </div>
     </footer>
@@ -909,14 +918,15 @@
           <span>AgentFlow</span>
         </a>
         <div class="public-share-header-right">
-          <span class="public-share-pill">只读外链分享</span>
-          <a href="/" class="btn btn-secondary btn-sm">打开工作台</a>
+          <span class="public-share-pill" data-i18n="pub.pill">只读外链分享</span>
+          <a href="/" class="btn btn-secondary btn-sm" data-i18n="pub.openWorkspace">打开工作台</a>
+          <button type="button" class="btn btn-ghost btn-sm lang-toggle-btn" data-lang-toggle aria-label="Switch language">EN</button>
         </div>
       </div>
     </header>
 
     <main id="public-share-content" class="public-share-main">
-      <div class="panel public-share-loading">正在加载分享会话内容...</div>
+      <div class="panel public-share-loading" data-i18n="pub.loading">正在加载分享会话内容...</div>
     </main>
   </div>
 
@@ -949,54 +959,56 @@
             <div class="brand-text">
               <div class="brand-title-row">
                 <h1 class="brand-title">AgentFlow</h1>
-                <span id="health-pill" class="status-pill status-loading" title="服务连接状态">
+                <span id="health-pill" class="status-pill status-loading" title="服务连接状态" data-i18n-title="ws.healthTitle">
                   <span class="status-dot"></span>
-                  <span id="health-text">检查中...</span>
+                  <span id="health-text" data-i18n="ws.healthChecking">检查中...</span>
                 </span>
               </div>
-              <p id="scope-badge" class="scope-badge">正在加载权限范围...</p>
+              <p id="scope-badge" class="scope-badge" data-i18n="ws.scopeLoading">正在加载权限范围...</p>
             </div>
           </div>
 
-          <nav id="main-view-tabs" class="view-tabs" aria-label="主功能视图">
-            <button type="button" class="view-tab-btn is-active" data-view="overview">团队概览</button>
-            <button type="button" class="view-tab-btn" data-view="org">组织架构</button>
-            <button type="button" class="view-tab-btn" data-view="guide">客户端下载</button>
+          <nav id="main-view-tabs" class="view-tabs" aria-label="主功能视图" data-i18n-aria-label="ws.tabsAria">
+            <button type="button" class="view-tab-btn is-active" data-view="overview" data-i18n="ws.tabOverview">团队概览</button>
+            <button type="button" class="view-tab-btn" data-view="org" data-i18n="ws.tabOrg">组织架构</button>
+            <button type="button" class="view-tab-btn" data-view="guide" data-i18n="ws.tabGuide">客户端下载</button>
           </nav>
         </div>
 
         <div class="topbar-actions">
           <div id="enterprise-switcher-wrap" class="enterprise-switcher-wrap is-hidden">
-            <label class="sr-only" for="enterprise-switcher">切换企业视角</label>
+            <label class="sr-only" for="enterprise-switcher" data-i18n="ws.switchEntLabel">切换企业视角</label>
             <select id="enterprise-switcher" class="select-input select-compact">
-              <option value="">全部企业</option>
+              <option value="" data-i18n="ws.allEnterprises">全部企业</option>
             </select>
           </div>
 
-          <button type="button" id="btn-refresh" class="btn btn-secondary" title="刷新当前视图数据">
+          <button type="button" id="btn-refresh" class="btn btn-secondary" title="刷新当前视图数据" data-i18n-title="ws.refreshTitle">
             <svg class="icon icon-refresh" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
               <polyline points="21 3 21 9 15 9" />
             </svg>
-            <span>刷新</span>
+            <span data-i18n="ws.refresh">刷新</span>
           </button>
 
-          <button type="button" id="btn-topbar-upgrade" class="btn btn-secondary btn-topbar-upgrade is-hidden" title="检查或执行系统一键升级">
+          <button type="button" id="btn-topbar-upgrade" class="btn btn-secondary btn-topbar-upgrade is-hidden" title="检查或执行系统一键升级" data-i18n-title="ws.upgradeTitle">
             <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 19V5" />
               <polyline points="5 12 12 5 19 12" />
             </svg>
-            <span id="topbar-upgrade-label">升级</span>
-            <span id="topbar-upgrade-badge" class="topbar-upgrade-badge is-hidden">新</span>
+            <span id="topbar-upgrade-label" data-i18n="ws.upgrade">升级</span>
+            <span id="topbar-upgrade-badge" class="topbar-upgrade-badge is-hidden" data-i18n="ws.upgradeNew">新</span>
           </button>
 
-          <button type="button" id="btn-auth" class="btn btn-ghost is-hidden" title="配置管理访问密钥">
+          <button type="button" id="btn-auth" class="btn btn-ghost is-hidden" title="配置管理访问密钥" data-i18n-title="ws.authTitle">
             <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
               <path d="M7 11V7a5 5 0 0 1 10 0v4" />
             </svg>
-            <span>密钥</span>
+            <span data-i18n="ws.auth">密钥</span>
           </button>
+
+          <button type="button" class="btn btn-ghost btn-sm lang-toggle-btn" data-lang-toggle aria-label="Switch language">EN</button>
 
           <!-- 账号菜单 -->
           <div id="account-bar" class="account-menu-wrap is-hidden">
@@ -1013,11 +1025,11 @@
             <div id="account-dropdown" class="account-dropdown is-hidden" role="menu">
               <div class="account-dropdown-head">
                 <strong id="dropdown-user-name">admin</strong>
-                <span id="dropdown-user-scope" class="dropdown-scope-text">全部企业</span>
+                <span id="dropdown-user-scope" class="dropdown-scope-text" data-i18n="ws.allEnterprises">全部企业</span>
               </div>
-              <button type="button" id="btn-change-password" class="dropdown-item" role="menuitem">修改密码</button>
-              <button type="button" id="btn-system-upgrade" class="dropdown-item is-hidden" role="menuitem">系统升级</button>
-              <button type="button" id="btn-logout" class="dropdown-item dropdown-item-danger" role="menuitem">退出登录</button>
+              <button type="button" id="btn-change-password" class="dropdown-item" role="menuitem" data-i18n="ws.changePwd">修改密码</button>
+              <button type="button" id="btn-system-upgrade" class="dropdown-item is-hidden" role="menuitem" data-i18n="ws.sysUpgrade">系统升级</button>
+              <button type="button" id="btn-logout" class="dropdown-item dropdown-item-danger" role="menuitem" data-i18n="ws.logout">退出登录</button>
             </div>
           </div>
         </div>
@@ -1033,11 +1045,11 @@
             <line x1="12" y1="8" x2="12" y2="12" />
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
-          <span id="error-banner-text">无法加载看板数据</span>
+          <span id="error-banner-text" data-i18n="ws.errDefault">无法加载看板数据</span>
         </div>
         <div class="alert-actions">
-          <button type="button" id="btn-error-auth" class="btn btn-sm btn-secondary is-hidden">配置访问密钥</button>
-          <button type="button" id="btn-error-retry" class="btn btn-sm btn-secondary">重试</button>
+          <button type="button" id="btn-error-auth" class="btn btn-sm btn-secondary is-hidden" data-i18n="ws.errConfigKey">配置访问密钥</button>
+          <button type="button" id="btn-error-retry" class="btn btn-sm btn-secondary" data-i18n="ws.retry">重试</button>
         </div>
       </div>
 
@@ -1049,37 +1061,37 @@
             <line x1="12" y1="9" x2="12" y2="13" />
             <line x1="12" y1="17" x2="12.01" y2="17" />
           </svg>
-          <span>安全提示：您当前仍在使用初始默认密码，建议立即修改密码以保障数据安全。</span>
+          <span data-i18n="ws.pwdWarnText">安全提示：您当前仍在使用初始默认密码，建议立即修改密码以保障数据安全。</span>
         </div>
         <div class="alert-actions">
-          <button type="button" id="btn-banner-change-pwd" class="btn btn-sm btn-primary">立即修改密码</button>
-          <button type="button" id="btn-banner-dismiss" class="btn btn-sm btn-ghost">暂不提醒</button>
+          <button type="button" id="btn-banner-change-pwd" class="btn btn-sm btn-primary" data-i18n="ws.pwdWarnNow">立即修改密码</button>
+          <button type="button" id="btn-banner-dismiss" class="btn btn-sm btn-ghost" data-i18n="ws.pwdWarnDismiss">暂不提醒</button>
         </div>
       </div>
 
       <!-- ==================== 视图一：团队概览 (#view-overview) ==================== -->
       <div id="view-overview" class="view-section">
         <!-- 桌面客户端提示条 -->
-        <div class="overview-client-notice" role="region" aria-label="桌面客户端提示">
+        <div class="overview-client-notice" role="region" aria-label="桌面客户端提示" data-i18n-aria-label="ov.noticeAria">
           <div class="overview-client-notice-text">
-            <span class="overview-notice-badge">桌面端</span>
-            <span>日常同步、弹窗授权与分享外链请在桌面客户端操作</span>
+            <span class="overview-notice-badge" data-i18n="ov.noticeBadge">桌面端</span>
+            <span data-i18n="ov.noticeText">日常同步、弹窗授权与分享外链请在桌面客户端操作</span>
           </div>
-          <button type="button" id="btn-overview-download-client" class="btn btn-secondary btn-sm">下载客户端</button>
+          <button type="button" id="btn-overview-download-client" class="btn btn-secondary btn-sm" data-i18n="ov.downloadClient">下载客户端</button>
         </div>
 
         <!-- 概览筛选栏 -->
-        <section id="overview-scope-banner" class="scope-banner overview-filter-bar" aria-label="概览筛选">
+        <section id="overview-scope-banner" class="scope-banner overview-filter-bar" aria-label="概览筛选" data-i18n-aria-label="ov.filterAria">
           <div class="overview-filter-main">
             <span class="overview-filter-heading">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
               </svg>
-              <span>筛选</span>
+              <span data-i18n="ov.filterHeading">筛选</span>
             </span>
 
             <div id="overview-dept-filter-group" class="overview-filter-item">
-              <span class="overview-filter-label">部门/成员</span>
+              <span class="overview-filter-label" data-i18n="ov.deptMember">部门/成员</span>
               <div id="org-picker-wrap" class="org-picker-wrap">
                 <button
                   type="button"
@@ -1088,64 +1100,65 @@
                   aria-expanded="false"
                   aria-haspopup="true"
                 >
-                  <span id="org-filter-label" class="org-picker-label-text">全部部门 / 成员</span>
+                  <span id="org-filter-label" class="org-picker-label-text" data-i18n="ov.allDeptMember">全部部门 / 成员</span>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                     <polyline points="6 9 12 15 18 9" />
                   </svg>
                 </button>
-                <div id="org-filter-popover" class="org-picker-popover is-hidden" role="dialog" aria-label="选择部门或成员">
+                <div id="org-filter-popover" class="org-picker-popover is-hidden" role="dialog" aria-label="选择部门或成员" data-i18n-aria-label="ov.pickerAria">
                   <div class="org-picker-popover-head">
                     <input
                       type="search"
                       id="org-filter-search"
                       class="text-input org-picker-search"
                       placeholder="搜索部门或成员..."
+                      data-i18n-placeholder="ov.pickerPlaceholder"
                       autocomplete="off"
                     />
                     <button type="button" id="btn-org-filter-all" class="org-picker-all-btn">
-                      <span>全部部门 / 成员</span>
-                      <span class="org-picker-all-hint">清除组织筛选</span>
+                      <span data-i18n="ov.allDeptMember">全部部门 / 成员</span>
+                      <span class="org-picker-all-hint" data-i18n="ov.pickerClearHint">清除组织筛选</span>
                     </button>
                   </div>
                   <div id="org-filter-tree" class="org-picker-list">
-                    <div class="org-picker-empty">正在加载组织架构...</div>
+                    <div class="org-picker-empty" data-i18n="ov.pickerLoading">正在加载组织架构...</div>
                   </div>
                 </div>
               </div>
             </div>
 
             <div class="overview-filter-item overview-filter-date-item">
-              <span class="overview-filter-label">日期</span>
+              <span class="overview-filter-label" data-i18n="ov.date">日期</span>
               <div class="date-range-group">
-                <div id="overview-date-presets" class="segmented-control" role="group" aria-label="快捷日期范围">
-                  <button type="button" class="seg-btn" data-preset="today">今天</button>
-                  <button type="button" class="seg-btn" data-preset="yesterday">昨天</button>
-                  <button type="button" class="seg-btn is-active" data-preset="this_week">本周</button>
-                  <button type="button" class="seg-btn" data-preset="this_month">本月</button>
-                  <button type="button" class="seg-btn" data-preset="last_month">上月</button>
+                <div id="overview-date-presets" class="segmented-control" role="group" aria-label="快捷日期范围" data-i18n-aria-label="ov.datePresetsAria">
+                  <button type="button" class="seg-btn" data-preset="today" data-i18n="ov.preset.today">今天</button>
+                  <button type="button" class="seg-btn" data-preset="yesterday" data-i18n="ov.preset.yesterday">昨天</button>
+                  <button type="button" class="seg-btn is-active" data-preset="this_week" data-i18n="ov.preset.this_week">本周</button>
+                  <button type="button" class="seg-btn" data-preset="this_month" data-i18n="ov.preset.this_month">本月</button>
+                  <button type="button" class="seg-btn" data-preset="last_month" data-i18n="ov.preset.last_month">上月</button>
                 </div>
                 <div class="date-inputs-wrap">
-                  <input type="date" id="filter-start-date" class="date-input" aria-label="开始日期" />
-                  <span class="date-sep">至</span>
-                  <input type="date" id="filter-end-date" class="date-input" aria-label="结束日期" />
+                  <input type="date" id="filter-start-date" class="date-input" aria-label="开始日期" data-i18n-aria-label="ov.startDateAria" />
+                  <span class="date-sep" data-i18n="ov.dateSep">至</span>
+                  <input type="date" id="filter-end-date" class="date-input" aria-label="结束日期" data-i18n-aria-label="ov.endDateAria" />
                 </div>
               </div>
             </div>
 
             <div class="overview-filter-item">
-              <label class="overview-filter-label" for="model-filter">模型用量</label>
+              <label class="overview-filter-label" for="model-filter" data-i18n="ov.modelLabel">模型用量</label>
               <select id="model-filter" class="select-input select-compact">
-                <option value="">全部模型</option>
+                <option value="" data-i18n="ov.allModels">全部模型</option>
               </select>
             </div>
 
-            <button type="button" id="btn-overview-filter-reset" class="btn btn-ghost btn-sm is-hidden">重置</button>
+            <button type="button" id="btn-overview-filter-reset" class="btn btn-ghost btn-sm is-hidden" data-i18n="ov.reset">重置</button>
           </div>
           <span id="overview-scope-pill" class="count-badge">--</span>
         </section>
 
         <!-- 空数据引导横幅 -->
-        <section id="empty-onboarding" class="onboarding-card is-hidden" aria-label="快速上手引导">
+        <section id="empty-onboarding" class="onboarding-card is-hidden" aria-label="快速上手引导" data-i18n-aria-label="ov.onboardingAria">
           <div class="onboarding-icon" aria-hidden="true">
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 2L2 7l10 5 10-5-10-5z" />
@@ -1154,22 +1167,22 @@
             </svg>
           </div>
           <div class="onboarding-body">
-            <h2 id="onboarding-title">当前权限范围内暂无 AI 协作上报记录</h2>
-            <p id="onboarding-desc">
+            <h2 id="onboarding-title" data-i18n="ov.onboardingTitle">当前权限范围内暂无 AI 协作上报记录</h2>
+            <p id="onboarding-desc" data-i18n-html="ov.onboardingDescHtml">
               当前时间窗口内尚无协作归档记录。您可以切换时间窗口，或下载 <strong>AgentFlow 桌面客户端</strong>跟随向导一键登录并按项目开启协作分享。
             </p>
             <div class="onboarding-actions">
-              <button type="button" id="btn-onboarding-30d" class="btn btn-secondary btn-sm">切换至近 30 天</button>
-              <button type="button" id="btn-onboarding-guide" class="btn btn-primary btn-sm">下载客户端</button>
+              <button type="button" id="btn-onboarding-30d" class="btn btn-secondary btn-sm" data-i18n="ov.switch30d">切换至近 30 天</button>
+              <button type="button" id="btn-onboarding-guide" class="btn btn-primary btn-sm" data-i18n="ov.downloadClient">下载客户端</button>
             </div>
           </div>
         </section>
 
         <!-- 4 张核心 KPI 卡片 -->
-        <section class="kpi-grid" aria-label="核心指标总览">
+        <section class="kpi-grid" aria-label="核心指标总览" data-i18n-aria-label="ov.kpiAria">
           <article class="kpi-card">
             <div class="kpi-header">
-              <span class="kpi-label">总 Token 消耗</span>
+              <span class="kpi-label" data-i18n="ov.kpiTokens">总 Token 消耗</span>
               <span class="kpi-icon kpi-icon-blue" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
@@ -1177,12 +1190,12 @@
               </span>
             </div>
             <div id="kpi-tokens-value" class="kpi-value">--</div>
-            <div id="kpi-tokens-sub" class="kpi-sub">输入 -- · 输出 -- · 缓存 --</div>
+            <div id="kpi-tokens-sub" class="kpi-sub" data-i18n="ov.kpiTokensSubDefault">输入 -- · 输出 -- · 缓存 --</div>
           </article>
 
           <article class="kpi-card">
             <div class="kpi-header">
-              <span class="kpi-label">预估费用 (USD)</span>
+              <span class="kpi-label" data-i18n="ov.kpiCost">预估费用 (USD)</span>
               <span class="kpi-icon kpi-icon-emerald" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <line x1="12" y1="1" x2="12" y2="23" />
@@ -1191,12 +1204,12 @@
               </span>
             </div>
             <div id="kpi-cost-value" class="kpi-value">--</div>
-            <div id="kpi-cost-sub" class="kpi-sub">按模型官方单价实时估算</div>
+            <div id="kpi-cost-sub" class="kpi-sub" data-i18n="ov.kpiCostSubDefault">按模型官方单价实时估算</div>
           </article>
 
           <article class="kpi-card">
             <div class="kpi-header">
-              <span id="kpi-projects-label" class="kpi-label">活跃项目数</span>
+              <span id="kpi-projects-label" class="kpi-label" data-i18n="ov.kpiProjects">活跃项目数</span>
               <span class="kpi-icon kpi-icon-indigo" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
@@ -1204,12 +1217,12 @@
               </span>
             </div>
             <div id="kpi-projects-value" class="kpi-value">--</div>
-            <div id="kpi-projects-sub" class="kpi-sub">统计周期内有推进记录的仓库</div>
+            <div id="kpi-projects-sub" class="kpi-sub" data-i18n="ov.kpiProjectsSubDefault">统计周期内有推进记录的仓库</div>
           </article>
 
           <article class="kpi-card">
             <div class="kpi-header">
-              <span id="kpi-employees-label" class="kpi-label">活跃员工与交互轮次</span>
+              <span id="kpi-employees-label" class="kpi-label" data-i18n="ov.kpiEmployees">活跃员工与交互轮次</span>
               <span class="kpi-icon kpi-icon-amber" aria-hidden="true">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
@@ -1220,67 +1233,67 @@
               </span>
             </div>
             <div id="kpi-employees-value" class="kpi-value">--</div>
-            <div id="kpi-employees-sub" class="kpi-sub">-- 次交互 · -- 个会话</div>
+            <div id="kpi-employees-sub" class="kpi-sub" data-i18n="ov.kpiEmployeesSubDefault">-- 次交互 · -- 个会话</div>
           </article>
         </section>
 
         <!-- 纯 SVG 数据可视化区 -->
-        <section class="charts-grid" aria-label="效能趋势与分布图表">
+        <section class="charts-grid" aria-label="效能趋势与分布图表" data-i18n-aria-label="ov.chartsAria">
           <article class="panel chart-panel-wide">
             <div class="panel-header">
               <div>
-                <h2 class="panel-title">每日 Token 消耗趋势</h2>
-                <p id="trend-subtitle" class="panel-desc">按天统计权限范围内 AI Token 用量与交互活跃度</p>
+                <h2 class="panel-title" data-i18n="ov.trendTitle">每日 Token 消耗趋势</h2>
+                <p id="trend-subtitle" class="panel-desc" data-i18n="ov.trendSub">按天统计权限范围内 AI Token 用量与交互活跃度</p>
               </div>
-              <div class="chart-mode-toggle" role="group" aria-label="趋势指标切换">
-                <button type="button" class="chip-btn is-active" data-trend-metric="tokens">Token 用量</button>
-                <button type="button" class="chip-btn" data-trend-metric="events">交互轮次</button>
-                <button type="button" class="chip-btn" data-trend-metric="cost">预估费用</button>
+              <div class="chart-mode-toggle" role="group" aria-label="趋势指标切换" data-i18n-aria-label="ov.trendToggleAria">
+                <button type="button" class="chip-btn is-active" data-trend-metric="tokens" data-i18n="ov.trendTokens">Token 用量</button>
+                <button type="button" class="chip-btn" data-trend-metric="events" data-i18n="ov.trendEvents">交互轮次</button>
+                <button type="button" class="chip-btn" data-trend-metric="cost" data-i18n="ov.trendCost">预估费用</button>
               </div>
             </div>
             <div id="trend-chart-container" class="chart-body trend-chart-body">
-              <div class="chart-empty">加载趋势图...</div>
+              <div class="chart-empty" data-i18n="ov.trendLoading">加载趋势图...</div>
             </div>
           </article>
 
           <article class="panel">
             <div class="panel-header">
               <div>
-                <h2 class="panel-title">各智能体使用占比</h2>
-                <p class="panel-desc">五大 AI 编程工具 Token 分布</p>
+                <h2 class="panel-title" data-i18n="ov.agentTitle">各智能体使用占比</h2>
+                <p class="panel-desc" data-i18n="ov.agentDesc">五大 AI 编程工具 Token 分布</p>
               </div>
             </div>
             <div id="agent-chart-container" class="chart-body">
-              <div class="chart-empty">加载分布图...</div>
+              <div class="chart-empty" data-i18n="ov.agentLoading">加载分布图...</div>
             </div>
           </article>
 
           <article class="panel">
             <div class="panel-header">
               <div>
-                <h2 class="panel-title">模型分布 Top 排行</h2>
-                <p class="panel-desc">各底层大模型的 Token 与费用占比</p>
+                <h2 class="panel-title" data-i18n="ov.modelTitle">模型分布 Top 排行</h2>
+                <p class="panel-desc" data-i18n="ov.modelDesc">各底层大模型的 Token 与费用占比</p>
               </div>
             </div>
             <div id="model-chart-container" class="chart-body">
-              <div class="chart-empty">加载模型分布...</div>
+              <div class="chart-empty" data-i18n="ov.modelLoading">加载模型分布...</div>
             </div>
           </article>
         </section>
 
         <!-- 员工动态面板 -->
-        <section id="employees-section" class="panel" aria-label="员工动态面板">
+        <section id="employees-section" class="panel" aria-label="员工动态面板" data-i18n-aria-label="ov.empPanelTitle">
           <div class="panel-header panel-header-wrap">
             <div>
-              <h2 id="employees-section-title" class="panel-title">员工动态面板</h2>
-              <p id="employees-section-desc" class="panel-desc">查看当前筛选范围内成员 AI 使用偏好、参与项目数与最新工作摘要，点击查看详细轨迹</p>
+              <h2 id="employees-section-title" class="panel-title" data-i18n="ov.empPanelTitle">员工动态面板</h2>
+              <p id="employees-section-desc" class="panel-desc" data-i18n="ov.empPanelDesc">查看当前筛选范围内成员 AI 使用偏好、参与项目数与最新工作摘要，点击查看详细轨迹</p>
             </div>
             <div class="filter-bar">
               <span id="employees-count-badge" class="count-badge">0 位成员</span>
             </div>
           </div>
           <div id="employees-container" class="table-wrap">
-            <div class="section-empty">正在加载员工动态...</div>
+            <div class="section-empty" data-i18n="ov.empLoading">正在加载员工动态...</div>
           </div>
         </section>
       </div>
@@ -1288,57 +1301,57 @@
       <!-- ==================== 视图二：组织架构树 (#view-org) ==================== -->
       <div id="view-org" class="view-section is-hidden">
         <!-- 超管企业管理栏 -->
-        <section id="org-super-bar" class="panel is-hidden" aria-label="平台企业管理">
+        <section id="org-super-bar" class="panel is-hidden" aria-label="平台企业管理" data-i18n-aria-label="org.superAria">
           <div class="panel-header panel-header-wrap">
             <div>
-              <h2 class="panel-title">平台企业列表</h2>
-              <p class="panel-desc">选择任意企业查看并管理其树形组织架构、成员权限与上报密钥</p>
+              <h2 class="panel-title" data-i18n="org.superTitle">平台企业列表</h2>
+              <p class="panel-desc" data-i18n="org.superDesc">选择任意企业查看并管理其树形组织架构、成员权限与上报密钥</p>
             </div>
-            <button type="button" id="btn-create-enterprise" class="btn btn-primary btn-sm">+ 新建企业</button>
+            <button type="button" id="btn-create-enterprise" class="btn btn-primary btn-sm" data-i18n="org.newEnterprise">+ 新建企业</button>
           </div>
           <div id="org-enterprise-list" class="enterprise-pills"></div>
         </section>
 
         <!-- 当前企业概览 -->
-        <section id="org-enterprise-card" class="panel" aria-label="当前企业与组织操作">
+        <section id="org-enterprise-card" class="panel" aria-label="当前企业与组织操作" data-i18n-aria-label="org.cardAria">
           <div class="panel-header panel-header-wrap">
             <div>
               <div class="org-ent-title-row">
-                <h2 id="org-ent-name" class="panel-title">组织架构树</h2>
+                <h2 id="org-ent-name" class="panel-title" data-i18n="org.treeTitleDefault">组织架构树</h2>
                 <span id="org-ent-slug" class="tag-pill">--</span>
-                <span id="org-readonly-badge" class="status-pill is-hidden">只读视角</span>
+                <span id="org-readonly-badge" class="status-pill is-hidden" data-i18n="org.readonly">只读视角</span>
               </div>
-              <p id="org-ent-desc" class="panel-desc">加载中...</p>
+              <p id="org-ent-desc" class="panel-desc" data-i18n="org.loading">加载中...</p>
             </div>
             <div class="org-toolbar-actions">
-              <button type="button" id="btn-expand-all-tree" class="btn btn-secondary btn-sm">全部展开</button>
-              <button type="button" id="btn-collapse-all-tree" class="btn btn-secondary btn-sm">全部收起</button>
-              <button type="button" id="btn-create-root-dept" class="btn btn-secondary btn-sm is-hidden">+ 新建部门</button>
-              <button type="button" id="btn-create-org-user" class="btn btn-primary btn-sm is-hidden">+ 新增成员</button>
+              <button type="button" id="btn-expand-all-tree" class="btn btn-secondary btn-sm" data-i18n="org.expandAll">全部展开</button>
+              <button type="button" id="btn-collapse-all-tree" class="btn btn-secondary btn-sm" data-i18n="org.collapseAll">全部收起</button>
+              <button type="button" id="btn-create-root-dept" class="btn btn-secondary btn-sm is-hidden" data-i18n="org.newDept">+ 新建部门</button>
+              <button type="button" id="btn-create-org-user" class="btn btn-primary btn-sm is-hidden" data-i18n="org.newMember">+ 新增成员</button>
             </div>
           </div>
         </section>
 
         <!-- 可视化树形架构 -->
-        <section class="panel" aria-label="部门与成员树形结构">
+        <section class="panel" aria-label="部门与成员树形结构" data-i18n-aria-label="org.treeSectionAria">
           <div class="panel-header">
             <div>
-              <h3 class="panel-title">部门与成员组织树</h3>
-              <p id="org-tree-subtitle" class="panel-desc">支持展开/收起各级部门节点，查看各部门人员规模、邮箱与 RBAC 角色标签</p>
+              <h3 class="panel-title" data-i18n="org.treeSubtitleTitle">部门与成员组织树</h3>
+              <p id="org-tree-subtitle" class="panel-desc" data-i18n="org.treeSubtitle">支持展开/收起各级部门节点，查看各部门人员规模、邮箱与 RBAC 角色标签</p>
             </div>
             <span id="org-tree-stats" class="count-badge">0 个部门 · 0 位成员</span>
           </div>
           <div id="org-tree-container" class="org-tree-container">
-            <div class="section-empty">正在加载组织架构树...</div>
+            <div class="section-empty" data-i18n="org.treeLoading">正在加载组织架构树...</div>
           </div>
         </section>
 
         <!-- 未分配部门成员 -->
-        <section id="org-unassigned-section" class="panel is-hidden" aria-label="未分配部门成员">
+        <section id="org-unassigned-section" class="panel is-hidden" aria-label="未分配部门成员" data-i18n-aria-label="org.unassignedTitle">
           <div class="panel-header">
             <div>
-              <h3 class="panel-title">未分配部门成员</h3>
-              <p class="panel-desc">尚未挂载到具体部门的成员账号，管理员可点击编辑为其分配部门</p>
+              <h3 class="panel-title" data-i18n="org.unassignedTitle">未分配部门成员</h3>
+              <p class="panel-desc" data-i18n="org.unassignedDesc">尚未挂载到具体部门的成员账号，管理员可点击编辑为其分配部门</p>
             </div>
             <span id="org-unassigned-count" class="count-badge">0 人</span>
           </div>
@@ -1348,46 +1361,46 @@
 
       <!-- ==================== 视图三：客户端下载 (#view-guide) ==================== -->
       <div id="view-guide" class="view-section is-hidden">
-        <section class="panel" aria-label="AgentFlow 客户端下载">
+        <section class="panel" aria-label="AgentFlow 客户端下载" data-i18n-aria-label="guide.aria">
           <div class="panel-header panel-header-wrap">
             <div>
-              <h2 class="panel-title">下载 AgentFlow 客户端</h2>
-              <p class="panel-desc">日常会话管理、本地工具 Switch 开关、按项目隐私授权与只读分享外链均在客户端内一站式完成</p>
+              <h2 class="panel-title" data-i18n="guide.title">下载 AgentFlow 客户端</h2>
+              <p class="panel-desc" data-i18n="guide.desc">日常会话管理、本地工具 Switch 开关、按项目隐私授权与只读分享外链均在客户端内一站式完成</p>
             </div>
           </div>
 
           <div class="guide-downloads-grid">
             <article class="guide-download-card guide-download-featured">
               <div class="guide-download-head">
-                <span class="guide-primary-badge">macOS 桌面客户端（推荐）</span>
-                <span class="tag-pill">通用安装包</span>
+                <span class="guide-primary-badge" data-i18n="guide.macBadge">macOS 桌面客户端（推荐）</span>
+                <span class="tag-pill" data-i18n="guide.universal">通用安装包</span>
               </div>
               <h3>AgentFlow for macOS</h3>
-              <p class="guide-download-desc">包含图形化菜单栏协作工作台与内置同步引擎。拖拽安装后点击「浏览器一键登录」即可自动接入团队空间。</p>
+              <p class="guide-download-desc" data-i18n="guide.macDesc">包含图形化菜单栏协作工作台与内置同步引擎。拖拽安装后点击「浏览器一键登录」即可自动接入团队空间。</p>
               <ul class="guide-download-list">
-                <li>支持 macOS 12+（Apple Silicon &amp; Intel）</li>
-                <li>自动配置 CLI 并开启 5 大 AI 工具开关</li>
-                <li>内置个人复盘、云端会话整理与外链分享</li>
+                <li data-i18n="guide.macLi1">支持 macOS 12+（Apple Silicon &amp; Intel）</li>
+                <li data-i18n="guide.macLi2">自动配置 CLI 并开启 5 大 AI 工具开关</li>
+                <li data-i18n="guide.macLi3">内置个人复盘、云端会话整理与外链分享</li>
               </ul>
               <div class="guide-download-actions">
-                <a href="/downloads/AgentFlow-macos.dmg" download class="btn btn-primary">下载 AgentFlow-macos.dmg</a>
+                <a href="/downloads/AgentFlow-macos.dmg" download class="btn btn-primary" data-i18n="dl.macBtn">下载 AgentFlow-macos.dmg</a>
               </div>
             </article>
 
             <article class="guide-download-card">
               <div class="guide-download-head">
-                <span class="tag-pill">Windows 桌面端</span>
+                <span class="tag-pill" data-i18n="guide.winBadge">Windows 桌面端</span>
                 <span class="tag-pill">x64</span>
               </div>
               <h3>AgentFlow for Windows</h3>
-              <p class="guide-download-desc">独立桌面程序，双击运行并驻留系统托盘。自动整理本机 Claude Code、Codex、Cursor、WorkBuddy 与 Antigravity 会话。</p>
+              <p class="guide-download-desc" data-i18n="guide.winDesc">独立桌面程序，双击运行并驻留系统托盘。自动整理本机 Claude Code、Codex、Cursor、WorkBuddy 与 Antigravity 会话。</p>
               <ul class="guide-download-list">
-                <li>支持 Windows 10 / Windows 11 (x64)</li>
-                <li>新项目目录弹窗确认隐私归档边界</li>
-                <li>支持按目录批量补传历史会话以便分享</li>
+                <li data-i18n="guide.winLi1">支持 Windows 10 / Windows 11 (x64)</li>
+                <li data-i18n="guide.winLi2">新项目目录弹窗确认隐私归档边界</li>
+                <li data-i18n="guide.winLi3">支持按目录批量补传历史会话以便分享</li>
               </ul>
               <div class="guide-download-actions">
-                <a href="/downloads/AgentFlow-windows-amd64.exe" download class="btn btn-primary">下载 AgentFlow-windows-amd64.exe</a>
+                <a href="/downloads/AgentFlow-windows-amd64.exe" download class="btn btn-primary" data-i18n="dl.winBtn">下载 AgentFlow-windows-amd64.exe</a>
               </div>
             </article>
 
@@ -1396,12 +1409,12 @@
                 <span class="tag-pill">Linux CLI</span>
                 <span class="tag-pill">x86_64</span>
               </div>
-              <h3>Linux 命令行客户端</h3>
-              <p class="guide-download-desc">面向 Linux 工作站、远程开发机与无图形界面环境，提供完整本地同步、工具接入与外链管理命令。</p>
+              <h3 data-i18n="guide.linuxTitle">Linux 命令行客户端</h3>
+              <p class="guide-download-desc" data-i18n="guide.linuxDesc">面向 Linux 工作站、远程开发机与无图形界面环境，提供完整本地同步、工具接入与外链管理命令。</p>
               <pre class="code-block code-block-compact"><code id="guide-linux-cli-cmd">./agent-flow-linux-amd64 --help</code></pre>
               <div class="guide-download-actions">
-                <a href="/downloads/agent-flow-linux-amd64" download class="btn btn-secondary">下载 agent-flow-linux-amd64</a>
-                <button type="button" class="btn btn-ghost btn-sm btn-copy-cmd" data-copy-target="guide-linux-cli-cmd">复制命令</button>
+                <a href="/downloads/agent-flow-linux-amd64" download class="btn btn-secondary" data-i18n="guide.linuxBtn">下载 agent-flow-linux-amd64</a>
+                <button type="button" class="btn btn-ghost btn-sm btn-copy-cmd" data-copy-target="guide-linux-cli-cmd" data-i18n="dl.copyCmd">复制命令</button>
               </div>
             </article>
           </div>
@@ -1410,22 +1423,22 @@
             <div class="guide-desktop-step">
               <span class="guide-step-num">1</span>
               <div>
-                <strong>下载并启动客户端</strong>
-                <p>macOS 打开 <code>.dmg</code> 拖入「应用程序」；Windows 直接运行 <code>.exe</code>，首次启动将自动展开设置向导。</p>
+                <strong data-i18n="guide.step1Title">下载并启动客户端</strong>
+                <p data-i18n-html="guide.step1DescHtml">macOS 打开 <code>.dmg</code> 拖入「应用程序」；Windows 直接运行 <code>.exe</code>，首次启动将自动展开设置向导。</p>
               </div>
             </div>
             <div class="guide-desktop-step">
               <span class="guide-step-num">2</span>
               <div>
-                <strong>浏览器一键授权绑定账号</strong>
-                <p>在客户端内点击「登录」，跳转到团队空间确认授权码后，您的身份与个人密钥会自动写回客户端。</p>
+                <strong data-i18n="guide.step2Title">浏览器一键授权绑定账号</strong>
+                <p data-i18n="guide.step2Desc">在客户端内点击「登录」，跳转到团队空间确认授权码后，您的身份与个人密钥会自动写回客户端。</p>
               </div>
             </div>
             <div class="guide-desktop-step">
               <span class="guide-step-num">3</span>
               <div>
-                <strong>开启工具 Switch 与生成分享外链</strong>
-                <p>按需打开 Claude Code / Codex / Cursor 等工具开关，在客户端内即可按项目归档并生成免登录分享外链。</p>
+                <strong data-i18n="guide.step3Title">开启工具 Switch 与生成分享外链</strong>
+                <p data-i18n="guide.step3Desc">按需打开 Claude Code / Codex / Cursor 等工具开关，在客户端内即可按项目归档并生成免登录分享外链。</p>
               </div>
             </div>
           </div>
@@ -1434,7 +1447,7 @@
     </main>
 
     <footer class="footer">
-      <span>AgentFlow Workspace · 多企业树形 RBAC · 纯原生离线构建</span>
+      <span data-i18n="ws.footer">AgentFlow Workspace · 多企业树形 RBAC · 纯原生离线构建</span>
       <span id="last-updated">上次更新：--</span>
     </footer>
   </div>
@@ -1444,11 +1457,11 @@
   <aside id="detail-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" aria-hidden="true">
     <div class="drawer-header">
       <div class="drawer-title-group">
-        <span id="drawer-kicker" class="drawer-kicker">详情</span>
+        <span id="drawer-kicker" class="drawer-kicker" data-i18n="drawer.kicker">详情</span>
         <h2 id="drawer-title" class="drawer-title">--</h2>
         <p id="drawer-subtitle" class="drawer-subtitle"></p>
       </div>
-      <button type="button" id="btn-drawer-close" class="icon-btn" aria-label="关闭详情抽屉">
+      <button type="button" id="btn-drawer-close" class="icon-btn" aria-label="关闭详情抽屉" data-i18n-aria-label="drawer.closeAria">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1486,41 +1499,44 @@
           </svg>
         </div>
         <div>
-          <h2 id="login-modal-title" class="modal-title">登录 AgentFlow 团队空间</h2>
-          <p class="modal-subtitle">登录后将按您所属企业与组织树权限自动隔离展示数据</p>
+          <h2 id="login-modal-title" class="modal-title" data-i18n="login.title">登录 AgentFlow 团队空间</h2>
+          <p class="modal-subtitle" data-i18n="login.subtitle">登录后将按您所属企业与组织树权限自动隔离展示数据</p>
         </div>
       </div>
-      <button type="button" id="btn-login-close" class="icon-btn" aria-label="关闭登录弹窗">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18" />
-          <line x1="6" y1="6" x2="18" y2="18" />
-        </svg>
-      </button>
+      <div class="modal-header-actions">
+        <button type="button" class="btn btn-ghost btn-sm lang-toggle-btn" data-lang-toggle aria-label="Switch language">EN</button>
+        <button type="button" id="btn-login-close" class="icon-btn" aria-label="关闭登录弹窗" data-i18n-aria-label="login.closeAria">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div class="modal-body">
-      <div id="cli-login-notice" class="cli-login-notice is-hidden">
+      <div id="cli-login-notice" class="cli-login-notice is-hidden" data-i18n-html="login.cliNoticeHtml">
         正在为 <code>AgentFlow 客户端</code> 授权（确认码：<strong id="cli-login-notice-code">--</strong>），登录后将自动完成授权。
       </div>
       <div id="login-error" class="login-error is-hidden" role="alert"></div>
 
       <form id="login-form" class="login-form">
         <div class="form-group">
-          <label class="field-label" for="login-username">登录邮箱 / 用户名</label>
-          <input type="text" id="login-username" class="text-input" placeholder="请输入企业邮箱或用户名" autocomplete="username" required />
+          <label class="field-label" for="login-username" data-i18n="login.usernameLabel">登录邮箱 / 用户名</label>
+          <input type="text" id="login-username" class="text-input" placeholder="请输入企业邮箱或用户名" data-i18n-placeholder="login.usernamePlaceholder" autocomplete="username" required />
         </div>
         <div class="form-group">
-          <label class="field-label" for="login-password">登录密码</label>
-          <input type="password" id="login-password" class="text-input" placeholder="请输入登录密码" autocomplete="current-password" required />
+          <label class="field-label" for="login-password" data-i18n="login.passwordLabel">登录密码</label>
+          <input type="password" id="login-password" class="text-input" placeholder="请输入登录密码" data-i18n-placeholder="login.passwordPlaceholder" autocomplete="current-password" required />
         </div>
-        <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block">登录管理看板</button>
+        <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block" data-i18n="login.submit">登录管理看板</button>
       </form>
 
       <div id="login-apikey-section" class="login-apikey-section is-hidden">
-        <button type="button" id="btn-toggle-apikey-login" class="btn-link">使用 ADMIN_API_KEY 密钥访问</button>
+        <button type="button" id="btn-toggle-apikey-login" class="btn-link" data-i18n="login.toggleApiKey">使用 ADMIN_API_KEY 密钥访问</button>
         <form id="login-apikey-form" class="login-apikey-form is-hidden">
-          <input type="password" id="login-apikey-input" class="text-input" placeholder="输入 ADMIN_API_KEY..." autocomplete="off" />
-          <button type="submit" class="btn btn-secondary">验证进入</button>
+          <input type="password" id="login-apikey-input" class="text-input" placeholder="输入 ADMIN_API_KEY..." data-i18n-placeholder="login.apiKeyPlaceholder" autocomplete="off" />
+          <button type="submit" class="btn btn-secondary" data-i18n="login.apiKeySubmit">验证进入</button>
         </form>
       </div>
     </div>
@@ -1530,10 +1546,10 @@
   <div id="auth-modal" class="modal modal-sm is-hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
     <div class="modal-header">
       <div>
-        <h2 id="auth-modal-title" class="modal-title">配置管理员访问密钥</h2>
-        <p class="modal-subtitle">当前服务端已启用鉴权（ADMIN_API_KEY），请输入 Bearer Token 以访问看板数据。</p>
+        <h2 id="auth-modal-title" class="modal-title" data-i18n="auth.title">配置管理员访问密钥</h2>
+        <p class="modal-subtitle" data-i18n="auth.subtitle">当前服务端已启用鉴权（ADMIN_API_KEY），请输入 Bearer Token 以访问看板数据。</p>
       </div>
-      <button type="button" id="btn-auth-close" class="icon-btn" aria-label="关闭密钥弹窗">
+      <button type="button" id="btn-auth-close" class="icon-btn" aria-label="关闭密钥弹窗" data-i18n-aria-label="auth.closeAria">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1542,10 +1558,10 @@
     </div>
     <form id="auth-form" class="modal-body">
       <label class="field-label" for="auth-key-input">Admin API Key</label>
-      <input type="password" id="auth-key-input" class="text-input" placeholder="输入 ADMIN_API_KEY..." autocomplete="off" />
+      <input type="password" id="auth-key-input" class="text-input" placeholder="输入 ADMIN_API_KEY..." data-i18n-placeholder="login.apiKeyPlaceholder" autocomplete="off" />
       <div class="auth-actions">
-        <button type="button" id="btn-auth-clear" class="btn btn-ghost">清除</button>
-        <button type="submit" class="btn btn-primary">保存并加载</button>
+        <button type="button" id="btn-auth-clear" class="btn btn-ghost" data-i18n="auth.clear">清除</button>
+        <button type="submit" class="btn btn-primary" data-i18n="auth.save">保存并加载</button>
       </div>
     </form>
   </div>
@@ -1554,10 +1570,10 @@
   <div id="password-modal" class="modal modal-sm is-hidden" role="dialog" aria-modal="true" aria-labelledby="password-modal-title">
     <div class="modal-header">
       <div>
-        <h2 id="password-modal-title" class="modal-title">修改登录密码</h2>
-        <p class="modal-subtitle">修改成功后其他端已有会话将自动失效，请妥善保管新密码。</p>
+        <h2 id="password-modal-title" class="modal-title" data-i18n="pwd.title">修改登录密码</h2>
+        <p class="modal-subtitle" data-i18n="pwd.subtitle">修改成功后其他端已有会话将自动失效，请妥善保管新密码。</p>
       </div>
-      <button type="button" id="btn-password-close" class="icon-btn" aria-label="关闭修改密码弹窗">
+      <button type="button" id="btn-password-close" class="icon-btn" aria-label="关闭修改密码弹窗" data-i18n-aria-label="pwd.closeAria">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1567,20 +1583,20 @@
     <form id="password-form" class="modal-body">
       <div id="pwd-error" class="login-error is-hidden" role="alert"></div>
       <div class="form-group">
-        <label class="field-label" for="pwd-current">当前密码</label>
-        <input type="password" id="pwd-current" class="text-input" placeholder="输入当前密码..." autocomplete="current-password" required />
+        <label class="field-label" for="pwd-current" data-i18n="pwd.currentLabel">当前密码</label>
+        <input type="password" id="pwd-current" class="text-input" placeholder="输入当前密码..." data-i18n-placeholder="pwd.currentPlaceholder" autocomplete="current-password" required />
       </div>
       <div class="form-group">
-        <label class="field-label" for="pwd-next">新密码（至少 6 位）</label>
-        <input type="password" id="pwd-next" class="text-input" placeholder="输入新密码..." autocomplete="new-password" minlength="6" required />
+        <label class="field-label" for="pwd-next" data-i18n="pwd.nextLabel">新密码（至少 6 位）</label>
+        <input type="password" id="pwd-next" class="text-input" placeholder="输入新密码..." data-i18n-placeholder="pwd.nextPlaceholder" autocomplete="new-password" minlength="6" required />
       </div>
       <div class="form-group">
-        <label class="field-label" for="pwd-confirm">确认新密码</label>
-        <input type="password" id="pwd-confirm" class="text-input" placeholder="再次输入新密码..." autocomplete="new-password" minlength="6" required />
+        <label class="field-label" for="pwd-confirm" data-i18n="pwd.confirmLabel">确认新密码</label>
+        <input type="password" id="pwd-confirm" class="text-input" placeholder="再次输入新密码..." data-i18n-placeholder="pwd.confirmPlaceholder" autocomplete="new-password" minlength="6" required />
       </div>
       <div class="auth-actions">
-        <button type="button" id="btn-password-cancel" class="btn btn-ghost">取消</button>
-        <button type="submit" class="btn btn-primary">确认修改</button>
+        <button type="button" id="btn-password-cancel" class="btn btn-ghost" data-i18n="common.cancel">取消</button>
+        <button type="submit" class="btn btn-primary" data-i18n="pwd.submit">确认修改</button>
       </div>
     </form>
   </div>
@@ -1589,10 +1605,10 @@
   <div id="org-modal" class="modal modal-sm is-hidden" role="dialog" aria-modal="true" aria-labelledby="org-modal-title">
     <div class="modal-header">
       <div>
-        <h2 id="org-modal-title" class="modal-title">组织管理</h2>
+        <h2 id="org-modal-title" class="modal-title" data-i18n="orgModal.title">组织管理</h2>
         <p id="org-modal-subtitle" class="modal-subtitle"></p>
       </div>
-      <button type="button" id="btn-org-modal-close" class="icon-btn" aria-label="关闭组织管理弹窗">
+      <button type="button" id="btn-org-modal-close" class="icon-btn" aria-label="关闭组织管理弹窗" data-i18n-aria-label="orgModal.closeAria">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1603,8 +1619,8 @@
       <div id="org-modal-error" class="login-error is-hidden" role="alert"></div>
       <div id="org-modal-fields" class="org-modal-fields"></div>
       <div class="auth-actions">
-        <button type="button" id="btn-org-modal-cancel" class="btn btn-ghost">取消</button>
-        <button type="submit" id="btn-org-modal-submit" class="btn btn-primary">保存</button>
+        <button type="button" id="btn-org-modal-cancel" class="btn btn-ghost" data-i18n="common.cancel">取消</button>
+        <button type="submit" id="btn-org-modal-submit" class="btn btn-primary" data-i18n="common.save">保存</button>
       </div>
     </form>
   </div>
@@ -1613,10 +1629,10 @@
   <div id="cli-auth-modal" class="modal modal-sm is-hidden" role="dialog" aria-modal="true" aria-labelledby="cli-auth-modal-title">
     <div class="modal-header">
       <div>
-        <h2 id="cli-auth-modal-title" class="modal-title">授权 AgentFlow 客户端接入</h2>
-        <p class="modal-subtitle">确认后将签发个人协作 API Key 并自动同步到您的 <code>AgentFlow 客户端</code>。</p>
+        <h2 id="cli-auth-modal-title" class="modal-title" data-i18n="cliAuth.title">授权 AgentFlow 客户端接入</h2>
+        <p class="modal-subtitle" data-i18n-html="cliAuth.subtitleHtml">确认后将签发个人协作 API Key 并自动同步到您的 <code>AgentFlow 客户端</code>。</p>
       </div>
-      <button type="button" id="btn-cli-close" class="icon-btn" aria-label="关闭客户端授权弹窗">
+      <button type="button" id="btn-cli-close" class="icon-btn" aria-label="关闭客户端授权弹窗" data-i18n-aria-label="cliAuth.closeAria">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1627,29 +1643,29 @@
       <div id="cli-auth-error" class="login-error is-hidden" role="alert"></div>
       <div id="cli-auth-pending-box">
         <div class="cli-code-card">
-          <span class="cli-code-label">客户端确认码</span>
+          <span class="cli-code-label" data-i18n="cliAuth.codeLabel">客户端确认码</span>
           <strong id="cli-auth-code-display" class="cli-code-value">MR-XXXX</strong>
           <span id="cli-auth-user-info" class="cli-code-sub">当前登录账号：--</span>
         </div>
-        <p class="cli-auth-hint">请核对 AgentFlow 客户端显示的 Confirm Code 是否一致。点击确认后，客户端会自动完成配置导入并绑定您的组织权限。</p>
+        <p class="cli-auth-hint" data-i18n="cliAuth.hint">请核对 AgentFlow 客户端显示的 Confirm Code 是否一致。点击确认后，客户端会自动完成配置导入并绑定您的组织权限。</p>
         <div class="auth-actions">
-          <button type="button" id="btn-cli-cancel" class="btn btn-ghost">取消</button>
-          <button type="button" id="btn-cli-approve" class="btn btn-primary">确认授权并导入 API Key</button>
+          <button type="button" id="btn-cli-cancel" class="btn btn-ghost" data-i18n="common.cancel">取消</button>
+          <button type="button" id="btn-cli-approve" class="btn btn-primary" data-i18n="cliAuth.approve">确认授权并导入 API Key</button>
         </div>
       </div>
       <div id="cli-auth-success" class="cli-auth-success is-hidden">
-        <div class="cli-success-badge">授权成功</div>
-        <p class="cli-auth-hint">已签发个人 API Key 并尝试自动跳回 AgentFlow 客户端。若未自动拉起应用，可点击下方按钮或复制授权码粘贴回客户端引导页。</p>
+        <div class="cli-success-badge" data-i18n="cliAuth.successBadge">授权成功</div>
+        <p class="cli-auth-hint" data-i18n="cliAuth.successHint">已签发个人 API Key 并尝试自动跳回 AgentFlow 客户端。若未自动拉起应用，可点击下方按钮或复制授权码粘贴回客户端引导页。</p>
         <div id="cli-exchange-code-box" class="cli-exchange-card is-hidden">
-          <span class="cli-code-label">一次性客户端授权码（5 分钟有效）</span>
+          <span class="cli-code-label" data-i18n="cliAuth.exchangeLabel">一次性客户端授权码（5 分钟有效）</span>
           <div class="cli-exchange-row">
             <strong id="cli-exchange-code-value" class="cli-exchange-value">AF-XXXX-XXXX</strong>
-            <button type="button" id="btn-cli-copy-exchange" class="btn btn-secondary btn-sm">复制授权码</button>
+            <button type="button" id="btn-cli-copy-exchange" class="btn btn-secondary btn-sm" data-i18n="cliAuth.copyExchange">复制授权码</button>
           </div>
         </div>
         <div class="auth-actions" style="justify-content:center; gap:8px; flex-wrap:wrap; margin-top:14px;">
-          <button type="button" id="btn-cli-open-app" class="btn btn-primary is-hidden">重新打开 AgentFlow 客户端</button>
-          <button type="button" id="btn-cli-done" class="btn btn-secondary">进入团队空间</button>
+          <button type="button" id="btn-cli-open-app" class="btn btn-primary is-hidden" data-i18n="cliAuth.openApp">重新打开 AgentFlow 客户端</button>
+          <button type="button" id="btn-cli-done" class="btn btn-secondary" data-i18n="cliAuth.done">进入团队空间</button>
         </div>
       </div>
     </div>
@@ -1659,10 +1675,10 @@
   <div id="release-notes-modal" class="modal rn-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="release-notes-title">
     <div class="modal-header">
       <div>
-        <h2 id="release-notes-title" class="modal-title">AgentFlow 更新日志</h2>
-        <p class="modal-subtitle">桌面客户端与协作平台历史版本演进记录</p>
+        <h2 id="release-notes-title" class="modal-title" data-i18n="rn.title">AgentFlow 更新日志</h2>
+        <p class="modal-subtitle" data-i18n="rn.subtitle">桌面客户端与协作平台历史版本演进记录</p>
       </div>
-      <button type="button" id="btn-release-notes-close" class="icon-btn" aria-label="关闭更新日志">
+      <button type="button" id="btn-release-notes-close" class="icon-btn" aria-label="关闭更新日志" data-i18n-aria-label="rn.closeAria">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1671,10 +1687,10 @@
     </div>
     <div class="modal-body">
       <div id="release-notes-list" class="rn-list">
-        <div class="rn-loading">正在加载更新日志...</div>
+        <div class="rn-loading" data-i18n="rn.loading">正在加载更新日志...</div>
       </div>
       <div class="rn-modal-footer">
-        <button type="button" id="btn-release-notes-download" class="btn btn-primary btn-sm">下载最新版客户端</button>
+        <button type="button" id="btn-release-notes-download" class="btn btn-primary btn-sm" data-i18n="rn.downloadLatest">下载最新版客户端</button>
       </div>
     </div>
   </div>
@@ -1683,10 +1699,10 @@
   <div id="system-upgrade-modal" class="modal modal-upgrade is-hidden" role="dialog" aria-modal="true" aria-labelledby="system-upgrade-title">
     <div class="modal-header">
       <div>
-        <h2 id="system-upgrade-title" class="modal-title">系统升级与版本运维</h2>
-        <p class="modal-subtitle">仅平台超管（super_admin）可用 · 支持在线检查升级、内网离线包升级、数据库热备份与版本回滚</p>
+        <h2 id="system-upgrade-title" class="modal-title" data-i18n="upg.title">系统升级与版本运维</h2>
+        <p class="modal-subtitle" data-i18n="upg.subtitle">仅平台超管（super_admin）可用 · 支持在线检查升级、内网离线包升级、数据库热备份与版本回滚</p>
       </div>
-      <button type="button" id="btn-system-upgrade-close" class="icon-btn" aria-label="关闭系统升级弹窗">
+      <button type="button" id="btn-system-upgrade-close" class="icon-btn" aria-label="关闭系统升级弹窗" data-i18n-aria-label="upg.closeAria">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <line x1="18" y1="6" x2="6" y2="18" />
           <line x1="6" y1="6" x2="18" y2="18" />
@@ -1698,11 +1714,11 @@
       <div id="upgrade-restart-banner" class="alert-banner upgrade-restart-banner is-hidden" role="status" aria-live="polite">
         <div class="alert-content">
           <span id="upgrade-restart-spinner" class="upgrade-spinner" aria-hidden="true"></span>
-          <span id="upgrade-restart-text">服务正在重启，正在等待恢复...</span>
+          <span id="upgrade-restart-text" data-i18n="upg.restarting">服务正在重启，正在等待恢复...</span>
         </div>
         <div class="alert-actions">
-          <button type="button" id="btn-upgrade-recheck-health" class="btn btn-sm btn-secondary is-hidden">重新检测</button>
-          <button type="button" id="btn-upgrade-reload-now" class="btn btn-sm btn-primary is-hidden">立即刷新</button>
+          <button type="button" id="btn-upgrade-recheck-health" class="btn btn-sm btn-secondary is-hidden" data-i18n="upg.recheck">重新检测</button>
+          <button type="button" id="btn-upgrade-reload-now" class="btn btn-sm btn-primary is-hidden" data-i18n="upg.reloadNow">立即刷新</button>
         </div>
       </div>
 
@@ -1715,54 +1731,54 @@
             <line x1="12" y1="9" x2="12" y2="13" />
             <line x1="12" y1="17" x2="12.01" y2="17" />
           </svg>
-          <span id="upgrade-capability-text">当前部署模式不支持网页热升级，请通过容器镜像重建或主机升级脚本完成升级。</span>
+          <span id="upgrade-capability-text" data-i18n="upg.capabilityDefault">当前部署模式不支持网页热升级，请通过容器镜像重建或主机升级脚本完成升级。</span>
         </div>
       </div>
 
       <section class="upgrade-section">
         <div class="upgrade-section-head">
-          <h3 class="upgrade-section-title">运行环境与版本状态</h3>
-          <button type="button" id="btn-upgrade-refresh-status" class="btn btn-ghost btn-sm">刷新状态</button>
+          <h3 class="upgrade-section-title" data-i18n="upg.secRuntime">运行环境与版本状态</h3>
+          <button type="button" id="btn-upgrade-refresh-status" class="btn btn-ghost btn-sm" data-i18n="upg.refreshStatus">刷新状态</button>
         </div>
         <div id="upgrade-status-grid" class="upgrade-status-grid">
           <div class="upgrade-stat-item">
-            <span class="upgrade-stat-label">当前版本</span>
+            <span class="upgrade-stat-label" data-i18n="upg.curVer">当前版本</span>
             <strong id="upgrade-current-version" class="upgrade-stat-value tabular">--</strong>
           </div>
           <div class="upgrade-stat-item">
-            <span class="upgrade-stat-label">Node 运行时</span>
+            <span class="upgrade-stat-label" data-i18n="upg.nodeRuntime">Node 运行时</span>
             <strong id="upgrade-node-version" class="upgrade-stat-value tabular">--</strong>
           </div>
           <div class="upgrade-stat-item">
-            <span class="upgrade-stat-label">部署模式</span>
+            <span class="upgrade-stat-label" data-i18n="upg.deployMode">部署模式</span>
             <strong id="upgrade-deployment-mode" class="upgrade-stat-value">--</strong>
           </div>
           <div class="upgrade-stat-item">
-            <span class="upgrade-stat-label">Downloads 目录权限</span>
+            <span class="upgrade-stat-label" data-i18n="upg.dlPerm">Downloads 目录权限</span>
             <div class="upgrade-stat-value">
               <span id="upgrade-downloads-writable" class="upgrade-badge upgrade-badge-neutral">--</span>
             </div>
           </div>
           <div class="upgrade-stat-item upgrade-stat-wide">
-            <span class="upgrade-stat-label">当前发布目录</span>
+            <span class="upgrade-stat-label" data-i18n="upg.releaseDir">当前发布目录</span>
             <code id="upgrade-active-release-dir" class="upgrade-stat-code">--</code>
           </div>
           <div class="upgrade-stat-item upgrade-stat-wide">
-            <span class="upgrade-stat-label">最近升级记录</span>
-            <span id="upgrade-last-upgrade" class="upgrade-stat-meta">暂无升级记录</span>
+            <span class="upgrade-stat-label" data-i18n="upg.lastUpgrade">最近升级记录</span>
+            <span id="upgrade-last-upgrade" class="upgrade-stat-meta" data-i18n="upg.noRecord">暂无升级记录</span>
           </div>
         </div>
       </section>
 
       <section class="upgrade-section">
         <div class="upgrade-section-head">
-          <h3 class="upgrade-section-title">在线检查与一键升级</h3>
+          <h3 class="upgrade-section-title" data-i18n="upg.secOnline">在线检查与一键升级</h3>
         </div>
         <div class="form-group">
-          <label class="field-label" for="upgrade-source-url">上游升级源地址</label>
+          <label class="field-label" for="upgrade-source-url" data-i18n="upg.sourceLabel">上游升级源地址</label>
           <div class="upgrade-input-row">
             <input type="url" id="upgrade-source-url" class="text-input" placeholder="https://agent-reporter.modelpk.cn" autocomplete="off" />
-            <button type="button" id="btn-upgrade-check" class="btn btn-secondary">检查更新</button>
+            <button type="button" id="btn-upgrade-check" class="btn btn-secondary" data-i18n="upg.checkBtn">检查更新</button>
           </div>
         </div>
 
@@ -1770,43 +1786,43 @@
 
         <label class="upgrade-checkbox-row" for="upgrade-sync-downloads">
           <input type="checkbox" id="upgrade-sync-downloads" checked />
-          <span>同步更新本地客户端下载包与增量补丁</span>
-          <span id="upgrade-sync-hint" class="upgrade-sync-hint is-hidden">（当前 downloads 只读，将自动跳过）</span>
+          <span data-i18n="upg.syncDownloads">同步更新本地客户端下载包与增量补丁</span>
+          <span id="upgrade-sync-hint" class="upgrade-sync-hint is-hidden" data-i18n="upg.syncHint">（当前 downloads 只读，将自动跳过）</span>
         </label>
 
         <div class="upgrade-section-actions">
-          <button type="button" id="btn-upgrade-apply" class="btn btn-primary">一键在线升级</button>
+          <button type="button" id="btn-upgrade-apply" class="btn btn-primary" data-i18n="upg.applyBtn">一键在线升级</button>
         </div>
       </section>
 
       <section class="upgrade-section">
         <div class="upgrade-section-head">
-          <h3 class="upgrade-section-title">内网离线包升级</h3>
-          <span class="upgrade-section-hint">上传 .tar.gz 服务端发布包（最大 64 MB）</span>
+          <h3 class="upgrade-section-title" data-i18n="upg.secOffline">内网离线包升级</h3>
+          <span class="upgrade-section-hint" data-i18n="upg.offlineHint">上传 .tar.gz 服务端发布包（最大 64 MB）</span>
         </div>
         <div class="upgrade-upload-grid">
           <div class="form-group">
-            <label class="field-label" for="upgrade-upload-file">离线发布包 (.tar.gz)</label>
+            <label class="field-label" for="upgrade-upload-file" data-i18n="upg.fileLabel">离线发布包 (.tar.gz)</label>
             <input type="file" id="upgrade-upload-file" class="text-input upgrade-file-input" accept=".tar.gz,.tgz,application/gzip,application/x-gzip" />
           </div>
           <div class="form-group">
-            <label class="field-label" for="upgrade-upload-sha256">SHA-256 校验值（可选）</label>
-            <input type="text" id="upgrade-upload-sha256" class="text-input upgrade-mono-input" placeholder="可选：64 位十六进制 SHA-256" autocomplete="off" spellcheck="false" />
+            <label class="field-label" for="upgrade-upload-sha256" data-i18n="upg.shaLabel">SHA-256 校验值（可选）</label>
+            <input type="text" id="upgrade-upload-sha256" class="text-input upgrade-mono-input" placeholder="可选：64 位十六进制 SHA-256" data-i18n-placeholder="upg.shaPlaceholder" autocomplete="off" spellcheck="false" />
           </div>
         </div>
         <div class="upgrade-section-actions">
-          <button type="button" id="btn-upgrade-upload" class="btn btn-secondary">上传离线包并升级</button>
+          <button type="button" id="btn-upgrade-upload" class="btn btn-secondary" data-i18n="upg.uploadBtn">上传离线包并升级</button>
         </div>
       </section>
 
       <section class="upgrade-section">
         <div class="upgrade-section-head">
-          <h3 class="upgrade-section-title">数据库备份与版本回滚</h3>
-          <button type="button" id="btn-upgrade-rollback" class="btn btn-sm btn-secondary btn-danger-inline is-hidden" disabled>回滚上一版本</button>
+          <h3 class="upgrade-section-title" data-i18n="upg.secRollback">数据库备份与版本回滚</h3>
+          <button type="button" id="btn-upgrade-rollback" class="btn btn-sm btn-secondary btn-danger-inline is-hidden" disabled data-i18n="upg.rollbackBtn">回滚上一版本</button>
         </div>
-        <p id="upgrade-rollback-hint" class="upgrade-section-sub">每次升级前会自动执行 SQLite 热备份；若新版本异常可回滚到上一版本。</p>
+        <p id="upgrade-rollback-hint" class="upgrade-section-sub" data-i18n="upg.rollbackHint">每次升级前会自动执行 SQLite 热备份；若新版本异常可回滚到上一版本。</p>
         <div id="upgrade-backups-list" class="upgrade-backups-list">
-          <div class="upgrade-empty-text">正在加载备份列表...</div>
+          <div class="upgrade-empty-text" data-i18n="upg.loadingBackups">正在加载备份列表...</div>
         </div>
       </section>
     </div>

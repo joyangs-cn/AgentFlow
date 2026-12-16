@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/installer"
 )
 
@@ -20,15 +21,18 @@ type engineSpec struct {
 	command                  string
 	mcpMode                  string
 	supportsResume           bool
-	installHint              string
+	installHintZH            string
+	installHintEN            string
 	installCmd               string
 	installCmdWin            string
 	installURL               string
-	installSteps             []string
+	installStepsZH           []string
+	installStepsEN           []string
 	loginArgs                []string
 	loginCmd                 string
 	loginFallbackInteractive bool
-	loginSteps               []string
+	loginStepsZH             []string
+	loginStepsEN             []string
 }
 
 func (s engineSpec) resolvedInstallCmd() string {
@@ -42,7 +46,21 @@ func (s engineSpec) resolvedInstallHint() string {
 	if cmd := s.resolvedInstallCmd(); cmd != "" {
 		return cmd
 	}
-	return s.installHint
+	return i18n.Pick(s.installHintZH, s.installHintEN)
+}
+
+func (s engineSpec) resolvedInstallSteps() []string {
+	if i18n.IsEnglish() {
+		return append([]string(nil), s.installStepsEN...)
+	}
+	return append([]string(nil), s.installStepsZH...)
+}
+
+func (s engineSpec) resolvedLoginSteps() []string {
+	if i18n.IsEnglish() {
+		return append([]string(nil), s.loginStepsEN...)
+	}
+	return append([]string(nil), s.loginStepsZH...)
 }
 
 var engineSpecs = []engineSpec{
@@ -52,21 +70,32 @@ var engineSpecs = []engineSpec{
 		command:        "claude",
 		mcpMode:        "ephemeral",
 		supportsResume: true,
-		installHint:    "npm install -g @anthropic-ai/claude-code",
+		installHintZH:  "npm install -g @anthropic-ai/claude-code",
+		installHintEN:  "npm install -g @anthropic-ai/claude-code",
 		installCmd:     "npm install -g @anthropic-ai/claude-code",
 		installURL:     "https://docs.anthropic.com/en/docs/claude-code/overview",
-		installSteps: []string{
+		installStepsZH: []string{
 			"确认本机已安装 Node.js (v18+)，打开终端执行上方 npm 全局安装命令",
 			"安装完成后在终端运行 claude，按引导完成账号登录授权",
 			"回到本页面点击「重新检测本地引擎」即可立即发送对话",
 		},
+		installStepsEN: []string{
+			"Ensure Node.js (v18+) is installed and run the global npm install command above in your terminal",
+			"After installation, run `claude` in your terminal and follow the prompts to sign in",
+			"Return to this page and click \"Re-detect Local Engines\" to start chatting",
+		},
 		loginArgs:                []string{"auth", "login"},
 		loginCmd:                 "claude auth login",
 		loginFallbackInteractive: true,
-		loginSteps: []string{
+		loginStepsZH: []string{
 			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 claude auth login",
 			"若当前版本需要交互式 /login，脚本在子命令失败后会自动打开 claude 交互界面",
 			"在浏览器完成 Claude 账号授权后，返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
+		loginStepsEN: []string{
+			"Click \"Open Terminal to Sign In\" below to launch your terminal and run `claude auth login`",
+			"If this CLI version requires interactive `/login`, the helper script automatically opens interactive `claude` when the subcommand exits non-zero",
+			"After authorizing Claude in your browser, return to AgentFlow and click \"I've Signed In, Retry\"",
 		},
 	},
 	{
@@ -75,21 +104,32 @@ var engineSpecs = []engineSpec{
 		command:        "codex",
 		mcpMode:        "ephemeral",
 		supportsResume: true,
-		installHint:    "npm install -g @openai/codex",
+		installHintZH:  "npm install -g @openai/codex",
+		installHintEN:  "npm install -g @openai/codex",
 		installCmd:     "npm install -g @openai/codex",
 		installURL:     "https://github.com/openai/codex",
-		installSteps: []string{
+		installStepsZH: []string{
 			"确认本机已安装 Node.js，打开终端执行上方 npm 全局安装命令",
 			"安装完成后在终端运行 codex 并登录 ChatGPT 或配置 OpenAI API",
 			"回到本页面点击「重新检测本地引擎」即可开始使用",
 		},
+		installStepsEN: []string{
+			"Ensure Node.js is installed and run the global npm install command above in your terminal",
+			"After installation, run `codex` in your terminal to sign in with ChatGPT or configure an OpenAI API key",
+			"Return to this page and click \"Re-detect Local Engines\" to begin",
+		},
 		loginArgs:                []string{"login"},
 		loginCmd:                 "codex login",
 		loginFallbackInteractive: true,
-		loginSteps: []string{
+		loginStepsZH: []string{
 			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 codex login",
 			"在弹出的浏览器页面完成 ChatGPT / OpenAI 账号授权（或按终端提示完成认证）",
 			"登录成功后返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
+		loginStepsEN: []string{
+			"Click \"Open Terminal to Sign In\" below to launch your terminal and run `codex login`",
+			"Complete ChatGPT / OpenAI authentication in the browser or follow the terminal prompts",
+			"After signing in, return to AgentFlow and click \"I've Signed In, Retry\"",
 		},
 	},
 	{
@@ -98,21 +138,33 @@ var engineSpecs = []engineSpec{
 		command:        "agy",
 		mcpMode:        "managed",
 		supportsResume: true,
-		installHint:    "在 Antigravity IDE 中执行 Install 'agy' command in PATH",
+		installHintZH:  "在 Antigravity IDE 中执行 Install 'agy' command in PATH",
+		installHintEN:  "Run \"Install 'agy' command in PATH\" inside Antigravity IDE",
 		installURL:     "https://antigravity.google",
-		installSteps: []string{
+		installStepsZH: []string{
 			"打开 Antigravity IDE 客户端并确保已登录账号",
 			"按 ⌘⇧P（Windows 为 Ctrl+Shift+P）打开命令面板",
 			"搜索并执行 Shell Command: Install 'agy' command in PATH",
 			"回到本页面点击「重新检测本地引擎」（如刚写入 PATH 未生效可重启 AgentFlow）",
 		},
+		installStepsEN: []string{
+			"Open Antigravity IDE and ensure you are signed in",
+			"Press ⌘⇧P (Ctrl+Shift+P on Windows) to open the Command Palette",
+			"Search for and run `Shell Command: Install 'agy' command in PATH`",
+			"Return here and click \"Re-detect Local Engines\" (restart AgentFlow if PATH updates have not taken effect yet)",
+		},
 		loginArgs:                []string{"login"},
 		loginCmd:                 "agy login",
 		loginFallbackInteractive: true,
-		loginSteps: []string{
+		loginStepsZH: []string{
 			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 agy login",
 			"若终端未弹出授权页，请同时打开 Antigravity IDE 客户端并确认已登录账号",
 			"登录完成后返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
+		loginStepsEN: []string{
+			"Click \"Open Terminal to Sign In\" below to launch your terminal and run `agy login`",
+			"If no browser authorization page opens, make sure Antigravity IDE is open and signed in",
+			"After signing in, return to AgentFlow and click \"I've Signed In, Retry\"",
 		},
 	},
 	{
@@ -121,22 +173,33 @@ var engineSpecs = []engineSpec{
 		command:        "cursor-agent",
 		mcpMode:        "managed",
 		supportsResume: true,
-		installHint:    "curl https://cursor.com/install -fsSL | bash",
+		installHintZH:  "curl https://cursor.com/install -fsSL | bash",
+		installHintEN:  "curl https://cursor.com/install -fsSL | bash",
 		installCmd:     "curl https://cursor.com/install -fsSL | bash",
 		installCmdWin:  "irm 'https://cursor.com/install?win32=true' | iex",
 		installURL:     "https://cursor.com/cli",
-		installSteps: []string{
+		installStepsZH: []string{
 			"打开终端（macOS / Linux）或 PowerShell（Windows），执行上方安装命令",
 			"安装完成后在终端运行 cursor-agent login 登录 Cursor 账号",
 			"回到本页面点击「重新检测本地引擎」即可使用",
 		},
+		installStepsEN: []string{
+			"Open Terminal (macOS / Linux) or PowerShell (Windows) and run the install command above",
+			"After installation, run `cursor-agent login` in your terminal to sign in to Cursor",
+			"Return to this page and click \"Re-detect Local Engines\" to use it",
+		},
 		loginArgs:                []string{"login"},
 		loginCmd:                 "cursor-agent login",
 		loginFallbackInteractive: false,
-		loginSteps: []string{
+		loginStepsZH: []string{
 			"点击下方「打开本地终端登录」，系统将自动打开终端并运行 cursor-agent login",
 			"在浏览器完成 Cursor 账号授权后，等待终端提示登录成功",
 			"返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
+		loginStepsEN: []string{
+			"Click \"Open Terminal to Sign In\" below to launch your terminal and run `cursor-agent login`",
+			"Authorize your Cursor account in the browser and wait for the terminal confirmation",
+			"Return to AgentFlow and click \"I've Signed In, Retry\"",
 		},
 	},
 	{
@@ -145,21 +208,32 @@ var engineSpecs = []engineSpec{
 		command:        "codebuddy",
 		mcpMode:        "ephemeral",
 		supportsResume: false,
-		installHint:    "npm install -g @tencent-ai/codebuddy-code",
+		installHintZH:  "npm install -g @tencent-ai/codebuddy-code",
+		installHintEN:  "npm install -g @tencent-ai/codebuddy-code",
 		installCmd:     "npm install -g @tencent-ai/codebuddy-code",
 		installURL:     "https://www.npmjs.com/package/@tencent-ai/codebuddy-code",
-		installSteps: []string{
+		installStepsZH: []string{
 			"确认本机已安装 Node.js，打开终端执行上方 npm 全局安装命令",
 			"安装完成后在终端运行 codebuddy 并完成登录授权",
 			"回到本页面点击「重新检测本地引擎」即可使用",
 		},
+		installStepsEN: []string{
+			"Ensure Node.js is installed and run the global npm install command above in your terminal",
+			"After installation, run `codebuddy` in your terminal and complete authentication",
+			"Return to this page and click \"Re-detect Local Engines\" to use it",
+		},
 		loginArgs:                nil,
 		loginCmd:                 "codebuddy",
 		loginFallbackInteractive: false,
-		loginSteps: []string{
+		loginStepsZH: []string{
 			"点击下方「打开本地终端登录」，系统将自动打开终端并启动 codebuddy",
 			"在交互界面中按引导完成账号或密钥登录授权",
 			"登录成功后返回 AgentFlow 点击「已完成登录，立即重试」",
+		},
+		loginStepsEN: []string{
+			"Click \"Open Terminal to Sign In\" below to launch your terminal and start `codebuddy`",
+			"Follow the interactive prompts to complete account or API key authentication",
+			"After signing in, return to AgentFlow and click \"I've Signed In, Retry\"",
 		},
 	},
 }
@@ -209,7 +283,7 @@ func EngineLoginSpec(id EngineID) (loginCmd string, loginArgs []string, fallback
 	norm := NormalizeEngineID(string(id))
 	for _, spec := range engineSpecs {
 		if spec.id == norm {
-			return spec.loginCmd, append([]string(nil), spec.loginArgs...), spec.loginFallbackInteractive, append([]string(nil), spec.loginSteps...), true
+			return spec.loginCmd, append([]string(nil), spec.loginArgs...), spec.loginFallbackInteractive, spec.resolvedLoginSteps(), true
 		}
 	}
 	return "", nil, false, nil, false
@@ -244,9 +318,9 @@ func DetectEngines(userHome string, hookTargets []installer.DoctorItem, mcpCfg M
 			InstallHint:    spec.resolvedInstallHint(),
 			InstallCmd:     spec.resolvedInstallCmd(),
 			InstallURL:     spec.installURL,
-			InstallSteps:   append([]string(nil), spec.installSteps...),
+			InstallSteps:   spec.resolvedInstallSteps(),
 			LoginCmd:       spec.loginCmd,
-			LoginSteps:     append([]string(nil), spec.loginSteps...),
+			LoginSteps:     spec.resolvedLoginSteps(),
 			SupportsResume: spec.supportsResume,
 		})
 	}

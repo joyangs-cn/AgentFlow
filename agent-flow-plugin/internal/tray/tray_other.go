@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 type otherController struct {
@@ -54,7 +56,7 @@ func (c *otherController) PopupConsent(sessionKey, title, projectPath string) {
 			}
 		}
 		if body == "" {
-			body = "New AI session waiting for upload consent"
+			body = i18n.Pick("新 AI 会话待确认上传", "New AI session waiting for upload consent")
 		}
 		cmd := exec.Command(notifySend, "AgentFlow", body)
 		if err := cmd.Start(); err == nil {

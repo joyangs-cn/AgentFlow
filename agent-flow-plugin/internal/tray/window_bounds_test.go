@@ -16,6 +16,9 @@ func TestIsMainWindowTitle(t *testing.T) {
 		{"AgentFlow · 会话同步确认", false},
 		{"AgentFlow · 会话同步确认 - Microsoft Edge", false},
 		{"AgentFlow Desktop (AgentFlow · 会话同步确认)", false},
+		{"AgentFlow · Session Sync Consent", false},
+		{"AgentFlow · Session Sync Consent - Microsoft Edge", false},
+		{"AgentFlow Desktop (AgentFlow · Session Sync Consent)", false},
 		{"Google Chrome", false},
 		{"", false},
 	}

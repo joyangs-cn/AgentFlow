@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { tr } from './i18n.js';
 import { RELEASE_NOTES, normalizeReleaseVersion } from './release-notes.js';
 
 export const MAX_SERVER_BUNDLE_BYTES = 64 * 1024 * 1024;
@@ -1170,7 +1171,10 @@ function assertNodeCompatibility(minNodeVersion, config) {
   const current = normalizeVersion(config.nodeVersion || process.versions.node);
   if (compareSemver(current, required) < 0) {
     throw createUpgradeError(
-      `当前 Node.js 版本 (v${current}) 低于目标升级包最低要求 (v${required})`,
+      tr(
+        `当前 Node.js 版本 (v${current}) 低于目标升级包最低要求 (v${required})`,
+        `Current Node.js version (v${current}) is below the bundle minimum requirement (v${required})`
+      ),
       400
     );
   }
@@ -1188,36 +1192,57 @@ export async function applyBundleBuffer({
   manifestMeta = null
 }) {
   if (upgradeInProgress) {
-    throw createUpgradeError('已有升级或回滚任务正在进行，请稍后重试', 409);
+    throw createUpgradeError(
+      tr('已有升级或回滚任务正在进行，请稍后重试', 'An upgrade or rollback task is already in progress, please try again later'),
+      409
+    );
   }
   upgradeInProgress = true;
 
   try {
     if (!config.selfUpgradeEnabled || !isDirWritable(config.serverReleasesDir)) {
-      throw createUpgradeError('当前部署环境不支持自升级（releases 目录不可写或功能已禁用）', 400);
+      throw createUpgradeError(
+        tr(
+          '当前部署环境不支持自升级（releases 目录不可写或功能已禁用）',
+          'Self-upgrade is not supported in the current deployment (releases directory is not writable or feature is disabled)'
+        ),
+        400
+      );
     }
 
     if (!Buffer.isBuffer(bundleBuffer) || bundleBuffer.length === 0) {
-      throw createUpgradeError('升级包内容不能为空', 400);
+      throw createUpgradeError(tr('升级包内容不能为空', 'Upgrade bundle payload cannot be empty'), 400);
     }
     if (bundleBuffer.length > MAX_SERVER_BUNDLE_BYTES) {
-      throw createUpgradeError('升级包超过最大 64 MB 限制', 413);
+      throw createUpgradeError(tr('升级包超过最大 64 MB 限制', 'Upgrade bundle exceeds the 64 MB size limit'), 413);
     }
 
     const cleanExpected = String(expectedSha256 || '').trim().toLowerCase();
     if (cleanExpected) {
       if (!/^[a-f0-9]{64}$/.test(cleanExpected)) {
-        throw createUpgradeError('X-Expected-SHA256 格式无效（需 64 位十六进制摘要）', 400);
+        throw createUpgradeError(
+          tr('X-Expected-SHA256 格式无效（需 64 位十六进制摘要）', 'Invalid X-Expected-SHA256 format (64-char hex digest required)'),
+          400
+        );
       }
       const actualSha = sha256Buffer(bundleBuffer);
       if (actualSha !== cleanExpected) {
-        throw createUpgradeError(`SHA-256 校验失败: expected ${cleanExpected}, got ${actualSha}`, 400);
+        throw createUpgradeError(
+          tr(
+            `SHA-256 校验失败: expected ${cleanExpected}, got ${actualSha}`,
+            `SHA-256 verification failed: expected ${cleanExpected}, got ${actualSha}`
+          ),
+          400
+        );
       }
     }
 
     const inspection = inspectTarGzBundle(bundleBuffer);
     if (!inspection.hasPackageJson || !inspection.hasServerJs) {
-      throw createUpgradeError('升级包结构不完整：缺少 package.json 或 src/server.js', 400);
+      throw createUpgradeError(
+        tr('升级包结构不完整：缺少 package.json 或 src/server.js', 'Incomplete upgrade bundle: missing package.json or src/server.js'),
+        400
+      );
     }
 
     const fromVersion = normalizeVersion(config.version) || readPackageVersion(getActiveReleaseDir(config));
@@ -1225,7 +1250,7 @@ export async function applyBundleBuffer({
       inspection.version || manifestMeta?.version || ''
     );
     if (!toVersion) {
-      throw createUpgradeError('无法识别升级包版本号', 400);
+      throw createUpgradeError(tr('无法识别升级包版本号', 'Unable to determine version from upgrade bundle'), 400);
     }
 
     const minNode = inspection.minNodeVersion || manifestMeta?.min_node_version || '';
@@ -1236,7 +1261,10 @@ export async function applyBundleBuffer({
     );
     if (requiresRebuild && detectDeploymentMode(config) === 'docker' && !force) {
       throw createUpgradeError(
-        `版本 v${toVersion} 标记需要重建 Docker 容器镜像，请在宿主机执行 docker compose up -d --build`,
+        tr(
+          `版本 v${toVersion} 标记需要重建 Docker 容器镜像，请在宿主机执行 docker compose up -d --build`,
+          `Version v${toVersion} requires rebuilding the Docker image; please run docker compose up -d --build on the host`
+        ),
         409
       );
     }
@@ -1258,7 +1286,7 @@ export async function applyBundleBuffer({
     try {
       extractTarGzSafe(bundleBuffer, stagingDir);
       if (!fs.existsSync(path.join(stagingDir, 'package.json')) || !fs.existsSync(path.join(stagingDir, 'src', 'server.js'))) {
-        throw createUpgradeError('解压后缺少必需的启动文件', 400);
+        throw createUpgradeError(tr('解压后缺少必需的启动文件', 'Required startup files missing after extraction'), 400);
       }
       fs.renameSync(stagingDir, finalReleaseDir);
     } catch (err) {
@@ -1287,7 +1315,13 @@ export async function applyBundleBuffer({
         } catch {
           // Ignore rollback of extracted release dir
         }
-        throw createUpgradeError(`数据库热备份失败，已中止升级: ${err?.message || 'unknown error'}`, 500);
+        throw createUpgradeError(
+          tr(
+            `数据库热备份失败，已中止升级: ${err?.message || 'unknown error'}`,
+            `Database hot backup failed, upgrade aborted: ${err?.message || 'unknown error'}`
+          ),
+          500
+        );
       }
     }
 
@@ -1347,8 +1381,14 @@ export async function applyBundleBuffer({
       downloads_synced: downloadsSynced,
       restarting: managedByLauncher,
       message: managedByLauncher
-        ? `已切换到 v${toVersion}，服务正在重启并验证健康检查`
-        : `已提取并切换软链至 v${toVersion}（非 launcher 托管模式，请重启服务进程以生效）`
+        ? tr(
+            `已切换到 v${toVersion}，服务正在重启并验证健康检查`,
+            `Switched to v${toVersion}; server is restarting and verifying health`
+          )
+        : tr(
+            `已提取并切换软链至 v${toVersion}（非 launcher 托管模式，请重启服务进程以生效）`,
+            `Extracted and switched symlink to v${toVersion} (not launcher-managed; please restart the server process)`
+          )
     };
   } finally {
     upgradeInProgress = false;
@@ -1363,13 +1403,22 @@ export async function applyRemoteUpgrade({
   force = false
 }) {
   if (!config.selfUpgradeEnabled || !isDirWritable(config.serverReleasesDir)) {
-    throw createUpgradeError('当前部署环境不支持自升级（releases 目录不可写或功能已禁用）', 400);
+    throw createUpgradeError(
+      tr(
+        '当前部署环境不支持自升级（releases 目录不可写或功能已禁用）',
+        'Self-upgrade is not supported in the current deployment (releases directory is not writable or feature is disabled)'
+      ),
+      400
+    );
   }
 
   const check = await checkRemoteUpgrade(config, { sourceUrl });
   if (check.requires_container_rebuild && detectDeploymentMode(config) === 'docker' && !force) {
     throw createUpgradeError(
-      `版本 v${check.remote_version} 需要重建 Docker 容器镜像，请在宿主机执行 docker compose up -d --build`,
+      tr(
+        `版本 v${check.remote_version} 需要重建 Docker 容器镜像，请在宿主机执行 docker compose up -d --build`,
+        `Version v${check.remote_version} requires rebuilding the Docker image; please run docker compose up -d --build on the host`
+      ),
       409
     );
   }
@@ -1394,12 +1443,15 @@ export async function applyRemoteUpgrade({
       release_dir: getActiveReleaseDir(config),
       downloads_synced: downloadsSynced,
       restarting: false,
-      message: '当前已是最新版本，无需升级'
+      message: tr('当前已是最新版本，无需升级', 'Already on the latest version; no upgrade needed')
     };
   }
 
   if (!check.bundle_url) {
-    throw createUpgradeError('远端发布清单未提供有效的服务端升级包地址 (bundle_url)', 400);
+    throw createUpgradeError(
+      tr('远端发布清单未提供有效的服务端升级包地址 (bundle_url)', 'Remote release manifest did not provide a valid bundle_url'),
+      400
+    );
   }
 
   const bundleBuffer = await fetchBufferWithLimit(check.bundle_url, MAX_SERVER_BUNDLE_BYTES, 120000);
@@ -1418,13 +1470,22 @@ export async function applyRemoteUpgrade({
 
 export function rollbackUpgrade({ config }) {
   if (upgradeInProgress) {
-    throw createUpgradeError('已有升级或回滚任务正在进行，请稍后重试', 409);
+    throw createUpgradeError(
+      tr('已有升级或回滚任务正在进行，请稍后重试', 'An upgrade or rollback task is already in progress, please try again later'),
+      409
+    );
   }
   upgradeInProgress = true;
 
   try {
     if (!config.selfUpgradeEnabled || !isDirWritable(config.serverReleasesDir)) {
-      throw createUpgradeError('当前部署环境不支持回滚（releases 目录不可写或功能已禁用）', 400);
+      throw createUpgradeError(
+        tr(
+          '当前部署环境不支持回滚（releases 目录不可写或功能已禁用）',
+          'Rollback is not supported in the current deployment (releases directory is not writable or feature is disabled)'
+        ),
+        400
+      );
     }
 
     const currentLink = path.join(config.serverReleasesDir, 'current');
@@ -1432,12 +1493,15 @@ export function rollbackUpgrade({ config }) {
     const previousTarget = readSymlinkTarget(previousLink);
 
     if (!previousTarget || !fs.existsSync(path.join(previousTarget, 'src', 'server.js'))) {
-      throw createUpgradeError('没有可回滚的历史版本 (previous release not found)', 400);
+      throw createUpgradeError(
+        tr('没有可回滚的历史版本 (previous release not found)', 'No previous release found to roll back to'),
+        400
+      );
     }
 
     const activeTarget = readSymlinkTarget(currentLink) || config.packageRoot;
     if (path.resolve(previousTarget) === path.resolve(activeTarget)) {
-      throw createUpgradeError('当前已经处于该历史版本', 400);
+      throw createUpgradeError(tr('当前已经处于该历史版本', 'Already running that previous release'), 400);
     }
 
     const fromVersion = normalizeVersion(config.version) || readPackageVersion(activeTarget);
@@ -1477,8 +1541,11 @@ export function rollbackUpgrade({ config }) {
       release_dir: previousTarget,
       restarting: managedByLauncher,
       message: managedByLauncher
-        ? `已回滚到 v${toVersion}，服务正在重启`
-        : `已回滚软链至 v${toVersion}（非 launcher 托管模式，请重启服务进程以生效）`
+        ? tr(`已回滚到 v${toVersion}，服务正在重启`, `Rolled back to v${toVersion}; server is restarting`)
+        : tr(
+            `已回滚软链至 v${toVersion}（非 launcher 托管模式，请重启服务进程以生效）`,
+            `Rolled back symlink to v${toVersion} (not launcher-managed; please restart the server process)`
+          )
     };
   } finally {
     upgradeInProgress = false;

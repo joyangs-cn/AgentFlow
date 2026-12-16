@@ -7,8 +7,51 @@
   <script>
     (function () {
       try {
-        if (!/[?&]view=consent(?:&|$)/.test(window.location.search)) return;
-        document.title = 'AgentFlow · 会话同步确认';
+        function norm(raw) {
+          var s = String(raw || '').trim().toLowerCase().replace(/_/g, '-');
+          if (!s || s === 'auto' || s === 'system') return '';
+          if (s === 'zh' || s.indexOf('zh-') === 0) return 'zh-CN';
+          if (s === 'en' || s.indexOf('en-') === 0) return 'en';
+          return '';
+        }
+        function detectNav() {
+          var list = (Array.isArray(navigator.languages) && navigator.languages.length > 0)
+            ? navigator.languages
+            : [navigator.language || navigator.userLanguage || ''];
+          for (var i = 0; i < list.length; i++) {
+            var c = String(list[i] || '').trim().toLowerCase();
+            if (!c) continue;
+            if (c === 'zh' || c.indexOf('zh-') === 0 || c.indexOf('zh_') === 0) return 'zh-CN';
+            return 'en';
+          }
+          return 'zh-CN';
+        }
+        var search = window.location.search || '';
+        var m = /[?&]lang=([^&]+)/.exec(search);
+        var lang = m ? norm(decodeURIComponent(m[1])) : '';
+        if (!lang) {
+          try {
+            var saved = localStorage.getItem('af_desktop_lang');
+            if (saved === 'auto' || !saved) {
+              lang = norm(localStorage.getItem('af_desktop_resolved_lang')) || detectNav();
+            } else {
+              lang = norm(saved) || detectNav();
+            }
+          } catch (e) {
+            lang = detectNav();
+          }
+        }
+        document.documentElement.lang = lang;
+        var isConsent = /[?&](?:view|mode)=consent(?:&|$)/.test(search);
+        if (!isConsent) {
+          document.title = lang === 'en'
+            ? 'AgentFlow Desktop · Auto Sync & Smart Workspace'
+            : 'AgentFlow 桌面端 · 无感同步与智能协作';
+          return;
+        }
+        document.title = lang === 'en'
+          ? 'AgentFlow · Session Sync Consent'
+          : 'AgentFlow · 会话同步确认';
         window.__snapConsentWindow = function snapConsentWindowBounds() {
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.agentFlow) return;
           var w = 380;
@@ -34,7 +77,7 @@
 </head>
 <body class="mode-loading">
   <!-- 1. 悬浮确认弹窗视图 (?view=consent&session_key=...) -->
-  <section id="consent-view" class="consent-shell is-hidden" aria-label="会话同步确认弹窗">
+  <section id="consent-view" class="consent-shell is-hidden" data-i18n-aria-label="consent.aria" aria-label="会话同步确认弹窗">
     <div class="consent-card">
       <header class="consent-header">
         <div class="consent-title-group">
@@ -59,53 +102,53 @@
             </svg>
           </div>
           <div>
-            <h1 class="consent-heading">是否加入云端协作？</h1>
-            <p class="consent-sub">选择是否将此项目会话归档到 AgentFlow，便于后续只读分享与团队接力</p>
+            <h1 class="consent-heading" data-i18n="consent.heading">是否加入云端协作？</h1>
+            <p class="consent-sub" data-i18n="consent.sub">选择是否将此项目会话归档到 AgentFlow，便于后续只读分享与团队接力</p>
           </div>
         </div>
         <div class="consent-badges">
           <span id="consent-agent-badge" class="agent-badge">AI Tool</span>
-          <span id="consent-more-badge" class="pill-count is-hidden">还有 0 个</span>
+          <span id="consent-more-badge" class="pill-count is-hidden" data-i18n="consent.moreInitial">还有 0 个</span>
         </div>
       </header>
 
       <div class="consent-body">
         <div class="consent-project-box">
           <div class="consent-project-row">
-            <span class="consent-project-label">当前会话</span>
-            <strong id="consent-session-title" class="consent-session-title">加载中...</strong>
-            <span id="consent-event-badge" class="model-chip">第 1 条提示词</span>
+            <span class="consent-project-label" data-i18n="consent.labelSession">当前会话</span>
+            <strong id="consent-session-title" class="consent-session-title" data-i18n="common.loading">加载中...</strong>
+            <span id="consent-event-badge" class="model-chip" data-i18n="consent.initialEventBadge">第 1 条提示词</span>
           </div>
           <div class="consent-project-row" style="margin-top:5px;">
-            <span class="consent-project-label">项目目录</span>
-            <strong id="consent-project-name" class="consent-project-name">加载中...</strong>
+            <span class="consent-project-label" data-i18n="consent.labelProject">项目目录</span>
+            <strong id="consent-project-name" class="consent-project-name" data-i18n="common.loading">加载中...</strong>
           </div>
           <div id="consent-workspace-path" class="consent-workspace-path" title="">-</div>
         </div>
 
         <label class="consent-checkbox-row" for="allow-project-checkbox">
           <input type="checkbox" id="allow-project-checkbox" checked />
-          <span id="allow-project-label">允许此项目后续会话自动同步</span>
+          <span id="allow-project-label" data-i18n="consent.allowProject">允许此项目后续会话自动同步</span>
         </label>
       </div>
 
       <footer class="consent-actions">
-        <button type="button" id="consent-btn-allow" class="btn btn-primary">同步会话</button>
-        <button type="button" id="consent-btn-skip" class="btn btn-secondary">本次跳过</button>
-        <button type="button" id="consent-btn-deny" class="btn btn-danger-outline">忽略项目</button>
-        <button type="button" id="consent-btn-later" class="btn btn-ghost">稍后</button>
+        <button type="button" id="consent-btn-allow" class="btn btn-primary" data-i18n="consent.btnAllow">同步会话</button>
+        <button type="button" id="consent-btn-skip" class="btn btn-secondary" data-i18n="consent.btnSkip">本次跳过</button>
+        <button type="button" id="consent-btn-deny" class="btn btn-danger-outline" data-i18n="consent.btnDenyProject">忽略项目</button>
+        <button type="button" id="consent-btn-later" class="btn btn-ghost" data-i18n="consent.btnLater">稍后</button>
       </footer>
 
       <div id="consent-empty-state" class="consent-empty is-hidden">
-        <p>当前没有待确认的会话。</p>
-        <button type="button" id="consent-open-main-btn" class="btn btn-primary btn-sm">打开控制中心</button>
+        <p data-i18n="consent.empty">当前没有待确认的会话。</p>
+        <button type="button" id="consent-open-main-btn" class="btn btn-primary btn-sm" data-i18n="consent.openMain">打开控制中心</button>
       </div>
     </div>
   </section>
 
   <!-- 2. 桌面控制中心视图 (4 Tabs) -->
   <div id="app-shell" class="app-shell is-hidden">
-    <aside class="sidebar" aria-label="主导航">
+    <aside class="sidebar" data-i18n-aria-label="nav.aria" aria-label="主导航">
       <div class="sidebar-brand" title="AgentFlow">
         <div class="brand-mark" aria-hidden="true">
           <svg width="28" height="28" viewBox="0 0 64 64" fill="none">
@@ -134,101 +177,108 @@
       </div>
 
       <nav class="sidebar-nav" role="tablist">
-        <button type="button" class="nav-item is-active" data-tab="relay" role="tab" aria-selected="true" title="接力 (⌘1)" aria-label="接力">
+        <button type="button" class="nav-item is-active" data-tab="relay" role="tab" aria-selected="true" data-i18n-title="nav.relay.title" title="接力 (⌘1)" data-i18n-aria-label="nav.relay" aria-label="接力">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"></path><path d="m22 2-7 20-4-9-9-4Z"></path></svg>
-          <span class="nav-label">接力</span>
+          <span class="nav-label" data-i18n="nav.relay">接力</span>
           <span class="nav-badges">
             <span id="nav-relay-badge" class="nav-badge nav-badge-info is-hidden">0</span>
           </span>
         </button>
-        <button type="button" class="nav-item" data-tab="sessions" role="tab" aria-selected="false" title="会话 (⌘2)" aria-label="会话">
+        <button type="button" class="nav-item" data-tab="sessions" role="tab" aria-selected="false" data-i18n-title="nav.sessions.title" title="会话 (⌘2)" data-i18n-aria-label="nav.sessions" aria-label="会话">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-          <span class="nav-label">会话</span>
+          <span class="nav-label" data-i18n="nav.sessions">会话</span>
         </button>
-        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false" title="概览 (⌘3)" aria-label="概览">
+        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false" data-i18n-title="nav.overview.title" title="概览 (⌘3)" data-i18n-aria-label="nav.overview" aria-label="概览">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
-          <span class="nav-label">概览</span>
+          <span class="nav-label" data-i18n="nav.overview">概览</span>
           <span class="nav-badges">
             <span id="nav-pending-badge" class="nav-badge is-hidden">0</span>
-            <span id="nav-queue-badge" class="nav-badge nav-badge-info is-hidden" title="待发送队列: 0">0</span>
+            <span id="nav-queue-badge" class="nav-badge nav-badge-info is-hidden" data-i18n-title="nav.queueBadgeTitle" title="待发送队列: 0">0</span>
           </span>
         </button>
-        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false" title="AI 助手 (⌘4)" aria-label="AI 助手">
+        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false" data-i18n-title="nav.assistant.title" title="AI 助手 (⌘4)" data-i18n-aria-label="nav.assistant" aria-label="AI 助手">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path></svg>
-          <span class="nav-label">AI 助手</span>
+          <span class="nav-label" data-i18n="nav.assistant">AI 助手</span>
           <span class="nav-badges">
             <span id="nav-assistant-badge" class="nav-badge nav-badge-info is-hidden">0</span>
           </span>
         </button>
         <div class="sidebar-spacer" aria-hidden="true"></div>
-        <button type="button" id="sidebar-account-btn" class="sidebar-account-btn" title="点击登录团队账号" aria-label="账号状态">
+        <button type="button" id="sidebar-account-btn" class="sidebar-account-btn" data-i18n-title="nav.account.loginTitle" title="点击登录团队账号" data-i18n-aria-label="nav.account.aria" aria-label="账号状态">
           <span id="sidebar-account-dot" class="sidebar-account-dot is-offline" aria-hidden="true"></span>
-          <span id="sidebar-account-label" class="sidebar-account-label">点击登录</span>
+          <span id="sidebar-account-label" class="sidebar-account-label" data-i18n="nav.account.login">点击登录</span>
         </button>
-        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" title="设置 (⌘5)" aria-label="设置">
+        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" data-i18n-title="nav.settings.title" title="设置 (⌘5)" data-i18n-aria-label="nav.settings" aria-label="设置">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-          <span id="nav-settings-label" class="nav-label">设置</span>
+          <span id="nav-settings-label" class="nav-label" data-i18n="nav.settings">设置</span>
           <span class="nav-badges">
-            <span id="nav-update-badge" class="nav-badge nav-badge-info is-hidden">新</span>
+            <span id="nav-update-badge" class="nav-badge nav-badge-info is-hidden" data-i18n="nav.updateNew">新</span>
           </span>
         </button>
       </nav>
+      <div class="sidebar-footer">
+        <button type="button" id="sidebar-lang-btn" class="sidebar-lang-btn" data-lang-toggle title="Switch to English" aria-label="Switch to English">
+          <svg class="nav-icon sidebar-lang-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+          <span class="sidebar-lang-name" data-i18n="nav.langLabel">语言</span>
+          <span class="sidebar-lang-pill" data-lang-toggle-label>EN</span>
+        </button>
+      </div>
     </aside>
 
     <main class="main-area">
       <div id="sse-status-banner" class="sse-status-banner is-hidden" role="status" aria-live="polite">
-        <span id="sse-status-text">与本地后台实时连接已断开，正在尝试自动重连...</span>
-        <button type="button" id="sse-reconnect-btn" class="btn btn-secondary btn-xs">立即重连</button>
+        <span id="sse-status-text" data-i18n="sse.disconnected">与本地后台实时连接已断开，正在尝试自动重连...</span>
+        <button type="button" id="sse-reconnect-btn" class="btn btn-secondary btn-xs" data-i18n="sse.reconnect">立即重连</button>
       </div>
 
       <!-- Tab 1: Relay Hero Page -->
       <section id="tab-relay" class="tab-panel">
         <div class="relay-header-bar">
-          <div class="subtab-bar relay-pill-tabs" role="tablist" aria-label="接力分类">
+          <div class="subtab-bar relay-pill-tabs" role="tablist" data-i18n-aria-label="relay.tabsAria" aria-label="接力分类">
             <button type="button" class="subtab-btn is-active" data-relay-tab="received" role="tab" aria-selected="true">
-              他人发起 <span id="relay-recv-count" class="pill-count is-hidden">0</span>
+              <span data-i18n="relay.tab.received">他人发起</span> <span id="relay-recv-count" class="pill-count is-hidden">0</span>
             </button>
             <button type="button" class="subtab-btn" data-relay-tab="sent" role="tab" aria-selected="false">
-              我发起的 <span id="relay-sent-count" class="pill-count is-hidden">0</span>
+              <span data-i18n="relay.tab.sent">我发起的</span> <span id="relay-sent-count" class="pill-count is-hidden">0</span>
             </button>
             <button type="button" class="subtab-btn" data-relay-tab="links" role="tab" aria-selected="false">
-              只读外链 <span id="relay-links-count" class="pill-count is-hidden">0</span>
+              <span data-i18n="relay.tab.links">只读外链</span> <span id="relay-links-count" class="pill-count is-hidden">0</span>
             </button>
           </div>
           <div class="relay-header-actions">
-            <input type="search" id="relay-search-input" class="input input-sm relay-search-input" placeholder="搜索标题、说明、同事或项目..." aria-label="搜索接力" />
-            <select id="relay-stage-filter" class="input input-sm relay-stage-select" aria-label="按阶段筛选">
-              <option value="">全部阶段</option>
-              <option value="general">通用协作</option>
-              <option value="product">产品规划</option>
-              <option value="design">设计出图</option>
-              <option value="dev">开发实现</option>
-              <option value="qa">测试验收</option>
-              <option value="ops">发布运维</option>
+            <input type="search" id="relay-search-input" class="input input-sm relay-search-input" data-i18n-placeholder="relay.searchPlaceholder" placeholder="搜索标题、说明、同事或项目..." data-i18n-aria-label="relay.searchAria" aria-label="搜索接力" />
+            <select id="relay-stage-filter" class="input input-sm relay-stage-select" data-i18n-aria-label="relay.stageFilterAria" aria-label="按阶段筛选">
+              <option value="" data-i18n="relay.stage.all">全部阶段</option>
+              <option value="general" data-i18n="stage.general">通用协作</option>
+              <option value="product" data-i18n="stage.product">产品规划</option>
+              <option value="design" data-i18n="stage.design">设计出图</option>
+              <option value="dev" data-i18n="stage.dev">开发实现</option>
+              <option value="qa" data-i18n="stage.qa">测试验收</option>
+              <option value="ops" data-i18n="stage.ops">发布运维</option>
             </select>
-            <button type="button" id="relay-refresh-btn" class="btn btn-secondary btn-sm">刷新</button>
-            <button type="button" id="relay-new-btn" class="btn btn-primary btn-sm">+ 发起接力</button>
+            <button type="button" id="relay-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="common.refresh">刷新</button>
+            <button type="button" id="relay-new-btn" class="btn btn-primary btn-sm" data-i18n="relay.newBtn">+ 发起接力</button>
           </div>
         </div>
 
-        <div id="relay-received-status-tabs" class="relay-status-tabs" role="tablist" aria-label="他人发起接力状态">
+        <div id="relay-received-status-tabs" class="relay-status-tabs" role="tablist" data-i18n-aria-label="relay.statusTabsAria" aria-label="他人发起接力状态">
           <button type="button" class="relay-status-tab is-active" data-relay-status="pending" role="tab" aria-selected="true">
-            待接力 <span id="relay-status-pending-count" class="pill-count is-hidden">0</span>
+            <span data-i18n="relay.status.pending">待接力</span> <span id="relay-status-pending-count" class="pill-count is-hidden">0</span>
           </button>
           <button type="button" class="relay-status-tab" data-relay-status="acknowledged" role="tab" aria-selected="false">
-            已接力 <span id="relay-status-ack-count" class="pill-count is-hidden">0</span>
+            <span data-i18n="relay.status.acknowledged">已接力</span> <span id="relay-status-ack-count" class="pill-count is-hidden">0</span>
           </button>
           <button type="button" class="relay-status-tab" data-relay-status="handed_off" role="tab" aria-selected="false">
-            已移交 <span id="relay-status-handed-count" class="pill-count is-hidden">0</span>
+            <span data-i18n="relay.status.handed_off">已移交</span> <span id="relay-status-handed-count" class="pill-count is-hidden">0</span>
           </button>
           <button type="button" class="relay-status-tab" data-relay-status="ignored" role="tab" aria-selected="false">
-            已忽略 <span id="relay-status-ignored-count" class="pill-count is-hidden">0</span>
+            <span data-i18n="relay.status.ignored">已忽略</span> <span id="relay-status-ignored-count" class="pill-count is-hidden">0</span>
           </button>
         </div>
 
         <div id="relay-offline-banner" class="info-banner relay-offline-banner is-hidden">
-          <span>登录后即可查看同事发起的接力任务、发起新的团队接力与管理只读外链。</span>
-          <button type="button" id="relay-login-btn" class="btn btn-primary btn-xs">通过浏览器一键授权</button>
+          <span data-i18n="relay.offlineBanner">登录后即可查看同事发起的接力任务、发起新的团队接力与管理只读外链。</span>
+          <button type="button" id="relay-login-btn" class="btn btn-primary btn-xs" data-i18n="auth.browserLoginBtn">通过浏览器一键授权</button>
         </div>
 
         <div id="relay-list" class="relay-list"></div>
@@ -237,20 +287,20 @@
       <!-- Tab 3: Overview -->
       <section id="tab-overview" class="tab-panel is-hidden">
         <div id="paused-banner" class="paused-pill paused-banner-row is-hidden">
-          <span id="paused-until-text">同步已暂停</span>
-          <button type="button" id="paused-resume-btn" class="btn btn-xs btn-primary">立即恢复</button>
+          <span id="paused-until-text" data-i18n="overview.pausedDefault">同步已暂停</span>
+          <button type="button" id="paused-resume-btn" class="btn btn-xs btn-primary" data-i18n="overview.resumeNow">立即恢复</button>
         </div>
 
         <div id="ov-setup-banner" class="setup-banner is-hidden">
           <div class="setup-banner-main">
-            <div class="setup-banner-badge">快捷登录</div>
+            <div class="setup-banner-badge" data-i18n="overview.setup.badge">快捷登录</div>
             <div>
-              <h2 id="ov-setup-banner-title" class="setup-banner-title">尚未完成团队账号登录</h2>
-              <p id="ov-setup-banner-desc" class="setup-banner-desc">登录后将自动扫描连接本机已安装的 AI 工具，并默认开启本地脱敏自动同步。</p>
+              <h2 id="ov-setup-banner-title" class="setup-banner-title" data-i18n="overview.setup.title">尚未完成团队账号登录</h2>
+              <p id="ov-setup-banner-desc" class="setup-banner-desc" data-i18n="overview.setup.desc">登录后将自动扫描连接本机已安装的 AI 工具，并默认开启本地脱敏自动同步。</p>
             </div>
           </div>
           <div class="setup-banner-actions">
-            <button type="button" id="ov-setup-wizard-btn" class="btn btn-primary btn-sm">立即登录授权</button>
+            <button type="button" id="ov-setup-wizard-btn" class="btn btn-primary btn-sm" data-i18n="overview.setup.btn">立即登录授权</button>
           </div>
         </div>
 
@@ -258,8 +308,8 @@
         <div id="ov-pending-card" class="card ov-pending-card is-hidden">
           <div class="card-header">
             <div>
-              <h2 class="card-title">待确认会话 <span id="ov-pending-count-pill" class="pill-count">0</span></h2>
-              <p class="card-desc">来自尚未加入项目规则目录的实时编码会话，确认后才会加入上传队列</p>
+              <h2 class="card-title"><span data-i18n="overview.pending.title">待确认会话</span> <span id="ov-pending-count-pill" class="pill-count">0</span></h2>
+              <p class="card-desc" data-i18n="overview.pending.desc">来自尚未加入项目规则目录的实时编码会话，确认后才会加入上传队列</p>
             </div>
           </div>
           <div id="ov-pending-list" class="pending-list"></div>
@@ -269,48 +319,48 @@
         <section id="ov-analytics-section">
           <div class="ov-analytics-toolbar">
             <div>
-              <h2 class="card-title">AI 消耗与占比看板</h2>
-              <p id="ov-analytics-subtitle" class="card-desc">近7天 · 个人消耗统计与多端占比分析</p>
+              <h2 class="card-title" data-i18n="overview.analytics.title">AI 消耗与占比看板</h2>
+              <p id="ov-analytics-subtitle" class="card-desc" data-i18n="overview.analytics.subtitleDefault">近7天 · 个人消耗统计与多端占比分析</p>
             </div>
             <div class="ov-analytics-controls">
-              <div id="ov-analytics-scope" class="segmented-control owner-scope-control is-hidden" role="group" aria-label="看板统计范围">
-                <button type="button" class="seg-btn is-active" data-analytics-scope="mine">我的消耗</button>
-                <button type="button" class="seg-btn" data-analytics-scope="team">团队全局</button>
+              <div id="ov-analytics-scope" class="segmented-control owner-scope-control is-hidden" role="group" data-i18n-aria-label="overview.analytics.scopeAria" aria-label="看板统计范围">
+                <button type="button" class="seg-btn is-active" data-analytics-scope="mine" data-i18n="overview.analytics.scopeMine">我的消耗</button>
+                <button type="button" class="seg-btn" data-analytics-scope="team" data-i18n="overview.analytics.scopeTeam">团队全局</button>
               </div>
-              <div id="ov-analytics-presets" class="preset-group" role="group" aria-label="统计周期">
-                <button type="button" class="preset-btn" data-days="1">今天</button>
-                <button type="button" class="preset-btn is-active" data-days="7">近7天</button>
-                <button type="button" class="preset-btn" data-days="30">近30天</button>
+              <div id="ov-analytics-presets" class="preset-group" role="group" data-i18n-aria-label="overview.analytics.presetsAria" aria-label="统计周期">
+                <button type="button" class="preset-btn" data-days="1" data-i18n="overview.preset.1d">今天</button>
+                <button type="button" class="preset-btn is-active" data-days="7" data-i18n="overview.preset.7d">近7天</button>
+                <button type="button" class="preset-btn" data-days="30" data-i18n="overview.preset.30d">近30天</button>
               </div>
             </div>
           </div>
 
           <div id="ov-analytics-offline" class="info-banner ov-offline-banner is-hidden">
-            <span>登录后即可查看云端 Token 消耗趋势、AI 工具占比与模型费用分布。</span>
-            <button type="button" id="ov-analytics-login-btn" class="btn btn-primary btn-xs">通过浏览器一键授权</button>
+            <span data-i18n="overview.analytics.offline">登录后即可查看云端 Token 消耗趋势、AI 工具占比与模型费用分布。</span>
+            <button type="button" id="ov-analytics-login-btn" class="btn btn-primary btn-xs" data-i18n="auth.browserLoginBtn">通过浏览器一键授权</button>
           </div>
 
           <!-- 4 Core KPI Cards -->
           <div class="ov-kpi-grid">
             <div class="card ov-kpi-card">
-              <div class="ov-kpi-label">总 Token 消耗</div>
+              <div class="ov-kpi-label" data-i18n="overview.kpi.tokens">总 Token 消耗</div>
               <div id="ov-kpi-tokens" class="ov-kpi-value tabular">-</div>
-              <div id="ov-kpi-tokens-sub" class="ov-kpi-sub">等待加载...</div>
+              <div id="ov-kpi-tokens-sub" class="ov-kpi-sub" data-i18n="overview.kpi.tokensWait">等待加载...</div>
             </div>
             <div class="card ov-kpi-card">
-              <div class="ov-kpi-label">预估费用 (USD)</div>
+              <div class="ov-kpi-label" data-i18n="overview.kpi.cost">预估费用 (USD)</div>
               <div id="ov-kpi-cost" class="ov-kpi-value tabular">-</div>
-              <div id="ov-kpi-cost-sub" class="ov-kpi-sub">按模型官方单价实时估算</div>
+              <div id="ov-kpi-cost-sub" class="ov-kpi-sub" data-i18n="overview.kpi.costSub">按模型官方单价实时估算</div>
             </div>
             <div class="card ov-kpi-card">
-              <div class="ov-kpi-label">活跃项目与会话</div>
+              <div class="ov-kpi-label" data-i18n="overview.kpi.projects">活跃项目与会话</div>
               <div id="ov-kpi-projects" class="ov-kpi-value tabular">-</div>
               <div id="ov-kpi-projects-sub" class="ov-kpi-sub">-</div>
             </div>
             <div class="card ov-kpi-card">
-              <div class="ov-kpi-label">近 7 天本地会话</div>
+              <div class="ov-kpi-label" data-i18n="overview.kpi.local">近 7 天本地会话</div>
               <div id="ov-kpi-local" class="ov-kpi-value tabular">-</div>
-              <div id="ov-kpi-local-sub" class="ov-kpi-sub">正在扫描本地目录...</div>
+              <div id="ov-kpi-local-sub" class="ov-kpi-sub" data-i18n="overview.kpi.localScanning">正在扫描本地目录...</div>
             </div>
           </div>
 
@@ -319,12 +369,12 @@
             <div class="card ov-chart-card ov-chart-trend">
               <div class="card-header" style="margin-bottom: 8px;">
                 <div>
-                  <h3 class="card-title">每日消耗趋势</h3>
+                  <h3 class="card-title" data-i18n="overview.chart.trend">每日消耗趋势</h3>
                 </div>
-                <div id="ov-trend-metric-switch" class="segmented-control owner-scope-control" role="group" aria-label="趋势指标">
-                  <button type="button" class="seg-btn is-active" data-metric="tokens">Token 用量</button>
-                  <button type="button" class="seg-btn" data-metric="events">交互轮次</button>
-                  <button type="button" class="seg-btn" data-metric="cost">预估费用</button>
+                <div id="ov-trend-metric-switch" class="segmented-control owner-scope-control" role="group" data-i18n-aria-label="overview.chart.metricAria" aria-label="趋势指标">
+                  <button type="button" class="seg-btn is-active" data-metric="tokens" data-i18n="overview.chart.metricTokens">Token 用量</button>
+                  <button type="button" class="seg-btn" data-metric="events" data-i18n="overview.chart.metricEvents">交互轮次</button>
+                  <button type="button" class="seg-btn" data-metric="cost" data-i18n="overview.chart.metricCost">预估费用</button>
                 </div>
               </div>
               <div id="ov-trend-chart" class="ov-chart-body ov-chart-rel"></div>
@@ -333,7 +383,7 @@
             <div class="card ov-chart-card">
               <div class="card-header" style="margin-bottom: 8px;">
                 <div>
-                  <h3 class="card-title">AI 工具消耗占比</h3>
+                  <h3 class="card-title" data-i18n="overview.chart.agent">AI 工具消耗占比</h3>
                 </div>
               </div>
               <div id="ov-agent-chart" class="ov-chart-body"></div>
@@ -342,7 +392,7 @@
             <div class="card ov-chart-card">
               <div class="card-header" style="margin-bottom: 8px;">
                 <div>
-                  <h3 class="card-title">模型消耗与占比排行</h3>
+                  <h3 class="card-title" data-i18n="overview.chart.model">模型消耗与占比排行</h3>
                 </div>
               </div>
               <div id="ov-model-chart" class="ov-chart-body"></div>
@@ -357,42 +407,42 @@
           <div class="filter-row-time">
             <div class="row-gap">
               <div class="preset-group" id="sessions-date-presets">
-                <button type="button" class="preset-btn" data-days="1">今天</button>
-                <button type="button" class="preset-btn" data-days="3">近3天</button>
-                <button type="button" class="preset-btn is-active" data-days="7">近7天</button>
-                <button type="button" class="preset-btn" data-days="14">近14天</button>
-                <button type="button" class="preset-btn" data-days="30">近30天</button>
-                <button type="button" class="preset-btn" data-days="90">近90天</button>
+                <button type="button" class="preset-btn" data-days="1" data-i18n="sessions.preset.1d">今天</button>
+                <button type="button" class="preset-btn" data-days="3" data-i18n="sessions.preset.3d">近3天</button>
+                <button type="button" class="preset-btn is-active" data-days="7" data-i18n="sessions.preset.7d">近7天</button>
+                <button type="button" class="preset-btn" data-days="14" data-i18n="sessions.preset.14d">近14天</button>
+                <button type="button" class="preset-btn" data-days="30" data-i18n="sessions.preset.30d">近30天</button>
+                <button type="button" class="preset-btn" data-days="90" data-i18n="sessions.preset.90d">近90天</button>
               </div>
               <div class="date-range-inputs">
-                <input type="date" id="sessions-start-date" class="input input-sm" aria-label="开始日期" />
-                <span class="muted-meta">至</span>
-                <input type="date" id="sessions-end-date" class="input input-sm" aria-label="结束日期" />
-                <button type="button" id="sessions-refresh-btn" class="btn btn-primary btn-sm">刷新</button>
+                <input type="date" id="sessions-start-date" class="input input-sm" data-i18n-aria-label="sessions.startDateAria" aria-label="开始日期" />
+                <span class="muted-meta" data-i18n="common.to">至</span>
+                <input type="date" id="sessions-end-date" class="input input-sm" data-i18n-aria-label="sessions.endDateAria" aria-label="结束日期" />
+                <button type="button" id="sessions-refresh-btn" class="btn btn-primary btn-sm" data-i18n="common.refresh">刷新</button>
               </div>
             </div>
             <div id="sessions-owner-scope-bar" class="owner-scope-bar is-hidden">
-              <div class="segmented-control owner-scope-control" role="group" aria-label="会话视角">
-                <button type="button" class="seg-btn is-active" data-sessions-scope="mine">我的会话</button>
-                <button type="button" class="seg-btn" data-sessions-scope="team">团队全部</button>
+              <div class="segmented-control owner-scope-control" role="group" data-i18n-aria-label="sessions.scopeAria" aria-label="会话视角">
+                <button type="button" class="seg-btn is-active" data-sessions-scope="mine" data-i18n="sessions.scopeMine">我的会话</button>
+                <button type="button" class="seg-btn" data-sessions-scope="team" data-i18n="sessions.scopeTeam">团队全部</button>
               </div>
             </div>
           </div>
 
           <div class="filter-row-controls">
-            <select id="sessions-agent-filter" class="input input-sm filter-select" aria-label="按 AI 工具筛选">
-              <option value="">全部 AI 工具</option>
+            <select id="sessions-agent-filter" class="input input-sm filter-select" data-i18n-aria-label="sessions.agentFilterAria" aria-label="按 AI 工具筛选">
+              <option value="" data-i18n="sessions.allAgents">全部 AI 工具</option>
             </select>
-            <select id="sessions-project-filter" class="input input-sm filter-select" aria-label="按项目筛选">
-              <option value="">全部项目</option>
+            <select id="sessions-project-filter" class="input input-sm filter-select" data-i18n-aria-label="sessions.projectFilterAria" aria-label="按项目筛选">
+              <option value="" data-i18n="sessions.allProjects">全部项目</option>
             </select>
-            <select id="sessions-status-filter" class="input input-sm filter-select-sm" aria-label="按状态筛选">
-              <option value="all">全部状态</option>
-              <option value="synced">已同步</option>
-              <option value="partial">有更新</option>
-              <option value="unsynced">未同步</option>
+            <select id="sessions-status-filter" class="input input-sm filter-select-sm" data-i18n-aria-label="sessions.statusFilterAria" aria-label="按状态筛选">
+              <option value="all" data-i18n="sessions.statusAll">全部状态</option>
+              <option value="synced" data-i18n="sessions.statusSynced">已同步</option>
+              <option value="partial" data-i18n="sessions.statusPartial">有更新</option>
+              <option value="unsynced" data-i18n="sessions.statusUnsynced">未同步</option>
             </select>
-            <input type="search" id="sessions-search-input" class="input input-sm flex-1" placeholder="搜索会话标题、提示词、项目名、路径或成员..." />
+            <input type="search" id="sessions-search-input" class="input input-sm flex-1" data-i18n-placeholder="sessions.searchPlaceholder" placeholder="搜索会话标题、提示词、项目名、路径或成员..." />
           </div>
         </div>
 
@@ -400,25 +450,25 @@
 
         <div class="selection-toolbar">
           <div class="row-gap">
-            <button type="button" id="sessions-select-all-btn" class="btn btn-secondary btn-sm">全选</button>
-            <button type="button" id="sessions-select-pending-btn" class="btn btn-secondary btn-sm">仅选待同步</button>
-            <button type="button" id="sessions-clear-sel-btn" class="btn btn-ghost btn-sm">清空</button>
-            <button type="button" id="sessions-expand-all-btn" class="btn btn-ghost btn-sm">展开全部</button>
-            <button type="button" id="sessions-collapse-all-btn" class="btn btn-ghost btn-sm">折叠全部</button>
+            <button type="button" id="sessions-select-all-btn" class="btn btn-secondary btn-sm" data-i18n="sessions.selectAll">全选</button>
+            <button type="button" id="sessions-select-pending-btn" class="btn btn-secondary btn-sm" data-i18n="sessions.selectPending">仅选待同步</button>
+            <button type="button" id="sessions-clear-sel-btn" class="btn btn-ghost btn-sm" data-i18n="common.clear">清空</button>
+            <button type="button" id="sessions-expand-all-btn" class="btn btn-ghost btn-sm" data-i18n="common.expandAll">展开全部</button>
+            <button type="button" id="sessions-collapse-all-btn" class="btn btn-ghost btn-sm" data-i18n="common.collapseAll">折叠全部</button>
           </div>
-          <div id="sessions-list-summary" class="muted-meta tabular">共 0 个会话 · 0 已同步</div>
+          <div id="sessions-list-summary" class="muted-meta tabular" data-i18n="sessions.summaryDefault">共 0 个会话 · 0 已同步</div>
         </div>
 
         <div id="sessions-tree-list" class="session-list"></div>
 
         <div id="sessions-sticky-bar" class="sticky-sync-bar is-hidden">
           <div class="sticky-sync-info">
-            <strong id="sessions-selected-count" class="tabular">已选 0 个会话</strong>
+            <strong id="sessions-selected-count" class="tabular" data-i18n="sessions.selectedDefault">已选 0 个会话</strong>
             <span id="sessions-selected-detail" class="muted-meta"></span>
           </div>
           <div class="row-gap">
-            <button type="button" id="sessions-batch-sync-btn" class="btn btn-secondary btn-sm" disabled>同步到云端 (0)</button>
-            <button type="button" id="sessions-batch-delete-btn" class="btn btn-danger-outline btn-sm" disabled>删除云端 (0)</button>
+            <button type="button" id="sessions-batch-sync-btn" class="btn btn-secondary btn-sm" data-i18n="sessions.batchSyncDefault" disabled>同步到云端 (0)</button>
+            <button type="button" id="sessions-batch-delete-btn" class="btn btn-danger-outline btn-sm" data-i18n="sessions.batchDeleteDefault" disabled>删除云端 (0)</button>
           </div>
         </div>
       </section>
@@ -427,13 +477,13 @@
       <section id="tab-assistant" class="tab-panel is-hidden">
         <div class="assistant-header-bar">
           <div class="subtab-bar" role="tablist" style="margin-bottom:0;">
-            <button type="button" class="subtab-btn is-active" data-asst-subtab="chat">对话工作台</button>
-            <button type="button" class="subtab-btn" data-asst-subtab="reports">定时日/周报</button>
+            <button type="button" class="subtab-btn is-active" data-asst-subtab="chat" data-i18n="asst.tab.chat">对话工作台</button>
+            <button type="button" class="subtab-btn" data-asst-subtab="reports" data-i18n="asst.tab.reports">定时日/周报</button>
           </div>
           <div class="row-gap">
-            <span id="asst-scope-badge" class="badge badge-muted">数据范围加载中</span>
-            <span id="asst-mcp-badge" class="badge badge-muted">MCP 未检测</span>
-            <button type="button" id="asst-mcp-sync-btn" class="btn btn-secondary btn-xs">检测 / 同步 MCP</button>
+            <span id="asst-scope-badge" class="badge badge-muted" data-i18n="asst.scopeLoading">数据范围加载中</span>
+            <span id="asst-mcp-badge" class="badge badge-muted" data-i18n="asst.mcpUnchecked">MCP 未检测</span>
+            <button type="button" id="asst-mcp-sync-btn" class="btn btn-secondary btn-xs" data-i18n="asst.mcpSyncBtn">检测 / 同步 MCP</button>
           </div>
         </div>
 
@@ -442,20 +492,20 @@
           <div class="card assistant-toolbar-card">
             <div class="assistant-toolbar">
               <div class="assistant-toolbar-group">
-                <label class="field-label-inline" for="asst-engine-select">本地引擎</label>
+                <label class="field-label-inline" for="asst-engine-select" data-i18n="asst.localEngine">本地引擎</label>
                 <select id="asst-engine-select" class="input input-sm"></select>
-                <button type="button" id="asst-engine-login-btn" class="btn btn-ghost btn-xs is-hidden" title="打开本地终端登录当前 AI 引擎">终端登录</button>
+                <button type="button" id="asst-engine-login-btn" class="btn btn-ghost btn-xs is-hidden" data-i18n-title="asst.engineLoginTitle" title="打开本地终端登录当前 AI 引擎" data-i18n="asst.engineLoginBtn">终端登录</button>
               </div>
               <div class="assistant-toolbar-group">
-                <span class="field-label-inline">执行权限</span>
-                <div id="asst-perm-seg" class="segmented-control owner-scope-control" role="group" aria-label="助手执行权限">
-                  <button type="button" class="seg-btn is-active" data-asst-perm="read-only">只读 + MCP</button>
-                  <button type="button" class="seg-btn" data-asst-perm="full">允许执行/编辑</button>
+                <span class="field-label-inline" data-i18n="asst.permissionLabel">执行权限</span>
+                <div id="asst-perm-seg" class="segmented-control owner-scope-control" role="group" data-i18n-aria-label="asst.permAria" aria-label="助手执行权限">
+                  <button type="button" class="seg-btn is-active" data-asst-perm="read-only" data-i18n="asst.permReadOnly">只读 + MCP</button>
+                  <button type="button" class="seg-btn" data-asst-perm="full" data-i18n="asst.permFull">允许执行/编辑</button>
                 </div>
               </div>
               <div class="row-gap">
-                <div class="muted-meta" id="asst-mcp-endpoint-meta">内置 AgentFlow MCP</div>
-                <button type="button" id="asst-go-login-btn" class="btn btn-secondary btn-xs is-hidden">去登录账号</button>
+                <div class="muted-meta" id="asst-mcp-endpoint-meta" data-i18n="asst.mcpBuiltin">内置 AgentFlow MCP</div>
+                <button type="button" id="asst-go-login-btn" class="btn btn-secondary btn-xs is-hidden" data-i18n="asst.goLoginBtn">去登录账号</button>
               </div>
             </div>
             <div id="asst-engine-hint-banner" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;"></div>
@@ -464,8 +514,8 @@
           <div class="assistant-chat-layout section-gap">
             <aside class="card chat-sidebar">
               <div class="chat-sidebar-head">
-                <strong>对话记录</strong>
-                <button type="button" id="asst-new-chat-btn" class="btn btn-primary btn-xs">+ 新建对话</button>
+                <strong data-i18n="asst.chatHistory">对话记录</strong>
+                <button type="button" id="asst-new-chat-btn" class="btn btn-primary btn-xs" data-i18n="asst.newChatBtn">+ 新建对话</button>
               </div>
               <div id="asst-chat-list" class="chat-list"></div>
             </aside>
@@ -473,17 +523,17 @@
             <div class="card chat-main">
               <div id="asst-chat-header" class="chat-main-head">
                 <div>
-                  <strong id="asst-active-chat-title">新对话</strong>
+                  <strong id="asst-active-chat-title" data-i18n="asst.newChatTitle">新对话</strong>
                   <span id="asst-active-chat-meta" class="muted-meta" style="margin-left:8px;"></span>
                 </div>
-                <button type="button" id="asst-save-template-btn" class="btn btn-ghost btn-xs">+ 存为常用提示词</button>
+                <button type="button" id="asst-save-template-btn" class="btn btn-ghost btn-xs" data-i18n="asst.saveTplBtn">+ 存为常用提示词</button>
               </div>
 
               <div id="asst-chat-scroll" class="chat-scroll">
                 <div id="asst-empty-prompts" class="chat-empty-wrap">
                   <div class="chat-empty-hero">
-                    <h3>直接调用本地 AI 工具 + 内置 AgentFlow MCP</h3>
-                    <p>支持自由提问，或点击下方常用提示词快速查询项目进展、个人与团队日/周报、协作接力上下文。</p>
+                    <h3 data-i18n="asst.emptyHeroTitle">直接调用本地 AI 工具 + 内置 AgentFlow MCP</h3>
+                    <p data-i18n="asst.emptyHeroDesc">支持自由提问，或点击下方常用提示词快速查询项目进展、个人与团队日/周报、协作接力上下文。</p>
                   </div>
                   <div id="asst-template-cards" class="prompt-cards-grid"></div>
                 </div>
@@ -493,10 +543,10 @@
               <div class="chat-composer">
                 <div id="asst-quick-templates" class="quick-template-strip"></div>
                 <div class="chat-input-row">
-                  <textarea id="asst-chat-input" class="input chat-textarea" rows="3" placeholder="输入问题或固定指令，例如：请通过 MCP 查询我今天的工作进展并生成日报（Enter 发送，Shift+Enter 换行）"></textarea>
+                  <textarea id="asst-chat-input" class="input chat-textarea" rows="3" data-i18n-placeholder="asst.chatInputPlaceholder" placeholder="输入问题或固定指令，例如：请通过 MCP 查询我今天的工作进展并生成日报（Enter 发送，Shift+Enter 换行）"></textarea>
                   <div class="chat-send-col">
-                    <button type="button" id="asst-send-btn" class="btn btn-primary">发送</button>
-                    <button type="button" id="asst-abort-btn" class="btn btn-danger-outline is-hidden">停止</button>
+                    <button type="button" id="asst-send-btn" class="btn btn-primary" data-i18n="asst.sendBtn">发送</button>
+                    <button type="button" id="asst-abort-btn" class="btn btn-danger-outline is-hidden" data-i18n="asst.abortBtn">停止</button>
                   </div>
                 </div>
               </div>
@@ -506,7 +556,7 @@
 
         <!-- Sub-tab 2: Scheduled Daily / Weekly Reports -->
         <div id="asst-pane-reports" class="asst-pane is-hidden">
-          <div id="asst-report-scope-banner" class="info-banner">
+          <div id="asst-report-scope-banner" class="info-banner" data-i18n="asst.reportScopeLoading">
             正在加载账号权限与可见范围...
           </div>
 
@@ -515,10 +565,10 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">定时日报</h2>
-                  <p class="card-desc">每天定时汇总今日进展（管理员自动合并「个人 + 团队可见范围」）</p>
+                  <h2 class="card-title" data-i18n="asst.daily.title">定时日报</h2>
+                  <p class="card-desc" data-i18n="asst.daily.desc">每天定时汇总今日进展（管理员自动合并「个人 + 团队可见范围」）</p>
                 </div>
-                <label class="ui-switch" aria-label="启用定时日报">
+                <label class="ui-switch" data-i18n-aria-label="asst.daily.switchAria" aria-label="启用定时日报">
                   <input type="checkbox" id="asst-daily-enabled" />
                   <span class="ui-switch-slider"></span>
                 </label>
@@ -526,26 +576,26 @@
               <div class="schedule-form">
                 <div class="schedule-row">
                   <label class="schedule-field">
-                    <span>生成时间</span>
+                    <span data-i18n="asst.report.timeLabel">生成时间</span>
                     <input type="time" id="asst-daily-time" class="input input-sm" value="18:00" />
                   </label>
                   <label class="schedule-field">
-                    <span>执行引擎</span>
+                    <span data-i18n="asst.report.engineLabel">执行引擎</span>
                     <select id="asst-daily-engine" class="input input-sm"></select>
                   </label>
                 </div>
                 <label class="check-inline">
                   <input type="checkbox" id="asst-daily-workdays" checked />
-                  <span>仅工作日（周一至周五）自动生成</span>
+                  <span data-i18n="asst.daily.workdays">仅工作日（周一至周五）自动生成</span>
                 </label>
                 <div class="schedule-prompt-head">
-                  <span>固定提示词（支持变量 <code>{{date}}</code> <code>{{employee_name}}</code> <code>{{scope_label}}</code>，留空使用默认）</span>
-                  <button type="button" id="asst-daily-reset-btn" class="btn btn-ghost btn-xs">恢复默认</button>
+                  <span data-i18n-html="asst.daily.promptHeadHtml">固定提示词（支持变量 <code>{{date}}</code> <code>{{employee_name}}</code> <code>{{scope_label}}</code>，留空使用默认）</span>
+                  <button type="button" id="asst-daily-reset-btn" class="btn btn-ghost btn-xs" data-i18n="asst.report.resetBtn">恢复默认</button>
                 </div>
                 <textarea id="asst-daily-prompt" class="input schedule-prompt-input" rows="5"></textarea>
                 <div class="row-between">
-                  <span id="asst-daily-status" class="muted-meta">尚未定时生成</span>
-                  <button type="button" id="asst-daily-run-btn" class="btn btn-secondary btn-sm">立即生成日报</button>
+                  <span id="asst-daily-status" class="muted-meta" data-i18n="asst.report.notRunYet">尚未定时生成</span>
+                  <button type="button" id="asst-daily-run-btn" class="btn btn-secondary btn-sm" data-i18n="asst.daily.runBtn">立即生成日报</button>
                 </div>
               </div>
             </div>
@@ -554,10 +604,10 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2 class="card-title">定时周报</h2>
-                  <p class="card-desc">每周固定时间生成本周总结（错过时间将在下次打开客户端时自动补跑）</p>
+                  <h2 class="card-title" data-i18n="asst.weekly.title">定时周报</h2>
+                  <p class="card-desc" data-i18n="asst.weekly.desc">每周固定时间生成本周总结（错过时间将在下次打开客户端时自动补跑）</p>
                 </div>
-                <label class="ui-switch" aria-label="启用定时周报">
+                <label class="ui-switch" data-i18n-aria-label="asst.weekly.switchAria" aria-label="启用定时周报">
                   <input type="checkbox" id="asst-weekly-enabled" />
                   <span class="ui-switch-slider"></span>
                 </label>
@@ -565,57 +615,57 @@
               <div class="schedule-form">
                 <div class="schedule-row">
                   <label class="schedule-field">
-                    <span>星期</span>
+                    <span data-i18n="asst.weekly.weekdayLabel">星期</span>
                     <select id="asst-weekly-weekday" class="input input-sm">
-                      <option value="1">每周一</option>
-                      <option value="2">每周二</option>
-                      <option value="3">每周三</option>
-                      <option value="4">每周四</option>
-                      <option value="5" selected>每周五</option>
-                      <option value="6">每周六</option>
-                      <option value="0">每周日</option>
+                      <option value="1" data-i18n="asst.weekday.1">每周一</option>
+                      <option value="2" data-i18n="asst.weekday.2">每周二</option>
+                      <option value="3" data-i18n="asst.weekday.3">每周三</option>
+                      <option value="4" data-i18n="asst.weekday.4">每周四</option>
+                      <option value="5" selected data-i18n="asst.weekday.5">每周五</option>
+                      <option value="6" data-i18n="asst.weekday.6">每周六</option>
+                      <option value="0" data-i18n="asst.weekday.0">每周日</option>
                     </select>
                   </label>
                   <label class="schedule-field">
-                    <span>生成时间</span>
+                    <span data-i18n="asst.report.timeLabel">生成时间</span>
                     <input type="time" id="asst-weekly-time" class="input input-sm" value="17:30" />
                   </label>
                   <label class="schedule-field">
-                    <span>执行引擎</span>
+                    <span data-i18n="asst.report.engineLabel">执行引擎</span>
                     <select id="asst-weekly-engine" class="input input-sm"></select>
                   </label>
                 </div>
                 <div class="schedule-prompt-head">
-                  <span>固定提示词（支持变量 <code>{{week_range}}</code> <code>{{employee_name}}</code> <code>{{scope_label}}</code>，留空使用默认）</span>
-                  <button type="button" id="asst-weekly-reset-btn" class="btn btn-ghost btn-xs">恢复默认</button>
+                  <span data-i18n-html="asst.weekly.promptHeadHtml">固定提示词（支持变量 <code>{{week_range}}</code> <code>{{employee_name}}</code> <code>{{scope_label}}</code>，留空使用默认）</span>
+                  <button type="button" id="asst-weekly-reset-btn" class="btn btn-ghost btn-xs" data-i18n="asst.report.resetBtn">恢复默认</button>
                 </div>
                 <textarea id="asst-weekly-prompt" class="input schedule-prompt-input" rows="5"></textarea>
                 <div class="row-between">
-                  <span id="asst-weekly-status" class="muted-meta">尚未定时生成</span>
-                  <button type="button" id="asst-weekly-run-btn" class="btn btn-secondary btn-sm">立即生成周报</button>
+                  <span id="asst-weekly-status" class="muted-meta" data-i18n="asst.report.notRunYet">尚未定时生成</span>
+                  <button type="button" id="asst-weekly-run-btn" class="btn btn-secondary btn-sm" data-i18n="asst.weekly.runBtn">立即生成周报</button>
                 </div>
               </div>
             </div>
           </div>
 
           <div class="card section-gap row-between">
-            <span class="muted-meta">所有定时与手动报告均以「只读 + MCP 查询」模式运行，结果本地保存在 <code>~/.model-reporter/reports/</code>。</span>
-            <button type="button" id="asst-save-schedule-btn" class="btn btn-primary btn-sm">保存定时配置</button>
+            <span class="muted-meta" data-i18n-html="asst.reports.readOnlyNoteHtml">所有定时与手动报告均以「只读 + MCP 查询」模式运行，结果本地保存在 <code>~/.model-reporter/reports/</code>。</span>
+            <button type="button" id="asst-save-schedule-btn" class="btn btn-primary btn-sm" data-i18n="asst.saveScheduleBtn">保存定时配置</button>
           </div>
 
           <div class="card section-gap">
             <div class="card-header">
               <div>
-                <h2 class="card-title">历史日 / 周报</h2>
-                <p class="card-desc">查看、复制或导出 Markdown 报告</p>
+                <h2 class="card-title" data-i18n="asst.history.title">历史日 / 周报</h2>
+                <p class="card-desc" data-i18n="asst.history.desc">查看、复制或导出 Markdown 报告</p>
               </div>
               <div class="row-gap">
                 <div id="asst-report-filter-seg" class="segmented-control owner-scope-control">
-                  <button type="button" class="seg-btn is-active" data-rep-kind="all">全部</button>
-                  <button type="button" class="seg-btn" data-rep-kind="daily">日报</button>
-                  <button type="button" class="seg-btn" data-rep-kind="weekly">周报</button>
+                  <button type="button" class="seg-btn is-active" data-rep-kind="all" data-i18n="asst.history.all">全部</button>
+                  <button type="button" class="seg-btn" data-rep-kind="daily" data-i18n="asst.history.daily">日报</button>
+                  <button type="button" class="seg-btn" data-rep-kind="weekly" data-i18n="asst.history.weekly">周报</button>
                 </div>
-                <button type="button" id="asst-reports-refresh-btn" class="btn btn-secondary btn-xs">刷新</button>
+                <button type="button" id="asst-reports-refresh-btn" class="btn btn-secondary btn-xs" data-i18n="common.refresh">刷新</button>
               </div>
             </div>
             <div class="reports-layout">
@@ -627,13 +677,13 @@
                     <div id="asst-report-preview-meta" class="muted-meta"></div>
                   </div>
                   <div class="row-gap">
-                    <button type="button" id="asst-report-copy-btn" class="btn btn-secondary btn-xs">复制 Markdown</button>
-                    <button type="button" id="asst-report-export-btn" class="btn btn-secondary btn-xs">导出 .md</button>
-                    <button type="button" id="asst-report-delete-btn" class="btn btn-danger-outline btn-xs">删除</button>
+                    <button type="button" id="asst-report-copy-btn" class="btn btn-secondary btn-xs" data-i18n="asst.history.copyMd">复制 Markdown</button>
+                    <button type="button" id="asst-report-export-btn" class="btn btn-secondary btn-xs" data-i18n="asst.history.exportMd">导出 .md</button>
+                    <button type="button" id="asst-report-delete-btn" class="btn btn-danger-outline btn-xs" data-i18n="common.delete">删除</button>
                   </div>
                 </div>
                 <div id="asst-report-preview-body" class="report-preview-body md-body">
-                  <div class="muted-meta">选择左侧一条报告预览详情，或点击上方「立即生成日报 / 周报」。</div>
+                  <div class="muted-meta" data-i18n="asst.history.emptyPreview">选择左侧一条报告预览详情，或点击上方「立即生成日报 / 周报」。</div>
                 </div>
               </div>
             </div>
@@ -648,34 +698,34 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">账号与服务端连接</h2>
+                <h2 class="card-title" data-i18n="settings.account.title">账号与服务端连接</h2>
               </div>
-              <span id="ov-conn-badge" class="badge badge-muted">检查中</span>
+              <span id="ov-conn-badge" class="badge badge-muted" data-i18n="settings.conn.checking">检查中</span>
             </div>
             <div class="kv-list">
               <div class="server-url-config">
                 <div class="server-url-label-row">
-                  <span>服务地址</span>
-                  <button type="button" id="set-reset-server-btn" class="btn btn-ghost btn-xs server-reset-btn" title="恢复默认官方服务地址">默认</button>
+                  <span data-i18n="settings.server.label">服务地址</span>
+                  <button type="button" id="set-reset-server-btn" class="btn btn-ghost btn-xs server-reset-btn" data-i18n-title="settings.server.resetTitle" title="恢复默认官方服务地址" data-i18n="common.default">默认</button>
                 </div>
                 <div class="server-url-input-row">
-                  <input type="url" id="set-server-url-input" class="input input-xs mono server-url-input" placeholder="https://agent-reporter.modelpk.cn" aria-label="远端服务地址" />
-                  <button type="button" id="set-save-server-btn" class="btn btn-secondary btn-xs">保存</button>
+                  <input type="url" id="set-server-url-input" class="input input-xs mono server-url-input" placeholder="https://agent-reporter.modelpk.cn" data-i18n-aria-label="settings.server.aria" aria-label="远端服务地址" />
+                  <button type="button" id="set-save-server-btn" class="btn btn-secondary btn-xs" data-i18n="common.save">保存</button>
                 </div>
                 <div id="set-server-url-hint" class="server-url-hint is-hidden"></div>
               </div>
-              <div class="kv-row"><span>企业 / 组织</span><strong id="ov-org">-</strong></div>
-              <div class="kv-row"><span>汇报身份</span><strong id="ov-employee">-</strong></div>
-              <div class="kv-row"><span>已连接工具</span><strong id="ov-hooks-summary" class="tabular">0 / 5</strong></div>
+              <div class="kv-row"><span data-i18n="settings.account.org">企业 / 组织</span><strong id="ov-org">-</strong></div>
+              <div class="kv-row"><span data-i18n="settings.account.identity">汇报身份</span><strong id="ov-employee">-</strong></div>
+              <div class="kv-row"><span data-i18n="settings.account.tools">已连接工具</span><strong id="ov-hooks-summary" class="tabular">0 / 5</strong></div>
             </div>
             <div id="ov-auth-error" class="info-banner is-hidden" style="background: var(--rose-soft); border-color: #fecaca; color: var(--rose); margin: 8px 0 0; padding: 6px 8px; font-size: 11.5px;"></div>
             <div id="set-login-pending-banner" class="info-banner is-hidden" style="margin: 8px 0 0; padding: 6px 8px; font-size: 11.5px;">
-              <span>已在浏览器打开授权页面，请在网页中确认登录...</span>
+              <span data-i18n="settings.account.loginPending">已在浏览器打开授权页面，请在网页中确认登录...</span>
             </div>
             <div class="card-actions">
-              <button type="button" id="set-browser-login-btn" class="btn btn-primary btn-xs">通过浏览器一键授权</button>
-              <a id="set-open-web-console-btn" class="btn btn-secondary btn-xs" href="https://agent-reporter.modelpk.cn" target="_blank" rel="noopener noreferrer">打开团队控制台 ↗</a>
-              <button type="button" id="set-logout-btn" class="btn btn-danger-outline btn-xs is-hidden">退出登录</button>
+              <button type="button" id="set-browser-login-btn" class="btn btn-primary btn-xs" data-i18n="auth.browserLoginBtn">通过浏览器一键授权</button>
+              <a id="set-open-web-console-btn" class="btn btn-secondary btn-xs" href="https://agent-reporter.modelpk.cn" target="_blank" rel="noopener noreferrer" data-i18n="settings.account.openWebConsole">打开团队控制台 ↗</a>
+              <button type="button" id="set-logout-btn" class="btn btn-danger-outline btn-xs is-hidden" data-i18n="settings.account.logout">退出登录</button>
             </div>
           </div>
 
@@ -683,23 +733,23 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">默认同步策略</h2>
+                <h2 class="card-title" data-i18n="settings.policy.title">默认同步策略</h2>
               </div>
-              <span id="ov-mode-badge" class="badge badge-primary">询问模式</span>
+              <span id="ov-mode-badge" class="badge badge-primary" data-i18n="settings.policy.modeAskBadge">询问模式</span>
             </div>
-            <div class="segmented-control" id="ov-mode-switch" role="group" aria-label="上传模式">
-              <button type="button" class="seg-btn" data-mode="ask">每次询问</button>
-              <button type="button" class="seg-btn" data-mode="auto">自动同步</button>
-              <button type="button" class="seg-btn" data-mode="manual">仅手动</button>
+            <div class="segmented-control" id="ov-mode-switch" role="group" data-i18n-aria-label="settings.policy.switchAria" aria-label="上传模式">
+              <button type="button" class="seg-btn" data-mode="ask" data-i18n="settings.policy.ask">每次询问</button>
+              <button type="button" class="seg-btn" data-mode="auto" data-i18n="settings.policy.auto">自动同步</button>
+              <button type="button" class="seg-btn" data-mode="manual" data-i18n="settings.policy.manual">仅手动</button>
             </div>
-            <p id="ov-mode-hint" class="mode-hint">未配置规则的项目将弹出确认卡片，避免隐私会话误上传。</p>
+            <p id="ov-mode-hint" class="mode-hint" data-i18n="settings.policy.hintAsk">未配置规则的项目将弹出确认卡片，避免隐私会话误上传。</p>
             <label id="set-ask-remember-row" class="settings-inline-toggle is-hidden">
               <input type="checkbox" id="priv-default-allow-box" checked />
-              <span>弹窗询问时默认勾选「允许当前项目自动同步」</span>
+              <span data-i18n="settings.policy.defaultAllowAsk">弹窗询问时默认勾选「允许当前项目自动同步」</span>
             </label>
             <div class="card-actions">
-              <button type="button" id="ov-pause-btn" class="btn btn-secondary btn-xs">暂停 1 小时</button>
-              <button type="button" id="ov-resume-btn" class="btn btn-primary btn-xs is-hidden">恢复同步</button>
+              <button type="button" id="ov-pause-btn" class="btn btn-secondary btn-xs" data-i18n="settings.policy.pause1h">暂停 1 小时</button>
+              <button type="button" id="ov-resume-btn" class="btn btn-primary btn-xs is-hidden" data-i18n="settings.policy.resume">恢复同步</button>
             </div>
           </div>
 
@@ -707,14 +757,14 @@
           <div id="set-queue-card" class="card is-hidden">
             <div class="card-header">
               <div>
-                <h2 class="card-title">本地离线上传队列</h2>
+                <h2 class="card-title" data-i18n="settings.queue.title">本地离线上传队列</h2>
               </div>
               <span id="ov-queue-count" class="queue-big-num tabular">0</span>
             </div>
-            <p class="mode-hint">网络波动或暂停恢复后，待发送事件将按序安全上传至服务端。</p>
+            <p class="mode-hint" data-i18n="settings.queue.desc">网络波动或暂停恢复后，待发送事件将按序安全上传至服务端。</p>
             <div class="card-actions">
-              <button type="button" id="ov-flush-btn" class="btn btn-primary btn-xs">立即上传</button>
-              <button type="button" id="ov-clear-queue-btn" class="btn btn-danger-outline btn-xs">清空队列</button>
+              <button type="button" id="ov-flush-btn" class="btn btn-primary btn-xs" data-i18n="settings.queue.flush">立即上传</button>
+              <button type="button" id="ov-clear-queue-btn" class="btn btn-danger-outline btn-xs" data-i18n="settings.queue.clear">清空队列</button>
             </div>
           </div>
         </div>
@@ -722,16 +772,16 @@
         <div id="settings-hooks-card" class="card section-gap">
           <div class="card-header">
             <div>
-              <h2 class="card-title">AI 工具连接管理</h2>
-              <p class="card-desc">先检测本地 AI 编程助手安装与配置位置，再开启连接（支持国际版目录与自定义配置路径，新开终端/IDE 会话后生效）</p>
+              <h2 class="card-title" data-i18n="settings.hooks.title">AI 工具连接管理</h2>
+              <p class="card-desc" data-i18n="settings.hooks.desc">先检测本地 AI 编程助手安装与配置位置，再开启连接（支持国际版目录与自定义配置路径，新开终端/IDE 会话后生效）</p>
             </div>
             <div class="row-gap">
-              <button type="button" id="set-scan-agents-btn" class="btn btn-secondary btn-sm">全盘扫描检测</button>
+              <button type="button" id="set-scan-agents-btn" class="btn btn-secondary btn-sm" data-i18n="settings.hooks.scanBtn">全盘扫描检测</button>
             </div>
           </div>
           <div id="set-new-agents-banner" class="info-banner set-new-agents-banner is-hidden">
             <span id="set-new-agents-text"></span>
-            <button type="button" id="set-connect-new-agents-btn" class="btn btn-primary btn-xs">一键全部连接</button>
+            <button type="button" id="set-connect-new-agents-btn" class="btn btn-primary btn-xs" data-i18n="settings.hooks.connectAllBtn">一键全部连接</button>
           </div>
           <div id="set-hooks-list" class="hooks-grid"></div>
         </div>
@@ -740,12 +790,12 @@
           <details id="settings-rules-redact-fold" class="card settings-fold-card">
             <summary class="settings-fold-summary">
               <div>
-                <h2 class="card-title">项目文件夹规则与自定义脱敏</h2>
-                <p class="card-desc">白名单 / 询问 / 忽略目录规则、自定义敏感词库与脱敏实时测试</p>
+                <h2 class="card-title" data-i18n="settings.privacy.title">项目文件夹规则与自定义脱敏</h2>
+                <p class="card-desc" data-i18n="settings.privacy.desc">白名单 / 询问 / 忽略目录规则、自定义敏感词库与脱敏实时测试</p>
               </div>
               <div class="settings-fold-meta">
-                <span id="priv-rules-count-badge" class="badge badge-muted tabular">0 条规则</span>
-                <span id="priv-terms-count-badge" class="badge badge-muted tabular">0 条敏感词</span>
+                <span id="priv-rules-count-badge" class="badge badge-muted tabular" data-i18n="settings.privacy.rulesCountInit">0 条规则</span>
+                <span id="priv-terms-count-badge" class="badge badge-muted tabular" data-i18n="settings.privacy.termsCountInit">0 条敏感词</span>
                 <svg class="settings-fold-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
               </div>
             </summary>
@@ -753,22 +803,22 @@
               <div class="settings-fold-section">
                 <div class="settings-fold-section-head">
                   <div>
-                    <h3 class="settings-fold-section-title">项目文件夹规则（白名单 / 询问 / 忽略）</h3>
-                    <p class="card-desc">按工作区路径前缀或项目 Key 匹配，精确控制每个仓库是否允许自动同步</p>
+                    <h3 class="settings-fold-section-title" data-i18n="settings.privacy.rulesTitle">项目文件夹规则（白名单 / 询问 / 忽略）</h3>
+                    <p class="card-desc" data-i18n="settings.privacy.rulesDesc">按工作区路径前缀或项目 Key 匹配，精确控制每个仓库是否允许自动同步</p>
                   </div>
                 </div>
                 <form id="priv-add-rule-form" class="rule-add-form">
                   <div class="rule-path-input-group">
-                    <input type="text" id="priv-rule-path" class="input input-sm flex-1" placeholder="项目文件夹路径，例如 /Users/you/work/secret-repo" required />
-                    <button type="button" id="priv-rule-pick-dir-btn" class="btn btn-secondary btn-sm">浏览...</button>
+                    <input type="text" id="priv-rule-path" class="input input-sm flex-1" data-i18n-placeholder="settings.privacy.rulePathPlaceholder" placeholder="项目文件夹路径，例如 /Users/you/work/secret-repo" required />
+                    <button type="button" id="priv-rule-pick-dir-btn" class="btn btn-secondary btn-sm" data-i18n="settings.privacy.browseBtn">浏览...</button>
                   </div>
-                  <input type="text" id="priv-rule-name" class="input input-sm" placeholder="显示名称（可选）" />
+                  <input type="text" id="priv-rule-name" class="input input-sm" data-i18n-placeholder="settings.privacy.ruleNamePlaceholder" placeholder="显示名称（可选）" />
                   <select id="priv-rule-decision" class="input input-sm">
-                    <option value="allow">允许自动同步</option>
-                    <option value="ask">每次询问</option>
-                    <option value="deny">一律忽略</option>
+                    <option value="allow" data-i18n="settings.privacy.optAllow">允许自动同步</option>
+                    <option value="ask" data-i18n="settings.privacy.optAsk">每次询问</option>
+                    <option value="deny" data-i18n="settings.privacy.optDeny">一律忽略</option>
                   </select>
-                  <button type="submit" class="btn btn-primary btn-sm">添加规则</button>
+                  <button type="submit" class="btn btn-primary btn-sm" data-i18n="settings.privacy.addRuleBtn">添加规则</button>
                 </form>
                 <div id="priv-rules-list" class="rules-table-wrap"></div>
               </div>
@@ -778,24 +828,24 @@
               <div class="settings-fold-section">
                 <div class="settings-fold-section-head">
                   <div>
-                    <h3 class="settings-fold-section-title">自定义脱敏词库与实时测试</h3>
-                    <p class="card-desc">在内置 Token/密钥脱敏基础上，补充公司内网域名、客户名称或正则规则（前缀 <code>re:</code>）</p>
+                    <h3 class="settings-fold-section-title" data-i18n="settings.privacy.redactTitle">自定义脱敏词库与实时测试</h3>
+                    <p class="card-desc" data-i18n-html="settings.privacy.redactDescHtml">在内置 Token/密钥脱敏基础上，补充公司内网域名、客户名称或正则规则（前缀 <code>re:</code>）</p>
                   </div>
-                  <button type="button" id="priv-save-terms-btn" class="btn btn-primary btn-sm">保存脱敏词库</button>
+                  <button type="button" id="priv-save-terms-btn" class="btn btn-primary btn-sm" data-i18n="settings.privacy.saveTermsBtn">保存脱敏词库</button>
                 </div>
                 <div class="form-grid-2">
                   <div>
-                    <label class="field-label" for="priv-terms-textarea">自定义敏感词（每行一条，正则请以 <code>re:</code> 开头）</label>
-                    <textarea id="priv-terms-textarea" class="textarea mono" rows="7" placeholder="示例：&#10;internal.secret.local&#10;ACME-CORP-CONFIDENTIAL&#10;re:sk-[a-zA-Z0-9]{16,}"></textarea>
+                    <label class="field-label" for="priv-terms-textarea" data-i18n-html="settings.privacy.termsLabelHtml">自定义敏感词（每行一条，正则请以 <code>re:</code> 开头）</label>
+                    <textarea id="priv-terms-textarea" class="textarea mono" rows="7" data-i18n-placeholder="settings.privacy.termsPlaceholder" placeholder="示例：&#10;internal.secret.local&#10;ACME-CORP-CONFIDENTIAL&#10;re:sk-[a-zA-Z0-9]{16,}"></textarea>
                   </div>
                   <div>
-                    <label class="field-label" for="priv-redact-input">脱敏效果实时测试</label>
-                    <textarea id="priv-redact-input" class="textarea mono" rows="4" placeholder="粘贴一段包含密钥、内网域名或敏感词汇的文本..."></textarea>
+                    <label class="field-label" for="priv-redact-input" data-i18n="settings.privacy.testLabel">脱敏效果实时测试</label>
+                    <textarea id="priv-redact-input" class="textarea mono" rows="4" data-i18n-placeholder="settings.privacy.testInputPlaceholder" placeholder="粘贴一段包含密钥、内网域名或敏感词汇的文本..."></textarea>
                     <div class="row-between" style="margin: 8px 0;">
-                      <button type="button" id="priv-test-redact-btn" class="btn btn-secondary btn-sm">测试脱敏效果</button>
-                      <span class="muted-meta">将实时使用左侧词库预览脱敏结果</span>
+                      <button type="button" id="priv-test-redact-btn" class="btn btn-secondary btn-sm" data-i18n="settings.privacy.testBtn">测试脱敏效果</button>
+                      <span class="muted-meta" data-i18n="settings.privacy.testHint">将实时使用左侧词库预览脱敏结果</span>
                     </div>
-                    <pre id="priv-redact-output" class="redact-preview-box">等待测试...</pre>
+                    <pre id="priv-redact-output" class="redact-preview-box" data-i18n="settings.privacy.testWait">等待测试...</pre>
                   </div>
                 </div>
               </div>
@@ -807,10 +857,22 @@
           <div class="settings-item-list">
             <div class="settings-item-row">
               <div>
-                <div class="settings-item-title">开机自启动</div>
-                <div class="settings-item-desc">当前运行平台：<strong id="set-os-label">-</strong> · 开启后登录系统时将在顶部状态栏 / 右下角托盘静默驻留</div>
+                <div class="settings-item-title" data-i18n="settings.lang.title">界面语言</div>
+                <div class="settings-item-desc" data-i18n="settings.lang.desc">切换桌面控制中心与弹窗的显示语言（保存于本地，不依赖网络）</div>
               </div>
-              <label class="ui-switch" aria-label="开机自动启动">
+              <select id="set-language-select" class="input input-sm settings-lang-select" data-i18n-aria-label="settings.lang.aria" aria-label="界面语言">
+                <option value="auto" data-i18n="settings.lang.auto">跟随系统自动检测</option>
+                <option value="zh-CN" data-i18n="settings.lang.zh">简体中文</option>
+                <option value="en" data-i18n="settings.lang.en">English</option>
+              </select>
+            </div>
+
+            <div class="settings-item-row">
+              <div>
+                <div class="settings-item-title" data-i18n="settings.autostart.title">开机自启动</div>
+                <div class="settings-item-desc"><span data-i18n="settings.autostart.platformPrefix">当前运行平台：</span><strong id="set-os-label">-</strong><span data-i18n="settings.autostart.descSuffix"> · 开启后登录系统时将在顶部状态栏 / 右下角托盘静默驻留</span></div>
+              </div>
+              <label class="ui-switch" data-i18n-aria-label="settings.autostart.aria" aria-label="开机自动启动">
                 <input type="checkbox" id="set-autostart-toggle" checked />
                 <span class="ui-switch-slider"></span>
               </label>
@@ -818,10 +880,10 @@
 
             <div class="settings-item-row">
               <div>
-                <div class="settings-item-title">系统通知</div>
-                <div class="settings-item-desc">收到团队接力、AI 助手回答完成或定时日/周报生成时发送系统桌面通知</div>
+                <div class="settings-item-title" data-i18n="settings.notifications.title">系统通知</div>
+                <div class="settings-item-desc" data-i18n="settings.notifications.desc">收到团队接力、AI 助手回答完成或定时日/周报生成时发送系统桌面通知</div>
               </div>
-              <label class="ui-switch" aria-label="系统桌面通知开关">
+              <label class="ui-switch" data-i18n-aria-label="settings.notifications.aria" aria-label="系统桌面通知开关">
                 <input type="checkbox" id="set-notifications-toggle" checked />
                 <span class="ui-switch-slider"></span>
               </label>
@@ -831,20 +893,20 @@
               <div class="settings-item-row">
                 <div>
                   <div class="settings-item-title settings-version-title-row">
-                    <span>版本号</span>
+                    <span data-i18n="settings.version.title">版本号</span>
                     <strong id="set-app-version" class="mono">-</strong>
-                    <span id="set-update-badge" class="badge badge-muted">未检查</span>
+                    <span id="set-update-badge" class="badge badge-muted" data-i18n="settings.version.unchecked">未检查</span>
                   </div>
                   <div class="settings-item-desc">
-                    <span id="set-update-detail">点击「检查更新」获取服务端最新发布版本</span>
-                    <span class="muted-meta" style="margin-left:8px;">平台：<span id="set-app-platform">-</span></span>
+                    <span id="set-update-detail" data-i18n="settings.version.checkHint">点击「检查更新」获取服务端最新发布版本</span>
+                    <span class="muted-meta" style="margin-left:8px;"><span data-i18n="settings.version.platformLabel">平台：</span><span id="set-app-platform">-</span></span>
                   </div>
                 </div>
                 <div class="row-gap">
-                  <button type="button" id="set-check-update-btn" class="btn btn-secondary btn-sm">检查更新</button>
-                  <button type="button" id="set-apply-update-btn" class="btn btn-primary btn-sm is-hidden">立即更新并重启</button>
-                  <button type="button" id="set-download-update-btn" class="btn btn-ghost btn-sm is-hidden">浏览器下载</button>
-                  <a id="set-release-notes-link" class="btn btn-ghost btn-sm" href="https://agent-reporter.modelpk.cn/#release-notes" target="_blank" rel="noopener noreferrer">更新日志 ↗</a>
+                  <button type="button" id="set-check-update-btn" class="btn btn-secondary btn-sm" data-i18n="settings.version.checkBtn">检查更新</button>
+                  <button type="button" id="set-apply-update-btn" class="btn btn-primary btn-sm is-hidden" data-i18n="settings.version.applyBtn">立即更新并重启</button>
+                  <button type="button" id="set-download-update-btn" class="btn btn-ghost btn-sm is-hidden" data-i18n="settings.version.downloadBtn">浏览器下载</button>
+                  <a id="set-release-notes-link" class="btn btn-ghost btn-sm" href="https://agent-reporter.modelpk.cn/#release-notes" target="_blank" rel="noopener noreferrer" data-i18n="settings.version.releaseNotes">更新日志 ↗</a>
                 </div>
               </div>
               <div id="set-update-notes-box" class="update-notes-box is-hidden"></div>
@@ -852,16 +914,16 @@
                 <div class="update-progress-track">
                   <div id="set-update-progress-bar" class="update-progress-fill" style="width:0%"></div>
                 </div>
-                <div id="set-update-progress-text" class="muted-meta" style="margin-top:6px;">准备中...</div>
+                <div id="set-update-progress-text" class="muted-meta" style="margin-top:6px;" data-i18n="settings.version.preparing">准备中...</div>
               </div>
             </div>
 
             <div class="settings-item-row">
               <div>
-                <div class="settings-item-title">退出客户端</div>
-                <div class="settings-item-desc">完全退出后台常驻与实时监控，随时可重新打开应用</div>
+                <div class="settings-item-title" data-i18n="settings.quit.title">退出客户端</div>
+                <div class="settings-item-desc" data-i18n="settings.quit.desc">完全退出后台常驻与实时监控，随时可重新打开应用</div>
               </div>
-              <button type="button" id="set-quit-app-btn" class="btn btn-danger-outline btn-sm">退出客户端</button>
+              <button type="button" id="set-quit-app-btn" class="btn btn-danger-outline btn-sm" data-i18n="settings.quit.btn">退出客户端</button>
             </div>
           </div>
         </div>
@@ -874,10 +936,10 @@
     <aside class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
       <header class="drawer-header">
         <div>
-          <div id="drawer-kicker" class="drawer-kicker">会话详情</div>
+          <div id="drawer-kicker" class="drawer-kicker" data-i18n="drawer.kickerDefault">会话详情</div>
           <h2 id="drawer-title" class="drawer-title">-</h2>
         </div>
-        <button type="button" id="drawer-close-btn" class="btn btn-ghost btn-sm" aria-label="关闭抽屉">关闭</button>
+        <button type="button" id="drawer-close-btn" class="btn btn-ghost btn-sm" data-i18n-aria-label="drawer.closeAria" aria-label="关闭抽屉" data-i18n="common.close">关闭</button>
       </header>
       <div id="drawer-body" class="drawer-body"></div>
       <footer id="drawer-footer" class="drawer-footer is-hidden"></footer>
@@ -889,26 +951,26 @@
     <div class="modal-panel relay-modal-panel" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
       <header class="modal-header">
         <div>
-          <h2 id="share-modal-title" class="modal-title">发起接力</h2>
+          <h2 id="share-modal-title" class="modal-title" data-i18n="share.titleDefault">发起接力</h2>
           <p id="share-modal-subtitle" class="muted-meta"></p>
         </div>
-        <button type="button" id="share-modal-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+        <button type="button" id="share-modal-close-btn" class="btn btn-ghost btn-sm" data-i18n="common.close">关闭</button>
       </header>
 
-      <nav id="share-wizard-stepper" class="relay-stepper" aria-label="接力步骤">
+      <nav id="share-wizard-stepper" class="relay-stepper" data-i18n-aria-label="share.stepperAria" aria-label="接力步骤">
         <button type="button" class="relay-step-pill is-active" data-wizard-step="1">
           <span class="relay-step-num">1</span>
-          <span class="relay-step-label">方式与说明</span>
+          <span class="relay-step-label" data-i18n="share.step1">方式与说明</span>
         </button>
         <span class="relay-step-sep" aria-hidden="true"></span>
         <button type="button" class="relay-step-pill" data-wizard-step="2">
           <span class="relay-step-num">2</span>
-          <span class="relay-step-label">识别与上传产物</span>
+          <span class="relay-step-label" data-i18n="share.step2">识别与上传产物</span>
         </button>
         <span id="share-wizard-step3-sep" class="relay-step-sep" aria-hidden="true"></span>
         <button type="button" id="share-wizard-step3-pill" class="relay-step-pill" data-wizard-step="3">
           <span class="relay-step-num">3</span>
-          <span class="relay-step-label">选择目标人员</span>
+          <span class="relay-step-label" data-i18n="share.step3">选择目标人员</span>
         </button>
       </nav>
 
@@ -918,8 +980,8 @@
           <!-- Session Picker (when opened directly via "+ 发起接力") -->
           <div id="share-session-picker-box" class="relay-session-picker is-hidden">
             <div class="relay-picker-head">
-              <span class="field-label" style="margin-bottom:0;">选择要接力的项目或会话</span>
-              <input type="search" id="share-session-picker-search" class="input input-sm relay-picker-search" placeholder="搜索项目、工具、路径或会话标题..." />
+              <span class="field-label" style="margin-bottom:0;" data-i18n="share.picker.label">选择要接力的项目或会话</span>
+              <input type="search" id="share-session-picker-search" class="input input-sm relay-picker-search" data-i18n-placeholder="share.picker.placeholder" placeholder="搜索项目、工具、路径或会话标题..." />
             </div>
             <div id="share-session-picker-list" class="relay-picker-list"></div>
           </div>
@@ -930,75 +992,75 @@
 
           <div id="share-relay-upstream-banner" class="relay-upstream-banner is-hidden"></div>
           <div id="share-relay-session-wrap" class="is-hidden" style="margin-bottom:12px;">
-            <label class="field-label" for="share-relay-session-select">本轮关联会话（沿用上游或选择我已同步的会话）</label>
+            <label class="field-label" for="share-relay-session-select" data-i18n="share.upstreamSelectLabel">本轮关联会话（沿用上游或选择我已同步的会话）</label>
             <select id="share-relay-session-select" class="input input-sm"></select>
           </div>
 
           <div class="relay-modal-section">
-            <div class="field-label">接力方式</div>
-            <div id="share-mode-cards" class="relay-mode-grid" role="radiogroup" aria-label="接力方式">
+            <div class="field-label" data-i18n="share.modeLabel">接力方式</div>
+            <div id="share-mode-cards" class="relay-mode-grid" role="radiogroup" data-i18n-aria-label="share.modeAria" aria-label="接力方式">
               <button type="button" class="relay-mode-card is-active" data-share-mode="relay" aria-pressed="true">
                 <div class="relay-mode-card-top">
-                  <strong>团队 MCP 接力</strong>
-                  <span class="badge badge-primary">3 步</span>
+                  <strong data-i18n="share.modeRelayTitle">团队 MCP 接力</strong>
+                  <span class="badge badge-primary" data-i18n="share.modeRelayBadge">3 步</span>
                 </div>
-                <div class="relay-mode-card-desc">定向移交同事或部门，生成 MCP 接力提示词继承完整上下文</div>
+                <div class="relay-mode-card-desc" data-i18n="share.modeRelayDesc">定向移交同事或部门，生成 MCP 接力提示词继承完整上下文</div>
               </button>
               <button type="button" class="relay-mode-card" data-share-mode="link" aria-pressed="false">
                 <div class="relay-mode-card-top">
-                  <strong>免登录只读外链</strong>
-                  <span class="badge badge-muted">2 步</span>
+                  <strong data-i18n="share.modeLinkTitle">免登录只读外链</strong>
+                  <span class="badge badge-muted" data-i18n="share.modeLinkBadge">2 步</span>
                 </div>
-                <div class="relay-mode-card-desc">生成脱敏只读分享链接，无需选人，确认产物后直接生成</div>
+                <div class="relay-mode-card-desc" data-i18n="share.modeLinkDesc">生成脱敏只读分享链接，无需选人，确认产物后直接生成</div>
               </button>
             </div>
           </div>
 
           <div id="share-link-expiry-wrap" class="relay-modal-section is-hidden">
-            <label class="field-label" for="share-link-expiry">外链有效期</label>
+            <label class="field-label" for="share-link-expiry" data-i18n="share.expiryLabel">外链有效期</label>
             <select id="share-link-expiry" class="input input-sm">
-              <option value="24">24 小时</option>
-              <option value="168" selected>7 天</option>
-              <option value="720">30 天</option>
-              <option value="0">永久有效</option>
+              <option value="24" data-i18n="share.expiry.24">24 小时</option>
+              <option value="168" selected data-i18n="share.expiry.168">7 天</option>
+              <option value="720" data-i18n="share.expiry.720">30 天</option>
+              <option value="0" data-i18n="share.expiry.0">永久有效</option>
             </select>
           </div>
 
           <div class="relay-modal-section">
-            <div class="field-label">接力阶段</div>
-            <div id="share-relay-stage-pills" class="stage-pills-row" role="group" aria-label="交接阶段">
-              <button type="button" class="stage-pill is-active" data-stage="general">通用</button>
-              <button type="button" class="stage-pill" data-stage="product">产品</button>
-              <button type="button" class="stage-pill" data-stage="design">设计</button>
-              <button type="button" class="stage-pill" data-stage="dev">开发</button>
-              <button type="button" class="stage-pill" data-stage="qa">测试</button>
-              <button type="button" class="stage-pill" data-stage="ops">运维</button>
+            <div class="field-label" data-i18n="share.stageLabel">接力阶段</div>
+            <div id="share-relay-stage-pills" class="stage-pills-row" role="group" data-i18n-aria-label="share.stageAria" aria-label="交接阶段">
+              <button type="button" class="stage-pill is-active" data-stage="general" data-i18n="stage.short.general">通用</button>
+              <button type="button" class="stage-pill" data-stage="product" data-i18n="stage.short.product">产品</button>
+              <button type="button" class="stage-pill" data-stage="design" data-i18n="stage.short.design">设计</button>
+              <button type="button" class="stage-pill" data-stage="dev" data-i18n="stage.short.dev">开发</button>
+              <button type="button" class="stage-pill" data-stage="qa" data-i18n="stage.short.qa">测试</button>
+              <button type="button" class="stage-pill" data-stage="ops" data-i18n="stage.short.ops">运维</button>
             </div>
             <select id="share-relay-stage" class="is-hidden" aria-hidden="true">
-              <option value="general">通用协作 (general)</option>
-              <option value="product">产品规划 (product)</option>
-              <option value="design">设计出图 (design)</option>
-              <option value="dev">开发实现 (dev)</option>
-              <option value="qa">测试验收 (qa)</option>
-              <option value="ops">发布运维 (ops)</option>
+              <option value="general" data-i18n="stage.opt.general">通用协作 (general)</option>
+              <option value="product" data-i18n="stage.opt.product">产品规划 (product)</option>
+              <option value="design" data-i18n="stage.opt.design">设计出图 (design)</option>
+              <option value="dev" data-i18n="stage.opt.dev">开发实现 (dev)</option>
+              <option value="qa" data-i18n="stage.opt.qa">测试验收 (qa)</option>
+              <option value="ops" data-i18n="stage.opt.ops">发布运维 (ops)</option>
             </select>
           </div>
 
           <div class="relay-modal-section">
-            <label class="field-label" for="share-relay-title">标题</label>
-            <input type="text" id="share-relay-title" class="input input-sm" placeholder="简要描述当前进展或待接力问题" />
+            <label class="field-label" for="share-relay-title" data-i18n="share.titleFieldLabel">标题</label>
+            <input type="text" id="share-relay-title" class="input input-sm" data-i18n-placeholder="share.titleFieldPlaceholder" placeholder="简要描述当前进展或待接力问题" />
           </div>
 
           <div class="relay-modal-section">
             <div class="relay-note-head">
-              <label class="field-label" style="margin-bottom:0;" for="share-relay-note">接力描述（已按阶段预设，可自由修改）</label>
-              <button type="button" id="share-apply-stage-template-btn" class="btn btn-ghost btn-xs">重置为当前阶段预设模板</button>
+              <label class="field-label" style="margin-bottom:0;" for="share-relay-note" data-i18n="share.noteFieldLabel">接力描述（已按阶段预设，可自由修改）</label>
+              <button type="button" id="share-apply-stage-template-btn" class="btn btn-ghost btn-xs" data-i18n="share.resetTemplateBtn">重置为当前阶段预设模板</button>
             </div>
-            <textarea id="share-relay-note" class="textarea" rows="5" placeholder="向接力同事或 AI 说明已完成部分、待接力事项与重点关注点..."></textarea>
+            <textarea id="share-relay-note" class="textarea" rows="5" data-i18n-placeholder="share.noteFieldPlaceholder" placeholder="向接力同事或 AI 说明已完成部分、待接力事项与重点关注点..."></textarea>
           </div>
 
           <div id="share-existing-links-wrap" class="relay-modal-section is-hidden">
-            <div class="field-label">该会话已生成的有效外链</div>
+            <div class="field-label" data-i18n="share.existingLinksLabel">该会话已生成的有效外链</div>
             <div id="share-existing-links-list" class="mini-links-list"></div>
           </div>
         </div>
@@ -1009,24 +1071,24 @@
             <div class="relay-analyze-head">
               <div>
                 <div class="relay-analyze-title-row">
-                  <span class="relay-analyze-title">本地 Agent 智能识别本轮产物</span>
+                  <span class="relay-analyze-title" data-i18n="share.analyze.title">本地 Agent 智能识别本轮产物</span>
                   <span id="share-relay-auto-art-badge" class="badge badge-muted is-hidden"></span>
                 </div>
-                <p class="relay-analyze-desc">点击后以只读模式分析本轮阶段、说明与会话内容，自动勾选关键交付物并填写备注供您确认（不会直接发起流转）。</p>
+                <p class="relay-analyze-desc" data-i18n="share.analyze.desc">点击后以只读模式分析本轮阶段、说明与会话内容，自动勾选关键交付物并填写备注供您确认（不会直接发起流转）。</p>
               </div>
             </div>
             <div id="share-analyze-controls-row" class="relay-analyze-controls">
-              <select id="share-relay-agent-engine" class="input input-sm" aria-label="选择本地 Agent 工具"></select>
-              <button type="button" id="share-analyze-artifacts-btn" class="btn btn-primary btn-sm">⚡ 智能识别本轮产物</button>
-              <button type="button" id="share-relay-agent-login-btn" class="btn btn-ghost btn-xs is-hidden" title="打开本地终端登录所选 Agent">终端登录</button>
+              <select id="share-relay-agent-engine" class="input input-sm" data-i18n-aria-label="share.analyze.engineAria" aria-label="选择本地 Agent 工具"></select>
+              <button type="button" id="share-analyze-artifacts-btn" class="btn btn-primary btn-sm" data-i18n="share.analyze.btn">⚡ 智能识别本轮产物</button>
+              <button type="button" id="share-relay-agent-login-btn" class="btn btn-ghost btn-xs is-hidden" data-i18n-title="share.analyze.loginTitle" title="打开本地终端登录所选 Agent" data-i18n="share.analyze.loginBtn">终端登录</button>
             </div>
             <div id="share-relay-agent-guide" class="relay-auto-art-guide is-hidden"></div>
             <div id="share-analyze-progress" class="relay-analyze-progress is-hidden">
               <div class="relay-analyze-progress-left">
                 <span class="relay-auto-art-spinner" aria-hidden="true"></span>
-                <span id="share-analyze-progress-text" class="muted-meta">正在分析本轮会话与工作区产物...</span>
+                <span id="share-analyze-progress-text" class="muted-meta" data-i18n="share.analyze.progressDefault">正在分析本轮会话与工作区产物...</span>
               </div>
-              <button type="button" id="share-analyze-abort-btn" class="btn btn-danger-outline btn-xs">停止识别</button>
+              <button type="button" id="share-analyze-abort-btn" class="btn btn-danger-outline btn-xs" data-i18n="share.analyze.abortBtn">停止识别</button>
             </div>
             <div id="share-analyze-summary" class="relay-analyze-summary is-hidden"></div>
           </div>
@@ -1034,21 +1096,21 @@
           <div id="share-local-artifacts-box" class="local-artifacts-box" style="margin-top:12px;">
             <div class="local-artifacts-head">
               <div class="row-gap">
-                <span class="local-artifacts-title">本地候选产物（可勾选、修改备注或补充）</span>
+                <span class="local-artifacts-title" data-i18n="share.localArtifacts.title">本地候选产物（可勾选、修改备注或补充）</span>
                 <span id="share-local-count" class="badge badge-muted">0</span>
               </div>
               <div class="row-gap">
-                <button type="button" id="share-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
-                <button type="button" id="share-local-rescan-btn" class="btn btn-ghost btn-xs">重新扫描</button>
+                <button type="button" id="share-local-select-all-btn" class="btn btn-ghost btn-xs" data-i18n="share.localArtifacts.selectAll" disabled>全选可用</button>
+                <button type="button" id="share-local-rescan-btn" class="btn btn-ghost btn-xs" data-i18n="share.localArtifacts.rescan">重新扫描</button>
               </div>
             </div>
             <div id="share-local-artifacts-list" class="local-artifacts-list">
-              <div class="muted-meta">正在扫描当前会话关联产物...</div>
+              <div class="muted-meta" data-i18n="share.localArtifacts.scanning">正在扫描当前会话关联产物...</div>
             </div>
           </div>
 
-          <div id="share-dropzone" class="artifact-dropzone" style="margin-top:10px;" tabindex="0" role="button" aria-label="选择或拖拽其他本地文件">
-            <div class="artifact-dropzone-text">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
+          <div id="share-dropzone" class="artifact-dropzone" style="margin-top:10px;" tabindex="0" role="button" data-i18n-aria-label="share.dropzoneAria" aria-label="选择或拖拽其他本地文件">
+            <div class="artifact-dropzone-text" data-i18n-html="share.dropzoneHtml">或拖拽其他本地文件到此处，或 <span class="link-like">点击选择文件</span>（支持多文件，单个 ≤ 50MB）</div>
             <input type="file" id="share-files-input" multiple class="is-hidden" />
           </div>
           <div id="share-staged-list" class="staged-artifact-list"></div>
@@ -1057,18 +1119,18 @@
         <!-- Step 3: Org-Tree Recipient Picker (Team MCP Relay only) -->
         <div id="share-step-3" class="relay-wizard-step is-hidden">
           <div id="share-selected-recipients-bar" class="recipient-selected-bar">
-            <span class="muted-meta">未指定对象（留空默认全团队可见）</span>
+            <span class="muted-meta" data-i18n="share.recipients.noneSelected">未指定对象（留空默认全团队可见）</span>
           </div>
 
           <div id="share-recent-recipients-wrap" class="recipient-recent-wrap is-hidden"></div>
 
           <div class="relay-org-toolbar">
-            <input type="search" id="share-recipient-filter" class="input input-sm flex-1" placeholder="搜索同事姓名、邮箱或部门..." />
-            <button type="button" id="share-org-tree-toggle-all-btn" class="btn btn-secondary btn-xs">展开全部</button>
+            <input type="search" id="share-recipient-filter" class="input input-sm flex-1" data-i18n-placeholder="share.recipients.filterPlaceholder" placeholder="搜索同事姓名、邮箱或部门..." />
+            <button type="button" id="share-org-tree-toggle-all-btn" class="btn btn-secondary btn-xs" data-i18n="common.expandAll">展开全部</button>
           </div>
 
           <div id="share-org-tree" class="org-tree">
-            <div class="muted-meta" style="padding:12px;">加载组织架构与同事列表中...</div>
+            <div class="muted-meta" style="padding:12px;" data-i18n="share.recipients.loadingOrg">加载组织架构与同事列表中...</div>
           </div>
 
           <div id="share-step3-summary" class="relay-step3-summary"></div>
@@ -1077,12 +1139,12 @@
 
       <footer id="share-wizard-footer" class="modal-footer relay-wizard-footer">
         <div class="relay-wizard-footer-left">
-          <button type="button" id="share-wizard-prev-btn" class="btn btn-secondary btn-sm is-hidden">← 上一步</button>
+          <button type="button" id="share-wizard-prev-btn" class="btn btn-secondary btn-sm is-hidden" data-i18n="share.wizard.prev">← 上一步</button>
           <span id="share-wizard-footer-hint" class="muted-meta"></span>
         </div>
         <div class="row-gap">
-          <button type="button" id="share-wizard-next-btn" class="btn btn-primary btn-sm">下一步 →</button>
-          <button type="button" id="share-wizard-submit-btn" class="btn btn-primary btn-sm is-hidden">发起团队接力</button>
+          <button type="button" id="share-wizard-next-btn" class="btn btn-primary btn-sm" data-i18n="share.wizard.next">下一步 →</button>
+          <button type="button" id="share-wizard-submit-btn" class="btn btn-primary btn-sm is-hidden" data-i18n="share.wizard.submitRelay">发起团队接力</button>
         </div>
       </footer>
     </div>
@@ -1092,18 +1154,18 @@
   <div id="delete-modal-backdrop" class="modal-backdrop is-hidden" aria-hidden="true">
     <div class="modal-panel modal-panel-sm" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
       <header class="modal-header">
-        <h2 id="delete-modal-title" class="modal-title">确认删除云端会话</h2>
-        <button type="button" id="delete-modal-close-btn" class="btn btn-ghost btn-sm">取消</button>
+        <h2 id="delete-modal-title" class="modal-title" data-i18n="deleteModal.title">确认删除云端会话</h2>
+        <button type="button" id="delete-modal-close-btn" class="btn btn-ghost btn-sm" data-i18n="common.cancel">取消</button>
       </header>
       <div class="modal-body">
         <p id="delete-modal-desc" class="delete-warning-text"></p>
-        <div class="delete-warning-box">
+        <div class="delete-warning-box" data-i18n="deleteModal.warning">
           删除后将永久清除服务端该会话的所有事件记录，自动撤销关联的团队分享与只读外链，并标记本地策略避免再次自动重复上报。
         </div>
       </div>
       <footer class="modal-footer">
-        <button type="button" id="delete-modal-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
-        <button type="button" id="delete-modal-confirm-btn" class="btn btn-danger btn-sm">确认永久删除</button>
+        <button type="button" id="delete-modal-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="common.cancel">取消</button>
+        <button type="button" id="delete-modal-confirm-btn" class="btn btn-danger btn-sm" data-i18n="deleteModal.confirm">确认永久删除</button>
       </footer>
     </div>
   </div>
@@ -1125,32 +1187,38 @@
             <circle cx="26.5" cy="18" r="2.1" fill="#34D399"/>
           </svg>
           <div>
-            <h2 id="onboarding-title" class="onboarding-title">欢迎使用 AgentFlow</h2>
-            <p class="onboarding-subtitle">一步完成团队账号登录 · 自动连接本机 AI 工具并开启本地脱敏自动同步</p>
+            <h2 id="onboarding-title" class="onboarding-title" data-i18n="ob.title">欢迎使用 AgentFlow</h2>
+            <p class="onboarding-subtitle" data-i18n="ob.subtitle">一步完成团队账号登录 · 自动连接本机 AI 工具并开启本地脱敏自动同步</p>
           </div>
         </div>
-        <button type="button" id="ob-close-btn" class="btn btn-ghost btn-sm" aria-label="关闭登录引导">✕</button>
+        <div class="onboarding-hero-actions">
+          <button type="button" id="ob-lang-btn" class="btn btn-ghost btn-xs lang-toggle-btn" data-lang-toggle title="Switch to English" aria-label="Switch to English">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+            <span data-lang-toggle-label>EN</span>
+          </button>
+          <button type="button" id="ob-close-btn" class="btn btn-ghost btn-sm" data-i18n-aria-label="ob.closeAria" aria-label="关闭登录引导">✕</button>
+        </div>
       </header>
 
       <div class="modal-body onboarding-body">
         <section class="ob-step-card">
           <div class="ob-compact-server-bar">
             <div class="ob-compact-server-meta">
-              <span class="muted-text">服务端：</span>
+              <span class="muted-text" data-i18n="ob.serverLabel">服务端：</span>
               <strong id="ob-server-url-display" class="mono">https://agent-reporter.modelpk.cn</strong>
             </div>
             <div class="row-gap">
-              <span id="ob-step1-badge" class="badge badge-warn">待授权</span>
-              <button type="button" id="ob-edit-server-btn" class="btn btn-ghost btn-xs">修改</button>
+              <span id="ob-step1-badge" class="badge badge-warn" data-i18n="ob.step1BadgePending">待授权</span>
+              <button type="button" id="ob-edit-server-btn" class="btn btn-ghost btn-xs" data-i18n="ob.editBtn">修改</button>
             </div>
           </div>
 
           <div id="ob-server-edit-row" class="ob-server-edit-row is-hidden">
             <div class="ob-server-input-group">
-              <input type="url" id="ob-server-url-input" class="input input-sm mono flex-1" placeholder="https://agent-reporter.modelpk.cn" aria-label="远端服务地址" />
-              <button type="button" id="ob-save-server-btn" class="btn btn-secondary btn-sm">保存并测试</button>
-              <button type="button" id="ob-reset-server-btn" class="btn btn-ghost btn-sm">默认</button>
-              <button type="button" id="ob-cancel-server-btn" class="btn btn-ghost btn-sm">收起</button>
+              <input type="url" id="ob-server-url-input" class="input input-sm mono flex-1" placeholder="https://agent-reporter.modelpk.cn" data-i18n-aria-label="settings.server.aria" aria-label="远端服务地址" />
+              <button type="button" id="ob-save-server-btn" class="btn btn-secondary btn-sm" data-i18n="ob.saveAndTestBtn">保存并测试</button>
+              <button type="button" id="ob-reset-server-btn" class="btn btn-ghost btn-sm" data-i18n="common.default">默认</button>
+              <button type="button" id="ob-cancel-server-btn" class="btn btn-ghost btn-sm" data-i18n="ob.collapseBtn">收起</button>
             </div>
           </div>
           <div id="ob-server-url-hint" class="server-url-hint is-hidden"></div>
@@ -1158,27 +1226,27 @@
           <div id="ob-login-account-summary" class="ob-account-summary is-hidden"></div>
 
           <div class="ob-primary-login-wrap">
-            <button type="button" id="ob-browser-login-btn" class="btn btn-primary" style="width:100%;">打开浏览器一键授权登录</button>
+            <button type="button" id="ob-browser-login-btn" class="btn btn-primary" style="width:100%;" data-i18n="ob.browserLoginBtn">打开浏览器一键授权登录</button>
           </div>
 
           <div id="ob-login-pending-hint" class="info-banner is-hidden" style="margin-top:10px; margin-bottom:0;">
-            <span>浏览器授权页面已打开，请在网页完成登录；授权后将自动跳回并关闭本窗口，若未自动跳转可将网页授权码粘贴下方：</span>
+            <span data-i18n="ob.loginPendingHint">浏览器授权页面已打开，请在网页完成登录；授权后将自动跳回并关闭本窗口，若未自动跳转可将网页授权码粘贴下方：</span>
           </div>
 
           <div class="ob-exchange-box">
             <div class="ob-exchange-toggle-row">
-              <button type="button" id="ob-toggle-exchange-btn" class="btn btn-ghost btn-xs">已有网页授权码？手动输入</button>
+              <button type="button" id="ob-toggle-exchange-btn" class="btn btn-ghost btn-xs" data-i18n="ob.toggleExchangeBtn">已有网页授权码？手动输入</button>
             </div>
             <div id="ob-exchange-wrap" class="ob-exchange-wrap is-hidden">
               <div class="ob-exchange-input-row">
-                <input type="text" id="ob-exchange-code-input" class="input input-sm mono flex-1" placeholder="粘贴网页授权码，例如 AF-XXXX-XXXX" autocomplete="off" spellcheck="false" aria-label="网页一次性授权码" />
-                <button type="button" id="ob-exchange-code-btn" class="btn btn-primary btn-sm">确认授权</button>
+                <input type="text" id="ob-exchange-code-input" class="input input-sm mono flex-1" data-i18n-placeholder="ob.exchangePlaceholder" placeholder="粘贴网页授权码，例如 AF-XXXX-XXXX" autocomplete="off" spellcheck="false" data-i18n-aria-label="ob.exchangeAria" aria-label="网页一次性授权码" />
+                <button type="button" id="ob-exchange-code-btn" class="btn btn-primary btn-sm" data-i18n="ob.exchangeConfirmBtn">确认授权</button>
               </div>
               <div id="ob-exchange-error" class="server-url-hint is-error is-hidden"></div>
             </div>
           </div>
 
-          <p class="ob-quiet-note">默认启用本地敏感词脱敏、自动同步与后台托盘驻留，随时可在「设置」调整或忽略单个项目。</p>
+          <p class="ob-quiet-note" data-i18n="ob.quietNote">默认启用本地敏感词脱敏、自动同步与后台托盘驻留，随时可在「设置」调整或忽略单个项目。</p>
         </section>
       </div>
     </div>
@@ -1189,38 +1257,38 @@
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="engine-install-modal-title">
       <header class="modal-header">
         <div>
-          <h2 id="engine-install-modal-title" class="modal-title">需要安装本地 AI 工具</h2>
-          <p id="engine-install-modal-subtitle" class="muted-meta">安装并完成登录后，点击「重新检测」即可继续执行。</p>
+          <h2 id="engine-install-modal-title" class="modal-title" data-i18n="engInstall.title">需要安装本地 AI 工具</h2>
+          <p id="engine-install-modal-subtitle" class="muted-meta" data-i18n="engInstall.subtitle">安装并完成登录后，点击「重新检测」即可继续执行。</p>
         </div>
-        <button type="button" id="engine-install-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+        <button type="button" id="engine-install-close-btn" class="btn btn-ghost btn-sm" data-i18n="common.close">关闭</button>
       </header>
       <div class="modal-body">
-        <div id="engine-install-tabs" class="engine-install-tabs" role="tablist" aria-label="切换本地引擎安装指引"></div>
+        <div id="engine-install-tabs" class="engine-install-tabs" role="tablist" data-i18n-aria-label="engInstall.tabsAria" aria-label="切换本地引擎安装指引"></div>
         <div id="engine-install-status-box" class="engine-install-status-box"></div>
         <div id="engine-install-cmd-wrap" class="engine-install-cmd-wrap is-hidden">
           <div class="engine-install-section-head">
-            <span class="field-label" style="margin-bottom:0;">终端安装命令</span>
-            <button type="button" id="engine-install-copy-cmd-btn" class="btn btn-secondary btn-xs">复制安装命令</button>
+            <span class="field-label" style="margin-bottom:0;" data-i18n="engInstall.cmdLabel">终端安装命令</span>
+            <button type="button" id="engine-install-copy-cmd-btn" class="btn btn-secondary btn-xs" data-i18n="engInstall.copyCmdBtn">复制安装命令</button>
           </div>
           <pre id="engine-install-cmd-code" class="engine-install-cmd-box"></pre>
         </div>
         <div id="engine-install-steps-wrap" class="engine-install-steps-wrap">
           <div class="engine-install-section-head">
-            <span class="field-label" style="margin-bottom:0;">安装与配置步骤</span>
-            <a id="engine-install-doc-link" class="btn btn-ghost btn-xs is-hidden" href="#" target="_blank" rel="noopener noreferrer">查看官方文档 ↗</a>
+            <span class="field-label" style="margin-bottom:0;" data-i18n="engInstall.stepsLabel">安装与配置步骤</span>
+            <a id="engine-install-doc-link" class="btn btn-ghost btn-xs is-hidden" href="#" target="_blank" rel="noopener noreferrer" data-i18n="engInstall.docLink">查看官方文档 ↗</a>
           </div>
           <ol id="engine-install-steps-list" class="engine-install-steps"></ol>
         </div>
         <div id="engine-install-switch-wrap" class="engine-install-switch-wrap is-hidden">
-          <div class="field-label">或者直接切换至本机已安装引擎</div>
+          <div class="field-label" data-i18n="engInstall.switchLabel">或者直接切换至本机已安装引擎</div>
           <div id="engine-install-switch-list" class="engine-install-switch-list"></div>
         </div>
         <div id="engine-install-recheck-hint" class="info-banner is-hidden" style="margin-top:12px; margin-bottom:0;"></div>
       </div>
       <footer class="modal-footer">
-        <button type="button" id="engine-install-cancel-btn" class="btn btn-secondary btn-sm">暂不安装</button>
-        <button type="button" id="engine-install-login-btn" class="btn btn-secondary btn-sm is-hidden">打开终端登录</button>
-        <button type="button" id="engine-install-recheck-btn" class="btn btn-primary btn-sm">重新检测本地引擎</button>
+        <button type="button" id="engine-install-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="engInstall.cancelBtn">暂不安装</button>
+        <button type="button" id="engine-install-login-btn" class="btn btn-secondary btn-sm is-hidden" data-i18n="engInstall.loginBtn">打开终端登录</button>
+        <button type="button" id="engine-install-recheck-btn" class="btn btn-primary btn-sm" data-i18n="engInstall.recheckBtn">重新检测本地引擎</button>
       </footer>
     </div>
   </div>
@@ -1230,42 +1298,42 @@
     <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="engine-login-modal-title">
       <header class="modal-header">
         <div>
-          <h2 id="engine-login-modal-title" class="modal-title">需要登录本地 AI 工具</h2>
-          <p id="engine-login-modal-subtitle" class="muted-meta">可一键打开本地终端完成交互式登录授权，完成后点击「已完成登录，立即重试」。</p>
+          <h2 id="engine-login-modal-title" class="modal-title" data-i18n="engLogin.title">需要登录本地 AI 工具</h2>
+          <p id="engine-login-modal-subtitle" class="muted-meta" data-i18n="engLogin.subtitle">可一键打开本地终端完成交互式登录授权，完成后点击「已完成登录，立即重试」。</p>
         </div>
-        <button type="button" id="engine-login-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+        <button type="button" id="engine-login-close-btn" class="btn btn-ghost btn-sm" data-i18n="common.close">关闭</button>
       </header>
       <div class="modal-body">
         <div id="engine-login-error-box" class="engine-login-error-box is-hidden"></div>
         <div class="engine-login-hero">
           <div class="engine-login-hero-text">
-            <strong id="engine-login-hero-title">打开本机终端完成登录</strong>
-            <span id="engine-login-hero-desc" class="muted-meta">AgentFlow 将自动为您打开本地终端窗口并执行登录命令。</span>
+            <strong id="engine-login-hero-title" data-i18n="engLogin.heroTitle">打开本机终端完成登录</strong>
+            <span id="engine-login-hero-desc" class="muted-meta" data-i18n="engLogin.heroDesc">AgentFlow 将自动为您打开本地终端窗口并执行登录命令。</span>
           </div>
-          <button type="button" id="engine-login-open-terminal-btn" class="btn btn-primary btn-sm">打开本地终端登录</button>
+          <button type="button" id="engine-login-open-terminal-btn" class="btn btn-primary btn-sm" data-i18n="engLogin.openTerminalBtn">打开本地终端登录</button>
         </div>
         <div id="engine-login-terminal-hint" class="info-banner is-hidden" style="margin-bottom:12px;"></div>
         <div id="engine-login-cmd-wrap" class="engine-install-cmd-wrap">
           <div class="engine-install-section-head">
-            <span class="field-label" style="margin-bottom:0;">终端登录命令（也可手动复制执行）</span>
-            <button type="button" id="engine-login-copy-cmd-btn" class="btn btn-secondary btn-xs">复制登录命令</button>
+            <span class="field-label" style="margin-bottom:0;" data-i18n="engLogin.cmdLabel">终端登录命令（也可手动复制执行）</span>
+            <button type="button" id="engine-login-copy-cmd-btn" class="btn btn-secondary btn-xs" data-i18n="engLogin.copyCmdBtn">复制登录命令</button>
           </div>
           <pre id="engine-login-cmd-code" class="engine-install-cmd-box"></pre>
         </div>
         <div class="engine-install-steps-wrap">
           <div class="engine-install-section-head">
-            <span class="field-label" style="margin-bottom:0;">登录操作指引</span>
+            <span class="field-label" style="margin-bottom:0;" data-i18n="engLogin.stepsLabel">登录操作指引</span>
           </div>
           <ol id="engine-login-steps-list" class="engine-install-steps"></ol>
         </div>
         <div id="engine-login-switch-wrap" class="engine-install-switch-wrap is-hidden">
-          <div class="field-label">或者直接切换至其他已安装引擎</div>
+          <div class="field-label" data-i18n="engLogin.switchLabel">或者直接切换至其他已安装引擎</div>
           <div id="engine-login-switch-list" class="engine-install-switch-list"></div>
         </div>
       </div>
       <footer class="modal-footer">
-        <button type="button" id="engine-login-cancel-btn" class="btn btn-secondary btn-sm">稍后再说</button>
-        <button type="button" id="engine-login-retry-btn" class="btn btn-primary btn-sm is-hidden">已完成登录，立即重试</button>
+        <button type="button" id="engine-login-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="engLogin.cancelBtn">稍后再说</button>
+        <button type="button" id="engine-login-retry-btn" class="btn btn-primary btn-sm is-hidden" data-i18n="engLogin.retryBtn">已完成登录，立即重试</button>
       </footer>
     </div>
   </div>
@@ -1275,28 +1343,28 @@
     <div class="modal-panel modal-panel-sm" role="dialog" aria-modal="true" aria-labelledby="tpl-save-modal-title">
       <header class="modal-header">
         <div>
-          <h2 id="tpl-save-modal-title" class="modal-title">存为常用提示词</h2>
-          <p class="muted-meta">保存后可直接在 AI 助手空白页或快捷栏一键复用</p>
+          <h2 id="tpl-save-modal-title" class="modal-title" data-i18n="tplSave.title">存为常用提示词</h2>
+          <p class="muted-meta" data-i18n="tplSave.desc">保存后可直接在 AI 助手空白页或快捷栏一键复用</p>
         </div>
-        <button type="button" id="tpl-save-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+        <button type="button" id="tpl-save-close-btn" class="btn btn-ghost btn-sm" data-i18n="common.close">关闭</button>
       </header>
       <div class="modal-body">
         <div style="margin-bottom:10px;">
-          <label class="field-label" for="tpl-save-name-input">模板名称</label>
-          <input type="text" id="tpl-save-name-input" class="input input-sm" maxlength="40" placeholder="例如：今日工作日报汇总" />
+          <label class="field-label" for="tpl-save-name-input" data-i18n="tplSave.nameLabel">模板名称</label>
+          <input type="text" id="tpl-save-name-input" class="input input-sm" maxlength="40" data-i18n-placeholder="tplSave.namePlaceholder" placeholder="例如：今日工作日报汇总" />
         </div>
         <div style="margin-bottom:10px;">
-          <label class="field-label" for="tpl-save-desc-input">简短说明（可选）</label>
-          <input type="text" id="tpl-save-desc-input" class="input input-sm" maxlength="80" placeholder="例如：汇总今天的代码提交与协作进展" />
+          <label class="field-label" for="tpl-save-desc-input" data-i18n="tplSave.descLabel">简短说明（可选）</label>
+          <input type="text" id="tpl-save-desc-input" class="input input-sm" maxlength="80" data-i18n-placeholder="tplSave.descPlaceholder" placeholder="例如：汇总今天的代码提交与协作进展" />
         </div>
         <div>
-          <label class="field-label" for="tpl-save-prompt-input">提示词内容</label>
-          <textarea id="tpl-save-prompt-input" class="textarea" rows="5" placeholder="输入常用提示词内容..."></textarea>
+          <label class="field-label" for="tpl-save-prompt-input" data-i18n="tplSave.promptLabel">提示词内容</label>
+          <textarea id="tpl-save-prompt-input" class="textarea" rows="5" data-i18n-placeholder="tplSave.promptPlaceholder" placeholder="输入常用提示词内容..."></textarea>
         </div>
       </div>
       <footer class="modal-footer">
-        <button type="button" id="tpl-save-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
-        <button type="button" id="tpl-save-confirm-btn" class="btn btn-primary btn-sm">保存模板</button>
+        <button type="button" id="tpl-save-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="common.cancel">取消</button>
+        <button type="button" id="tpl-save-confirm-btn" class="btn btn-primary btn-sm" data-i18n="tplSave.saveBtn">保存模板</button>
       </footer>
     </div>
   </div>
@@ -1305,22 +1373,23 @@
   <div id="confirm-modal-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
     <div class="modal-panel modal-panel-sm" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
       <header class="modal-header">
-        <h2 id="confirm-modal-title" class="modal-title">确认操作</h2>
-        <button type="button" id="confirm-modal-close-btn" class="btn btn-ghost btn-sm">取消</button>
+        <h2 id="confirm-modal-title" class="modal-title" data-i18n="confirmModal.title">确认操作</h2>
+        <button type="button" id="confirm-modal-close-btn" class="btn btn-ghost btn-sm" data-i18n="common.cancel">取消</button>
       </header>
       <div class="modal-body">
         <p id="confirm-modal-desc" class="delete-warning-text"></p>
         <div id="confirm-modal-warning" class="delete-warning-box is-hidden"></div>
       </div>
       <footer class="modal-footer">
-        <button type="button" id="confirm-modal-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
-        <button type="button" id="confirm-modal-ok-btn" class="btn btn-danger btn-sm">确认</button>
+        <button type="button" id="confirm-modal-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="common.cancel">取消</button>
+        <button type="button" id="confirm-modal-ok-btn" class="btn btn-danger btn-sm" data-i18n="common.confirm">确认</button>
       </footer>
     </div>
   </div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

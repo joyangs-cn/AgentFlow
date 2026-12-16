@@ -14,6 +14,7 @@ import (
 	"modelreporter/agent-flow/internal/authcli"
 	"modelreporter/agent-flow/internal/config"
 	"modelreporter/agent-flow/internal/gui"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/installer"
 	"modelreporter/agent-flow/internal/queue"
 	syncer "modelreporter/agent-flow/internal/sync"
@@ -31,6 +32,7 @@ type appDeps struct {
 	now           func() time.Time
 	homeDir       string // optional MODEL_REPORTER_HOME override for tests
 	userHome      string // optional user home override for installer/sync tests
+	langOverride  string // optional explicit --lang value passed on CLI
 }
 
 func main() {
@@ -43,6 +45,27 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps appDeps) int {
+	// Resolve base config language first so ExtractCLILangFlag error messages use configured language.
+	rawCfg, _ := config.LoadFileFrom(deps.homeDir)
+	restoreBase := i18n.WithLang(rawCfg.Language)
+	defer restoreBase()
+
+	langFlag, hasLangFlag, cleanArgs, langErr := i18n.ExtractCLILangFlag(args)
+	if langErr != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", i18n.Pick("参数错误", "error"), langErr)
+		return 1
+	}
+	if hasLangFlag {
+		if langFlag == "" {
+			deps.langOverride = "auto"
+		} else {
+			deps.langOverride = langFlag
+		}
+		restoreFlag := i18n.WithLang(langFlag)
+		defer restoreFlag()
+	}
+	args = cleanArgs
+
 	if len(args) == 0 {
 		printUsage(stderr)
 		return 1
@@ -78,7 +101,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps appDeps)
 		printUsage(stdout)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "unknown command: %s\n", args[0])
+		fmt.Fprintf(stderr, i18n.Pick("未知命令: %s\n", "unknown command: %s\n"), args[0])
 		printUsage(stderr)
 		return 1
 	}
@@ -117,6 +140,8 @@ func runInit(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	}
 
 	cfg, _ := config.LoadFrom(deps.homeDir)
+	rawCfg, _ := config.LoadFileFrom(deps.homeDir)
+	cfg.Language = rawCfg.Language
 	if v := strings.TrimSpace(*serverURL); v != "" {
 		cfg.ServerURL = strings.TrimRight(v, "/")
 	}
@@ -143,19 +168,19 @@ func runInit(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	}
 
 	if cfg.ServerURL == "" {
-		fmt.Fprintln(stderr, "error: --server is required")
+		fmt.Fprintln(stderr, i18n.Pick("错误: 必须提供 --server", "error: --server is required"))
 		return 1
 	}
 
 	if err := config.Save(deps.homeDir, cfg); err != nil {
-		fmt.Fprintf(stderr, "save config failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("保存配置失败: %v\n", "save config failed: %v\n"), err)
 		return 1
 	}
 	path, _ := config.ConfigPath(deps.homeDir)
 	if cfg.Org != "" {
-		fmt.Fprintf(stdout, "initialized config at %s (server=%s, org=%s)\n", path, cfg.ServerURL, cfg.Org)
+		fmt.Fprintf(stdout, i18n.Pick("已在 %s 初始化配置 (server=%s, org=%s)\n", "initialized config at %s (server=%s, org=%s)\n"), path, cfg.ServerURL, cfg.Org)
 	} else {
-		fmt.Fprintf(stdout, "initialized config at %s (server=%s)\n", path, cfg.ServerURL)
+		fmt.Fprintf(stdout, i18n.Pick("已在 %s 初始化配置 (server=%s)\n", "initialized config at %s (server=%s)\n"), path, cfg.ServerURL)
 	}
 	return 0
 }
@@ -173,6 +198,8 @@ func runLogin(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	}
 
 	existing, _ := config.LoadFrom(deps.homeDir)
+	rawCfg, _ := config.LoadFileFrom(deps.homeDir)
+	existing.Language = rawCfg.Language
 	targetServer := strings.TrimSpace(*serverFlag)
 	if targetServer == "" {
 		targetServer = existing.ServerURL
@@ -189,24 +216,24 @@ func runLogin(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		Out:         stdout,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "login failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("登录失败: %v\n", "login failed: %v\n"), err)
 		return 1
 	}
 
 	cfg := res.Config
 	if err := config.Save(deps.homeDir, cfg); err != nil {
-		fmt.Fprintf(stderr, "save config failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("保存配置失败: %v\n", "save config failed: %v\n"), err)
 		return 1
 	}
 
 	cfgPath, _ := config.ConfigPath(deps.homeDir)
-	fmt.Fprintf(stdout, "Login successful! Saved config to %s\n", cfgPath)
-	fmt.Fprintf(stdout, "  Server     : %s\n", cfg.ServerURL)
+	fmt.Fprintf(stdout, "%s %s\n", i18n.Pick("登录成功！配置已保存至", "Login successful! Saved config to"), cfgPath)
+	fmt.Fprintf(stdout, "  %-11s: %s\n", i18n.Pick("服务端地址", "Server"), cfg.ServerURL)
 	if cfg.Org != "" {
-		fmt.Fprintf(stdout, "  Org        : %s (%s)\n", cfg.Org, res.EnterpriseName)
+		fmt.Fprintf(stdout, "  %-11s: %s (%s)\n", i18n.Pick("组织", "Org"), cfg.Org, res.EnterpriseName)
 	}
-	fmt.Fprintf(stdout, "  Employee   : %s (%s)\n", cfg.Employee.Name, cfg.Employee.ID)
-	fmt.Fprintf(stdout, "  API Key    : %s...\n", maskPrefix(cfg.APIKey, 12))
+	fmt.Fprintf(stdout, "  %-11s: %s (%s)\n", i18n.Pick("员工", "Employee"), cfg.Employee.Name, cfg.Employee.ID)
+	fmt.Fprintf(stdout, "  %-11s: %s...\n", "API Key", maskPrefix(cfg.APIKey, 12))
 
 	if *doInstall {
 		userHome, hErr := resolveUserHome(deps)
@@ -231,7 +258,7 @@ func runLogin(args []string, stdout, stderr io.Writer, deps appDeps) int {
 
 	if !*noSync && cfg.InitialSyncAt == "" {
 		if err := performSyncAndMark(&cfg, *daysFlag, nil, false, stdout, stderr, deps); err != nil {
-			fmt.Fprintf(stderr, "warning: initial history sync encountered an issue: %v\n", err)
+			fmt.Fprintf(stderr, i18n.Pick("警告: 初始历史同步出现问题: %v\n", "warning: initial history sync encountered an issue: %v\n"), err)
 		}
 	}
 
@@ -246,7 +273,7 @@ func runLogin(args []string, stdout, stderr io.Writer, deps appDeps) int {
 					}
 				}
 				if !anyInstalled {
-					fmt.Fprintln(stdout, "Tip: run 'agent-flow install --targets all' to enable real-time hook reporting.")
+					fmt.Fprintln(stdout, i18n.Pick("提示: 可运行 'agent-flow install --targets all' 开启实时 hooks 上报。", "Tip: run 'agent-flow install --targets all' to enable real-time hook reporting."))
 				}
 			}
 		}
@@ -272,19 +299,19 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 
 	targets, err := installer.ParseTargets(*targetsFlag)
 	if err != nil {
-		fmt.Fprintf(stderr, "invalid targets: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("无效的工具目标: %v\n", "invalid targets: %v\n"), err)
 		return 1
 	}
 
 	cfg, err := config.LoadFrom(deps.homeDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "load config failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("加载配置失败: %v\n", "load config failed: %v\n"), err)
 		return 1
 	}
 
 	userHome, err := resolveUserHome(deps)
 	if err != nil {
-		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("解析用户主目录失败: %v\n", "resolve home dir failed: %v\n"), err)
 		return 1
 	}
 
@@ -302,7 +329,7 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	if *listOnly {
 		res, err := syncer.ScanLocalSessions(scanOpts)
 		if err != nil {
-			fmt.Fprintf(stderr, "scan failed: %v\n", err)
+			fmt.Fprintf(stderr, i18n.Pick("扫描失败: %v\n", "scan failed: %v\n"), err)
 			return 1
 		}
 		if *jsonOut {
@@ -311,7 +338,7 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 			_ = enc.Encode(res)
 			return 0
 		}
-		fmt.Fprintf(stdout, "local sessions (%s ~ %s): %d\n", res.StartDate, res.EndDate, res.Total)
+		fmt.Fprintf(stdout, i18n.Pick("本地会话 (%s ~ %s): %d\n", "local sessions (%s ~ %s): %d\n"), res.StartDate, res.EndDate, res.Total)
 		for _, s := range res.Sessions {
 			fmt.Fprintf(stdout, "  %-12s %-10s %2d/%-2d %-24s %s\n",
 				s.AgentType, s.SyncStatus, s.SyncedTurns, s.TurnCount, s.SessionKey, s.Title)
@@ -324,7 +351,7 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		if len(selectedKeys) == 0 {
 			res, err := syncer.ScanLocalSessions(scanOpts)
 			if err != nil {
-				fmt.Fprintf(stderr, "scan failed: %v\n", err)
+				fmt.Fprintf(stderr, i18n.Pick("扫描失败: %v\n", "scan failed: %v\n"), err)
 				return 1
 			}
 			for _, s := range res.Sessions {
@@ -340,7 +367,7 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 				})
 				return 0
 			}
-			fmt.Fprintf(stdout, "[dry-run] selected %d session(s) for sync\n", len(selectedKeys))
+			fmt.Fprintf(stdout, i18n.Pick("[演练] 已选中 %d 个会话准备同步\n", "[dry-run] selected %d session(s) for sync\n"), len(selectedKeys))
 			return 0
 		}
 
@@ -349,7 +376,7 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 			SessionKeys: selectedKeys,
 		})
 		if err != nil {
-			fmt.Fprintf(stderr, "selective sync failed: %v\n", err)
+			fmt.Fprintf(stderr, i18n.Pick("选择性同步失败: %v\n", "selective sync failed: %v\n"), err)
 			return 1
 		}
 		var sentCount, remCount int
@@ -361,7 +388,7 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 				sentCount = res.Sent
 				remCount = res.Remaining
 				if fErr != nil {
-					fmt.Fprintf(stderr, "sync flush warning (sent=%d, remaining=%d): %v\n", sentCount, remCount, fErr)
+					fmt.Fprintf(stderr, i18n.Pick("同步上报警告 (sent=%d, remaining=%d): %v\n", "sync flush warning (sent=%d, remaining=%d): %v\n"), sentCount, remCount, fErr)
 				}
 			}
 		}
@@ -375,13 +402,13 @@ func runSync(args []string, stdout, stderr io.Writer, deps appDeps) int {
 			})
 			return 0
 		}
-		fmt.Fprintf(stdout, "synced %d selected session(s), %d turn(s) (uploaded=%d, queued=%d)\n",
+		fmt.Fprintf(stdout, i18n.Pick("已同步 %d 个选中会话，共 %d 轮对话 (uploaded=%d, queued=%d)\n", "synced %d selected session(s), %d turn(s) (uploaded=%d, queued=%d)\n"),
 			summary.SessionsScanned, summary.TurnsParsed, sentCount, remCount)
 		return 0
 	}
 
 	if err := performSyncAndMark(&cfg, *daysFlag, targets, *dryRun, stdout, stderr, deps); err != nil {
-		fmt.Fprintf(stderr, "sync failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("同步失败: %v\n", "sync failed: %v\n"), err)
 		return 1
 	}
 	return 0
@@ -420,8 +447,9 @@ func runGUI(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		Version:     Version,
 		OpenBrowser: deps.openBrowser,
 		Out:         stdout,
+		Language:    deps.langOverride,
 	}); err != nil {
-		fmt.Fprintf(stderr, "gui failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("启动桌面 GUI 失败: %v\n", "gui failed: %v\n"), err)
 		return 1
 	}
 	return 0
@@ -458,8 +486,13 @@ func performSyncAndMark(
 	}
 
 	if dryRun {
-		fmt.Fprintf(stdout, "[dry-run] scanned %d session(s), found %d turn(s) in last %d day(s)\n",
-			summary.SessionsScanned, summary.TurnsParsed, summary.Days)
+		if i18n.IsEnglish() {
+			fmt.Fprintf(stdout, "[dry-run] scanned %d session(s), found %d turn(s) in last %d day(s)\n",
+				summary.SessionsScanned, summary.TurnsParsed, summary.Days)
+		} else {
+			fmt.Fprintf(stdout, "[演练] 最近 %d 天共扫描 %d 个会话、%d 轮对话\n",
+				summary.Days, summary.SessionsScanned, summary.TurnsParsed)
+		}
 		return nil
 	}
 
@@ -474,7 +507,7 @@ func performSyncAndMark(
 			sentCount = res.Sent
 			remCount = res.Remaining
 			if fErr != nil {
-				fmt.Fprintf(stderr, "sync flush warning (sent=%d, remaining=%d): %v\n", sentCount, remCount, fErr)
+				fmt.Fprintf(stderr, i18n.Pick("同步上报警告 (sent=%d, remaining=%d): %v\n", "sync flush warning (sent=%d, remaining=%d): %v\n"), sentCount, remCount, fErr)
 			}
 		}
 	}
@@ -486,8 +519,13 @@ func performSyncAndMark(
 	cfg.InitialSyncAt = nowFn().UTC().Format(time.RFC3339)
 	_ = config.Save(deps.homeDir, *cfg)
 
-	fmt.Fprintf(stdout, "synced %d session(s), %d turn(s) in last %d day(s) (uploaded=%d, queued=%d)\n",
-		summary.SessionsScanned, summary.TurnsParsed, summary.Days, sentCount, remCount)
+	if i18n.IsEnglish() {
+		fmt.Fprintf(stdout, "synced %d session(s), %d turn(s) in last %d day(s) (uploaded=%d, queued=%d)\n",
+			summary.SessionsScanned, summary.TurnsParsed, summary.Days, sentCount, remCount)
+	} else {
+		fmt.Fprintf(stdout, "已同步最近 %d 天 %d 个会话、%d 轮对话 (uploaded=%d, queued=%d)\n",
+			summary.Days, summary.SessionsScanned, summary.TurnsParsed, sentCount, remCount)
+	}
 	return nil
 }
 
@@ -503,7 +541,7 @@ func runInstall(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	cliDeps := deps.toCLIDeps()
 	cliDeps.PostInstall = func(cfg config.Config, targets []installer.Target, days int) {
 		if err := performSyncAndMark(&cfg, days, targets, false, stdout, stderr, deps); err != nil {
-			fmt.Fprintf(stderr, "warning: initial history sync encountered an issue: %v\n", err)
+			fmt.Fprintf(stderr, i18n.Pick("警告: 初始历史同步出现问题: %v\n", "warning: initial history sync encountered an issue: %v\n"), err)
 		}
 	}
 	return gui.ExecuteInstallCommand(args, stdout, stderr, cliDeps)
@@ -548,21 +586,21 @@ func runUpdate(args []string, stdout, stderr io.Writer, deps appDeps) int {
 		Force:          *force,
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "update failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("更新失败: %v\n", "update failed: %v\n"), err)
 		return 1
 	}
 
 	if res.UpToDate {
-		fmt.Fprintf(stdout, "already up to date (%s, sha256=%s)\n", res.TargetPath, shortHash(res.CurrentSHA256))
+		fmt.Fprintf(stdout, i18n.Pick("当前已是最新版本 (%s, sha256=%s)\n", "already up to date (%s, sha256=%s)\n"), res.TargetPath, shortHash(res.CurrentSHA256))
 		return 0
 	}
 	if *checkOnly {
-		fmt.Fprintf(stdout, "update available for %s (%s): local=%s remote=%s\n",
+		fmt.Fprintf(stdout, i18n.Pick("发现可用更新 %s (%s): local=%s remote=%s\n", "update available for %s (%s): local=%s remote=%s\n"),
 			res.Platform, res.TargetPath, shortHash(res.CurrentSHA256), shortHash(res.RemoteSHA256))
 		return 0
 	}
 
-	fmt.Fprintf(stdout, "updated %s (%s, %d bytes, sha256=%s)\n",
+	fmt.Fprintf(stdout, i18n.Pick("已更新 %s (%s, %d bytes, sha256=%s)\n", "updated %s (%s, %d bytes, sha256=%s)\n"),
 		res.TargetPath, res.Platform, res.BytesWritten, shortHash(res.RemoteSHA256))
 	return 0
 }
@@ -590,7 +628,29 @@ func resolveUserHome(deps appDeps) (string, error) {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, `Usage: agent-flow <command> [options]
+	fmt.Fprintln(w, i18n.Pick(
+		`用法: agent-flow <命令> [选项]
+
+全局选项:
+  --lang auto|zh-CN|en   设置命令行与界面语言（默认自动检测系统环境）
+
+命令:
+  login          [--server <url>] [--no-browser] [--no-sync] [--days 30] [--install]
+  sync           [--days 30] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--targets all|...] [--list] [--json] [--sessions k1,k2] [--dry-run]
+  gui            [--port 0] [--headless] [--silent] [--open] [--tab overview|sync|remote|privacy|settings]
+  prompt-session --session-key <agent:session_id>
+  install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
+  uninstall      [--targets all|...] [--dry-run]
+  doctor         [--targets all|...]
+  update         [--server <url>] [--check] [--force] [--binary <path>]
+  init           --server <url> [--token <t>] [--org <slug>] [--employee-id <id>] [--employee-name <name>] [--email <e>] [--department <d>]
+  hook           --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]
+  flush          [--once]
+  version`,
+		`Usage: agent-flow <command> [options]
+
+Global options:
+  --lang auto|zh-CN|en   Set CLI and UI language (default: auto-detect OS/env)
 
 Commands:
   login          [--server <url>] [--no-browser] [--no-sync] [--days 30] [--install]
@@ -604,5 +664,6 @@ Commands:
   init           --server <url> [--token <t>] [--org <slug>] [--employee-id <id>] [--employee-name <name>] [--email <e>] [--department <d>]
   hook           --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]
   flush          [--once]
-  version`)
+  version`,
+	))
 }

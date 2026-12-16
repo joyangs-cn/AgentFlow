@@ -1,3 +1,5 @@
+import { getCurrentLang, tr } from './i18n.js';
+
 export const VALID_ROLES = ['super_admin', 'org_admin', 'dept_admin', 'employee'];
 
 /**
@@ -30,19 +32,23 @@ export function buildUserPermissions(role) {
 /**
  * Build a human-readable scope badge label for the user's data visibility.
  */
-export function buildScopeLabel({ role, enterprise_name, department_name }) {
+export function buildScopeLabel({ role, enterprise_name, department_name }, lang = getCurrentLang()) {
   const normalized = normalizeRole(role);
-  const entName = enterprise_name || '所属企业';
+  const entName = enterprise_name || tr('所属企业', 'Enterprise', lang);
   if (normalized === 'super_admin') {
-    return '全平台 · 全部企业';
+    return tr('全平台 · 全部企业', 'All Enterprises · Platform-Wide', lang);
   }
   if (normalized === 'org_admin') {
-    return `${entName} · 全部门与成员`;
+    return tr(`${entName} · 全部门与成员`, `${entName} · All Departments & Members`, lang);
   }
   if (normalized === 'dept_admin') {
-    return `${entName} · 仅${department_name || '指定部门'}及下级部门`;
+    return tr(
+      `${entName} · 仅${department_name || '指定部门'}及下级部门`,
+      `${entName} · ${department_name || 'Assigned Department'} & Sub-departments`,
+      lang
+    );
   }
-  return `${entName} · 仅个人数据`;
+  return tr(`${entName} · 仅个人数据`, `${entName} · Personal Data Only`, lang);
 }
 
 /**

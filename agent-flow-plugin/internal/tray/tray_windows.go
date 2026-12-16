@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unsafe"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 const (
@@ -412,13 +414,13 @@ func (c *windowsController) PopupConsent(sessionKey, title, projectPath string) 
 		}
 	}
 	if body == "" {
-		body = "检测到新的本地 AI 会话，点击确认是否同步"
+		body = i18n.Pick("检测到新的本地 AI 会话，点击确认是否同步", "New local AI session waiting for upload consent")
 	}
 
 	c.mu.Lock()
 	c.lastConsentKey = sessionKey
 	c.pendingBalloon = &balloonPayload{
-		title: consentWindowTitlePrefix,
+		title: ConsentWindowTitle(),
 		body:  body,
 	}
 	hwnd := c.hwnd
@@ -462,7 +464,7 @@ func enumConsentWindowCallback(hwnd, lParam uintptr) uintptr {
 		return 1
 	}
 	title := syscall.UTF16ToString(buf[:n])
-	if strings.Contains(title, consentWindowTitlePrefix) {
+	if isConsentWindowTitle(title) {
 		findConsentTarget = hwnd
 		return 0
 	}
@@ -1050,8 +1052,18 @@ func (c *windowsController) showContextMenu(hwnd uintptr) {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	appendMenuString(hMenu, 0, cmdOpenMain, "打开控制台")
-	appendMenuString(hMenu, 0, cmdQuit, "退出")
+	c.mu.Lock()
+	lang := c.state.Language
+	c.mu.Unlock()
+	en := isEnglishState(lang)
+	openLabel := "打开控制台"
+	quitLabel := "退出"
+	if en {
+		openLabel = "Open Control Center"
+		quitLabel = "Quit"
+	}
+	appendMenuString(hMenu, 0, cmdOpenMain, openLabel)
+	appendMenuString(hMenu, 0, cmdQuit, quitLabel)
 
 	var pt point
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))

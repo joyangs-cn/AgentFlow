@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/model"
 )
 
@@ -37,7 +38,22 @@ type Result struct {
 }
 
 // ErrAuthCodeConsumed indicates a short-lived exchange code was already consumed.
-var ErrAuthCodeConsumed = errors.New("该授权码已被使用")
+var ErrAuthCodeConsumed = errors.New("auth code consumed")
+
+type authCodeConsumedError struct {
+	msg string
+}
+
+func (e *authCodeConsumedError) Error() string {
+	if strings.TrimSpace(e.msg) != "" {
+		return e.msg
+	}
+	return i18n.Pick("该授权码已被使用", "authorization code was already used")
+}
+
+func (e *authCodeConsumedError) Unwrap() error {
+	return ErrAuthCodeConsumed
+}
 
 type startResponse struct {
 	RequestID      string `json:"request_id"`
@@ -91,35 +107,35 @@ func Login(ctx context.Context, opts Options) (Result, error) {
 
 	resp, err := httpClient.Do(startReq)
 	if err != nil {
-		return Result{}, fmt.Errorf("contact server %s: %w", serverURL, err)
+		return Result{}, fmt.Errorf(i18n.Pick("连接服务端失败 %s: %w", "contact server %s: %w"), serverURL, err)
 	}
 	startBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return Result{}, fmt.Errorf("start login failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(startBody)))
+		return Result{}, fmt.Errorf(i18n.Pick("发起登录失败 (%d): %s", "start login failed (%d): %s"), resp.StatusCode, strings.TrimSpace(string(startBody)))
 	}
 
 	var started startResponse
 	if err := json.Unmarshal(startBody, &started); err != nil {
-		return Result{}, fmt.Errorf("decode login start response: %w", err)
+		return Result{}, fmt.Errorf(i18n.Pick("解析登录启动响应失败: %w", "decode login start response: %w"), err)
 	}
 	if started.RequestID == "" || started.PollSecret == "" || started.AuthorizeURL == "" {
-		return Result{}, errors.New("server returned incomplete login session")
+		return Result{}, errors.New(i18n.Pick("服务端返回的登录会话信息不完整", "server returned incomplete login session"))
 	}
 
-	fmt.Fprintf(out, "Opening browser for AgentFlow login...\n")
-	fmt.Fprintf(out, "  Authorize URL : %s\n", started.AuthorizeURL)
-	fmt.Fprintf(out, "  Confirm Code  : %s\n", started.UserCode)
+	fmt.Fprintf(out, "%s\n", i18n.Pick("正在打开浏览器进行 AgentFlow 登录...", "Opening browser for AgentFlow login..."))
+	fmt.Fprintf(out, "%s: %s\n", i18n.Pick("  授权地址", "  Authorize URL "), started.AuthorizeURL)
+	fmt.Fprintf(out, "%s: %s\n", i18n.Pick("  确认码  ", "  Confirm Code  "), started.UserCode)
 
 	if !opts.NoBrowser {
 		if err := openFn(started.AuthorizeURL); err != nil {
-			fmt.Fprintf(out, "Could not open browser automatically (%v). Please open the URL above manually.\n", err)
+			fmt.Fprintf(out, i18n.Pick("无法自动打开浏览器（%v），请手动打开上方授权地址。\n", "Could not open browser automatically (%v). Please open the URL above manually.\n"), err)
 		}
 	} else {
-		fmt.Fprintf(out, "Browser auto-open disabled. Please open the URL above manually.\n")
+		fmt.Fprintf(out, "%s\n", i18n.Pick("已禁用自动打开浏览器，请手动打开上方授权地址。", "Browser auto-open disabled. Please open the URL above manually."))
 	}
-	fmt.Fprintf(out, "Waiting for browser confirmation...\n")
+	fmt.Fprintf(out, "%s\n", i18n.Pick("等待浏览器确认中...", "Waiting for browser confirmation..."))
 
 	pollInterval := opts.PollInterval
 	if pollInterval <= 0 {
@@ -153,7 +169,7 @@ func Login(ctx context.Context, opts Options) (Result, error) {
 			return Result{}, ctx.Err()
 		case <-ticker.C:
 			if time.Now().After(deadline) {
-				return Result{}, errors.New("login timed out waiting for browser approval")
+				return Result{}, errors.New(i18n.Pick("等待浏览器授权确认超时", "login timed out waiting for browser approval"))
 			}
 			pr, err := pollOnce(ctx, httpClient, serverURL, pollPayload)
 			if err != nil {
@@ -165,14 +181,14 @@ func Login(ctx context.Context, opts Options) (Result, error) {
 			case "approved":
 				return mergeAuthConfig(opts.ExistingCfg, serverURL, &pr, started.UserCode)
 			case "expired":
-				return Result{}, errors.New("login request expired; please run 'agent-flow login' again")
+				return Result{}, errors.New(i18n.Pick("登录请求已过期，请重新运行 'agent-flow login'", "login request expired; please run 'agent-flow login' again"))
 			case "consumed":
-				return Result{}, errors.New("login request was already consumed")
+				return Result{}, errors.New(i18n.Pick("该登录请求已被使用", "login request was already consumed"))
 			default:
 				if pr.Error != "" {
 					return Result{}, errors.New(pr.Error)
 				}
-				return Result{}, fmt.Errorf("unexpected login status: %s", pr.Status)
+				return Result{}, fmt.Errorf(i18n.Pick("未知的登录状态: %s", "unexpected login status: %s"), pr.Status)
 			}
 		}
 	}
@@ -180,7 +196,7 @@ func Login(ctx context.Context, opts Options) (Result, error) {
 
 func mergeAuthConfig(existing config.Config, fallbackServerURL string, pr *pollResponse, userCode string) (Result, error) {
 	if pr == nil || pr.Config == nil || strings.TrimSpace(pr.Config.APIKey) == "" {
-		return Result{}, errors.New("server approved login without an api_key")
+		return Result{}, errors.New(i18n.Pick("服务端已批准登录但未返回 api_key", "server approved login without an api_key"))
 	}
 	merged := existing
 	merged.ServerURL = strings.TrimRight(strings.TrimSpace(pr.Config.ServerURL), "/")
@@ -224,7 +240,7 @@ func ExchangeCode(ctx context.Context, serverURL string, existing config.Config,
 	}
 	cleanCode := strings.TrimSpace(code)
 	if cleanCode == "" {
-		return Result{}, errors.New("请输入网页授权码")
+		return Result{}, errors.New(i18n.Pick("请输入网页授权码", "please enter the web authorization code"))
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
@@ -242,7 +258,7 @@ func ExchangeCode(ctx context.Context, serverURL string, existing config.Config,
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return Result{}, fmt.Errorf("连接服务端失败 (%s): %w", resolvedURL, err)
+		return Result{}, fmt.Errorf(i18n.Pick("连接服务端失败 (%s): %w", "failed to connect to server (%s): %w"), resolvedURL, err)
 	}
 	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
@@ -256,15 +272,12 @@ func ExchangeCode(ctx context.Context, serverURL string, existing config.Config,
 	}
 	if pr.Status == "consumed" || resp.StatusCode == http.StatusConflict {
 		msg := strings.TrimSpace(pr.Error)
-		if msg == "" {
-			msg = "该授权码已被使用"
-		}
-		return Result{}, fmt.Errorf("%w: %s", ErrAuthCodeConsumed, msg)
+		return Result{}, &authCodeConsumedError{msg: msg}
 	}
 	if msg := strings.TrimSpace(pr.Error); msg != "" {
 		return Result{}, errors.New(msg)
 	}
-	return Result{}, fmt.Errorf("授权码验证失败 (%d)", resp.StatusCode)
+	return Result{}, fmt.Errorf(i18n.Pick("授权码验证失败 (%d)", "authorization code verification failed (%d)"), resp.StatusCode)
 }
 
 func pollOnce(ctx context.Context, client *http.Client, serverURL string, payload []byte) (pollResponse, error) {

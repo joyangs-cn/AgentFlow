@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 // Callbacks defines user actions triggered from the native system tray UI.
@@ -26,6 +28,7 @@ type State struct {
 	Paused       bool
 	AutoStart    bool
 	ServerOnline bool
+	Language     string
 }
 
 // Controller manages the native system tray lifecycle and window launching.
@@ -86,17 +89,49 @@ func validateAppURL(rawURL string) (string, error) {
 	return trimmed, nil
 }
 
+// ConsentWindowTitle returns the localized native title for consent popups.
+func ConsentWindowTitle() string {
+	return i18n.Pick(consentWindowTitleZH, consentWindowTitleEN)
+}
+
+func isEnglishState(lang string) bool {
+	if norm := i18n.Normalize(lang); norm != "" {
+		return norm == i18n.LangEN
+	}
+	return i18n.IsEnglish()
+}
+
 func formatTrayTooltip(st State) string {
+	en := isEnglishState(st.Language)
 	status := "离线"
+	if en {
+		status = "Offline"
+	}
 	if st.ServerOnline {
 		status = "在线"
+		if en {
+			status = "Online"
+		}
 	}
 	if st.Paused {
 		status = "已暂停"
+		if en {
+			status = "Paused"
+		}
 	}
 	mode := st.UploadMode
 	if mode == "" {
 		mode = "ask"
+	}
+	if en {
+		tip := fmt.Sprintf("ModelReporter (%s) · Mode:%s", status, mode)
+		if st.PendingCount > 0 {
+			tip += fmt.Sprintf(" · Pending:%d", st.PendingCount)
+		}
+		if st.QueueCount > 0 {
+			tip += fmt.Sprintf(" · Queue:%d", st.QueueCount)
+		}
+		return tip
 	}
 	tip := fmt.Sprintf("ModelReporter (%s) · 策略:%s", status, mode)
 	if st.PendingCount > 0 {

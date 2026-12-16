@@ -1,5 +1,7 @@
 # AgentFlow Collaboration Server
 
+[English](./README.en.md) | **简体中文**
+
 AgentFlow 团队级 AI 编程会话协作与分享服务端：集成 SQLite 事件存储、REST API、静态协作空间（`public/`）以及支持 Streamable HTTP 与 Stdio 的 MCP Server。
 
 - **运行环境**：Node.js >= 22.0.0（ESM + 内置 `node:sqlite` `DatabaseSync` WAL 模式）
@@ -36,6 +38,11 @@ npm test
 
 `src/mcp-stdio.js` 额外支持：
 - `SERVER_URL`（或 `MODEL_REPORTER_SERVER_URL`）：设置后通过远程 REST API 查询，未设置时直连本地 `DB_PATH`。
+
+## 多语言支持（i18n）
+
+- **Web UI 自动检测与切换**：`public/` 静态协作空间与首页默认根据浏览器 `navigator.languages` 自动匹配 `zh-CN` 或 `en`，并在页面右上角提供 `EN` / `中文` 手动切换按钮，偏好持久化保存在 `localStorage` 中。
+- **服务端 API 本地化**：后端错误提示与状态文案支持 `zh-CN` 与 `en`，按 `?lang=` 查询参数、`X-AgentFlow-Lang` 请求头、`Accept-Language` 请求头的优先级自动解析响应语言。
 
 ## REST API 一览
 

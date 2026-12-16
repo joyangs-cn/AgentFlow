@@ -29,6 +29,7 @@ import (
 	"modelreporter/agent-flow/internal/authcli"
 	"modelreporter/agent-flow/internal/autostart"
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/installer"
 	"modelreporter/agent-flow/internal/model"
 	"modelreporter/agent-flow/internal/parser"
@@ -87,6 +88,7 @@ type Options struct {
 	OnQuit               func()
 	Now                  func() time.Time
 	SkipPersistGUIConfig bool
+	Language             string
 }
 
 type sseClient struct {
@@ -293,8 +295,17 @@ func NewServer(opts Options) (*Server, error) {
 		return nil, err
 	}
 
+	staticFS := http.FileServer(http.FS(sub))
+	homeDir := strings.TrimSpace(opts.HomeDir)
+	if strings.TrimSpace(opts.Language) != "" {
+		i18n.SetPreference(opts.Language)
+	} else {
+		rawCfg, _ := config.LoadFileFrom(homeDir)
+		i18n.SyncFromConfig(rawCfg.Language)
+	}
+
 	s := &Server{
-		homeDir:          strings.TrimSpace(opts.HomeDir),
+		homeDir:          homeDir,
 		userHome:         userHome,
 		addr:             addr,
 		token:            token,
@@ -308,7 +319,7 @@ func NewServer(opts Options) (*Server, error) {
 		skipPersist:      opts.SkipPersistGUIConfig,
 		lifecycleCtx:     context.Background(),
 		sseClients:       make(map[int64]*sseClient),
-		staticFS:         http.FileServer(http.FS(sub)),
+		staticFS:         staticFS,
 	}
 	s.assistant = newAssistantManager(s)
 	s.updater = newUpdateManager(s)
@@ -695,6 +706,7 @@ func (s *Server) SyncTrayState() {
 		Paused:       policy.IsPaused(pol, s.now()),
 		AutoStart:    autostart.IsEnabled(s.userHome),
 		ServerOnline: strings.TrimSpace(cfg.ServerURL) != "" && strings.TrimSpace(cfg.APIKey) != "",
+		Language:     i18n.Current(),
 	})
 }
 
@@ -703,6 +715,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/ping", s.handlePing)
 	mux.HandleFunc("/api/local/events", s.handleSSE)
 	mux.HandleFunc("/api/local/status", s.handleStatus)
+	mux.HandleFunc("/api/local/language", s.handleLanguage)
 	mux.HandleFunc("/api/local/policy", s.handlePolicy)
 	mux.HandleFunc("/api/local/policy/pause", s.handlePolicyPause)
 	mux.HandleFunc("/api/local/policy/resume", s.handlePolicyResume)
@@ -878,7 +891,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 func writeRemoteError(w http.ResponseWriter, err error) {
 	if errors.Is(err, remote.ErrNoServerURL) {
-		writeError(w, http.StatusBadRequest, "尚未配置服务端地址，请先在“账号与连接设置”中登录或配置 Server URL")
+		writeError(w, http.StatusBadRequest, i18n.Pick("尚未配置服务端地址，请先在“账号与连接设置”中登录或配置 Server URL", "Server URL is not configured. Please sign in or configure Server URL in Settings first."))
 		return
 	}
 	var apiErr *remote.APIError
@@ -1041,12 +1054,15 @@ func doctorItemsToDTOs(items []installer.DoctorItem) []hookTargetDTO {
 	out := make([]hookTargetDTO, len(items))
 	for i, it := range items {
 		var warning string
-		if strings.Contains(it.Detail, "warning:") {
+		if it.BinaryMissing || strings.Contains(it.Detail, "warning:") || strings.Contains(it.Detail, "警告：") {
 			warning = it.Detail
 		} else if it.Installed {
 			for _, p := range installer.ExtractBinaryPathsFromDetail(it.Detail) {
 				if installer.IsAppTranslocationOrBundlePath(p) {
-					warning = "检测到连接配置指向临时或应用包内路径（易受系统隔离限制失效），请重新开关连接以自动修复"
+					warning = i18n.Pick(
+						"检测到连接配置指向临时或应用包内路径（易受系统隔离限制失效），请重新开关连接以自动修复",
+						"Hook config points to a temporary or app-bundle path that may break under OS quarantine; toggle reconnect to repair automatically.",
+					)
 					break
 				}
 			}
@@ -1137,10 +1153,10 @@ func (s *Server) checkRemoteAuthStatus(ctx context.Context, cfg config.Config, f
 			} else if hErr != nil {
 				authErrStr = hErr.Error()
 			} else {
-				authErrStr = "服务端健康检查未就绪"
+				authErrStr = i18n.Pick("服务端健康检查未就绪", "server health check not ready")
 			}
 		} else if !connected {
-			authErrStr = "API Key 无效或未通过认证"
+			authErrStr = i18n.Pick("API Key 无效或未通过认证", "invalid or unauthorized API key")
 		}
 	} else if strings.HasPrefix(apiKey, "mr_ing_") {
 		if health, hErr := rc.GetHealth(ctx); hErr == nil && health != nil && health.Status == "ok" {
@@ -1171,6 +1187,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := config.LoadFrom(s.homeDir)
+	rawCfg, _ := config.LoadFileFrom(s.homeDir)
 	pol, _ := policy.LoadFrom(s.homeDir)
 	pending, _ := policy.ListPendingSessions(s.homeDir)
 	qCount := 0
@@ -1196,10 +1213,55 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"hook_targets":            s.doctorDTOs(),
 		"autostart":               autostart.IsEnabled(s.userHome),
 		"os":                      runtime.GOOS,
+		"language":                rawCfg.Language,
+		"resolved_language":       i18n.Current(),
 		"auth_me":                 authMe,
 		"auth_error":              authErrStr,
 		"initial_sync":            s.getInitialSyncStatus(),
 	})
+}
+
+func (s *Server) handleLanguage(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		rawCfg, _ := config.LoadFileFrom(s.homeDir)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"language":          rawCfg.Language,
+			"resolved_language": i18n.Current(),
+		})
+	case http.MethodPost, http.MethodPut:
+		var body struct {
+			Language string `json:"language"`
+		}
+		if err := decodeJSONBody(r, &body); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		norm, ok := i18n.ParsePreference(body.Language)
+		if !ok {
+			writeError(w, http.StatusBadRequest, i18n.Pick("不支持的语言设置，请选择 auto、zh-CN 或 en", "unsupported language setting; expected auto, zh-CN, or en"))
+			return
+		}
+		cfg, err := config.LoadFileFrom(s.homeDir)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		cfg.Language = norm
+		if err := config.Save(s.homeDir, cfg); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		i18n.SetPreference(norm)
+		s.notifyStateChanged()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"language":          cfg.Language,
+			"resolved_language": i18n.Current(),
+		})
+	default:
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
 }
 
 func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
@@ -1452,10 +1514,13 @@ func (s *Server) handlePendingDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pol, _ := policy.LoadFrom(s.homeDir)
+	rawCfg, _ := config.LoadFileFrom(s.homeDir)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"session": ps,
-		"events":  events,
-		"policy":  pol,
+		"session":           ps,
+		"events":            events,
+		"policy":            pol,
+		"language":          rawCfg.Language,
+		"resolved_language": i18n.Current(),
 	})
 }
 
@@ -2153,31 +2218,45 @@ func enrichShareMCPPrompt(prompt, serverURL, apiKey string, includeAPIKey bool) 
 		return prompt
 	}
 	base := strings.TrimRight(strings.TrimSpace(serverURL), "/")
-	endpoint := "<AgentFlow 服务地址>/mcp"
+	endpoint := i18n.Pick("<AgentFlow 服务地址>/mcp", "<AgentFlow Server URL>/mcp")
 	if base != "" {
 		endpoint = base + "/mcp"
 	}
-	const tokenPlaceholder = "<你的个人 API Key (mr_pat_...)>"
-	token := tokenPlaceholder
+	const tokenPlaceholderZH = "<你的个人 API Key (mr_pat_...)>"
+	const tokenPlaceholderEN = "<Your Personal API Key (mr_pat_...)>"
+	token := i18n.Pick(tokenPlaceholderZH, tokenPlaceholderEN)
 	if includeAPIKey && strings.TrimSpace(apiKey) != "" {
 		token = strings.TrimSpace(apiKey)
 	}
-	if strings.Contains(trimmed, "【AgentFlow MCP 调用配置】") || strings.Contains(trimmed, "【AgentReporter MCP 调用配置】") {
+	if strings.Contains(trimmed, "【AgentFlow MCP 调用配置】") ||
+		strings.Contains(trimmed, "【AgentReporter MCP 调用配置】") ||
+		strings.Contains(trimmed, "[AgentFlow MCP Configuration]") {
 		out := strings.ReplaceAll(trimmed, "<AgentFlow 服务地址>/mcp", endpoint)
 		out = strings.ReplaceAll(out, "<AgentReporter 服务地址>/mcp", endpoint)
+		out = strings.ReplaceAll(out, "<AgentFlow Server URL>/mcp", endpoint)
 		if base != "" {
 			out = strings.ReplaceAll(out, "<AgentFlow 服务地址>", base)
 			out = strings.ReplaceAll(out, "<AgentReporter 服务地址>", base)
+			out = strings.ReplaceAll(out, "<AgentFlow Server URL>", base)
 		}
-		out = strings.ReplaceAll(out, tokenPlaceholder, token)
+		out = strings.ReplaceAll(out, tokenPlaceholderZH, token)
+		out = strings.ReplaceAll(out, tokenPlaceholderEN, token)
 		return out
 	}
-	header := strings.Join([]string{
-		"【AgentFlow MCP 调用配置】",
-		"- MCP 地址（Streamable HTTP）：" + endpoint,
-		"- 认证请求头：Authorization: Bearer " + token,
-		"- 调用方式：优先使用已配置的 agent-flow MCP 工具；若未配置，请直接向上述 MCP 地址发送 POST 请求（JSON-RPC 2.0 tools/call，携带 Authorization: Bearer " + token + " 与 Content-Type: application/json），或在 MCP 配置中添加该 serverUrl 与认证头。",
-	}, "\n")
+	header := i18n.Pick(
+		strings.Join([]string{
+			"【AgentFlow MCP 调用配置】",
+			"- MCP 地址（Streamable HTTP）：" + endpoint,
+			"- 认证请求头：Authorization: Bearer " + token,
+			"- 调用方式：优先使用已配置的 agent-flow MCP 工具；若未配置，请直接向上述 MCP 地址发送 POST 请求（JSON-RPC 2.0 tools/call，携带 Authorization: Bearer " + token + " 与 Content-Type: application/json），或在 MCP 配置中添加该 serverUrl 与认证头。",
+		}, "\n"),
+		strings.Join([]string{
+			"[AgentFlow MCP Configuration]",
+			"- MCP Endpoint (Streamable HTTP): " + endpoint,
+			"- Authorization Header: Authorization: Bearer " + token,
+			"- Usage: Prefer your configured agent-flow MCP tools. Otherwise send a POST request to the MCP endpoint above (JSON-RPC 2.0 tools/call with Authorization: Bearer " + token + " and Content-Type: application/json), or add that serverUrl and auth header to your MCP config.",
+		}, "\n"),
+	)
 	return header + "\n\n" + trimmed
 }
 
@@ -2759,16 +2838,17 @@ func normalizeServerURL(raw string) (string, error) {
 	if trimmed == "" {
 		return "", nil
 	}
+	invalidErr := errors.New(i18n.Pick("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）", "Invalid server URL. Please start with http:// or https:// (e.g. http://10.226.20.229:8787)."))
 	if strings.ContainsAny(trimmed, " \t\r\n") {
-		return "", errors.New("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）")
+		return "", invalidErr
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return "", errors.New("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）")
+		return "", invalidErr
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	if (scheme != "http" && scheme != "https") || strings.TrimSpace(u.Host) == "" {
-		return "", errors.New("服务地址格式无效，请以 http:// 或 https:// 开头（例如 http://10.226.20.229:8787）")
+		return "", invalidErr
 	}
 	return strings.TrimRight(trimmed, "/"), nil
 }
@@ -2804,6 +2884,8 @@ func (s *Server) handleAuthLoginStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if prevServerURL != "" && serverURL != prevServerURL {
+		rawCfg, _ := config.LoadFileFrom(s.homeDir)
+		existing.Language = rawCfg.Language
 		existing.ServerURL = serverURL
 		existing.APIKey = ""
 		existing.Org = ""
@@ -2820,7 +2902,7 @@ func (s *Server) handleAuthLoginStart(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.loginBusy {
 		s.mu.Unlock()
-		writeError(w, http.StatusConflict, "已有授权登录正在进行中，请在浏览器完成授权")
+		writeError(w, http.StatusConflict, i18n.Pick("已有授权登录正在进行中，请在浏览器完成授权", "A sign-in flow is already in progress. Please complete authorization in your browser."))
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -2910,6 +2992,8 @@ func (s *Server) wasRecentlyAuthenticated(serverURL string, within time.Duration
 
 func (s *Server) completeAuthConfig(res authcli.Result) ([]string, error) {
 	s.cancelPendingLogin()
+	rawCfg, _ := config.LoadFileFrom(s.homeDir)
+	res.Config.Language = rawCfg.Language
 	if err := config.Save(s.homeDir, res.Config); err != nil {
 		return nil, err
 	}
@@ -2953,9 +3037,11 @@ func (s *Server) completeAuthConfig(res authcli.Result) ([]string, error) {
 func (s *Server) redeemAuthCode(ctx context.Context, rawCode, rawServerURL string) (map[string]any, int, error) {
 	code := strings.TrimSpace(rawCode)
 	if code == "" {
-		return nil, http.StatusBadRequest, errors.New("请输入网页授权码")
+		return nil, http.StatusBadRequest, errors.New(i18n.Pick("请输入网页授权码", "Please enter the web authorization code."))
 	}
 	existing, _ := config.LoadFrom(s.homeDir)
+	rawCfg, _ := config.LoadFileFrom(s.homeDir)
+	existing.Language = rawCfg.Language
 	serverURL := strings.TrimRight(strings.TrimSpace(existing.ServerURL), "/")
 	if strings.TrimSpace(rawServerURL) != "" {
 		normalized, err := normalizeServerURL(rawServerURL)
@@ -3092,6 +3178,9 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := config.LoadFrom(s.homeDir)
+	rawCfg, _ := config.LoadFileFrom(s.homeDir)
+	cfg.Language = rawCfg.Language
+	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	prevServerURL := strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 
 	if body.ResetDefault {
@@ -3099,7 +3188,7 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	} else if body.ServerURL != nil {
 		rawURL := strings.TrimSpace(*body.ServerURL)
 		if rawURL == "" {
-			writeError(w, http.StatusBadRequest, "请输入远端服务地址")
+			writeError(w, http.StatusBadRequest, i18n.Pick("请输入远端服务地址", "Please enter a remote server URL."))
 			return
 		}
 		normalized, err := normalizeServerURL(rawURL)
@@ -3161,7 +3250,7 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	if healthErr != nil {
 		healthErrStr = healthErr.Error()
 	} else if !serverReachable {
-		healthErrStr = "服务端健康检查未就绪"
+		healthErrStr = i18n.Pick("服务端健康检查未就绪", "server health check not ready")
 	}
 
 	connected, _, authErrStr := s.checkRemoteAuthStatus(r.Context(), cfg, true)
@@ -3185,6 +3274,8 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := config.LoadFrom(s.homeDir)
+	rawCfg, _ := config.LoadFileFrom(s.homeDir)
+	cfg.Language = rawCfg.Language
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	if cfg.ServerURL == "" {
 		cfg.ServerURL = config.DefaultServerURL
@@ -3417,7 +3508,7 @@ func (s *Server) handleHooksInstall(w http.ResponseWriter, r *http.Request) {
 	results, err := installer.Install(opts)
 	if err != nil {
 		status := http.StatusInternalServerError
-		if strings.Contains(err.Error(), "未检测到") || (len(results) > 0 && results[len(results)-1].Status == "not_detected") {
+		if errors.Is(err, installer.ErrTargetNotDetected) || (len(results) > 0 && results[len(results)-1].Status == "not_detected") {
 			status = http.StatusBadRequest
 		}
 		writeError(w, status, err.Error())
@@ -3576,7 +3667,7 @@ func (s *Server) handleAgentsConfig(w http.ResponseWriter, r *http.Request) {
 
 	targets, err := installer.ParseTargets(body.Target)
 	if err != nil || len(targets) != 1 || strings.EqualFold(strings.TrimSpace(body.Target), "all") {
-		writeError(w, http.StatusBadRequest, "请指定单个有效的 AI 工具 target")
+		writeError(w, http.StatusBadRequest, i18n.Pick("请指定单个有效的 AI 工具 target", "Please specify a single valid AI tool target."))
 		return
 	}
 	target := targets[0]
@@ -3923,6 +4014,7 @@ type RunDesktopOptions struct {
 	InitialDeepLink string
 	OpenBrowser     func(string) error
 	Out             io.Writer
+	Language        string
 }
 
 // RunDesktop initializes frontend policy, starts the local HTTP/SSE server, and runs
@@ -3990,6 +4082,7 @@ func RunDesktop(ctx context.Context, opts RunDesktopOptions) error {
 		Version:     desiredVersion,
 		OpenBrowser: opts.OpenBrowser,
 		OnQuit:      cancelRun,
+		Language:    opts.Language,
 	})
 	if err != nil {
 		return err
@@ -4375,12 +4468,12 @@ func ExecuteFlushCommand(args []string, stdout, stderr io.Writer, deps CLIDeps) 
 
 	cfg, err := config.LoadFrom(deps.HomeDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "load config failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("加载配置失败: %v\n", "load config failed: %v\n"), err)
 		return 1
 	}
 	q, err := queue.New(deps.HomeDir)
 	if err != nil {
-		fmt.Fprintf(stderr, "open queue failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("打开队列失败: %v\n", "open queue failed: %v\n"), err)
 		return 1
 	}
 
@@ -4391,18 +4484,18 @@ func ExecuteFlushCommand(args []string, stdout, stderr io.Writer, deps CLIDeps) 
 	res, err := uploader.FlushQueue(ctx, q, client)
 	if err != nil {
 		if errors.Is(err, uploader.ErrNoServerURL) {
-			fmt.Fprintf(stderr, "flush skipped: %v (run 'agent-flow init --server <url>' first)\n", err)
+			fmt.Fprintf(stderr, i18n.Pick("跳过上报: %v（请先运行 'agent-flow init --server <url>'）\n", "flush skipped: %v (run 'agent-flow init --server <url>' first)\n"), err)
 			return 1
 		}
-		fmt.Fprintf(stderr, "flush error (sent=%d, remaining=%d): %v\n", res.Sent, res.Remaining, err)
+		fmt.Fprintf(stderr, i18n.Pick("队列上报失败 (sent=%d, remaining=%d): %v\n", "flush error (sent=%d, remaining=%d): %v\n"), res.Sent, res.Remaining, err)
 		return 1
 	}
 
 	if res.LockedByOther {
-		fmt.Fprintln(stdout, "flush already in progress")
+		fmt.Fprintln(stdout, i18n.Pick("已有上报进程正在运行", "flush already in progress"))
 		return 0
 	}
-	fmt.Fprintf(stdout, "flushed %d event(s), %d remaining\n", res.Sent, res.Remaining)
+	fmt.Fprintf(stdout, i18n.Pick("已上报 %d 条事件，剩余 %d 条\n", "flushed %d event(s), %d remaining\n"), res.Sent, res.Remaining)
 	return 0
 }
 
@@ -4415,11 +4508,11 @@ func ExecutePromptSessionCommand(args []string, stderr io.Writer, deps CLIDeps) 
 		return 1
 	}
 	if strings.TrimSpace(*sessionKey) == "" {
-		fmt.Fprintln(stderr, "error: --session-key is required")
+		fmt.Fprintln(stderr, i18n.Pick("错误: 必须提供 --session-key", "error: --session-key is required"))
 		return 1
 	}
 	if err := RunPromptSession(context.Background(), deps.HomeDir, *sessionKey); err != nil {
-		fmt.Fprintf(stderr, "prompt-session failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("会话确认弹窗失败: %v\n", "prompt-session failed: %v\n"), err)
 		return 1
 	}
 	return 0
@@ -4440,21 +4533,21 @@ func ExecuteInstallCommand(args []string, stdout, stderr io.Writer, deps CLIDeps
 
 	targets, err := installer.ParseTargets(*targetsFlag)
 	if err != nil {
-		fmt.Fprintf(stderr, "invalid targets: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("无效的工具目标: %v\n", "invalid targets: %v\n"), err)
 		return 1
 	}
 	binPath := strings.TrimSpace(*binaryFlag)
 	if binPath == "" {
 		binPath, err = os.Executable()
 		if err != nil {
-			fmt.Fprintf(stderr, "resolve executable path failed: %v\n", err)
+			fmt.Fprintf(stderr, i18n.Pick("解析可执行文件路径失败: %v\n", "resolve executable path failed: %v\n"), err)
 			return 1
 		}
 	}
 
 	homeDir, err := resolveCLIUserHome(deps.UserHome)
 	if err != nil {
-		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("解析用户主目录失败: %v\n", "resolve home dir failed: %v\n"), err)
 		return 1
 	}
 
@@ -4474,7 +4567,7 @@ func ExecuteInstallCommand(args []string, stdout, stderr io.Writer, deps CLIDeps
 		EnableDiscovery: shouldEnableSystemDiscovery(homeDir),
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "install failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("安装 hooks 失败: %v\n", "install failed: %v\n"), err)
 		return 1
 	}
 	for _, r := range results {
@@ -4501,12 +4594,12 @@ func ExecuteUninstallCommand(args []string, stdout, stderr io.Writer, deps CLIDe
 
 	targets, err := installer.ParseTargets(*targetsFlag)
 	if err != nil {
-		fmt.Fprintf(stderr, "invalid targets: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("无效的工具目标: %v\n", "invalid targets: %v\n"), err)
 		return 1
 	}
 	homeDir, err := resolveCLIUserHome(deps.UserHome)
 	if err != nil {
-		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("解析用户主目录失败: %v\n", "resolve home dir failed: %v\n"), err)
 		return 1
 	}
 
@@ -4519,7 +4612,7 @@ func ExecuteUninstallCommand(args []string, stdout, stderr io.Writer, deps CLIDe
 		EnableDiscovery: shouldEnableSystemDiscovery(homeDir),
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "uninstall failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("卸载 hooks 失败: %v\n", "uninstall failed: %v\n"), err)
 		return 1
 	}
 	for _, r := range results {
@@ -4539,12 +4632,12 @@ func ExecuteDoctorCommand(args []string, stdout, stderr io.Writer, deps CLIDeps)
 
 	targets, err := installer.ParseTargets(*targetsFlag)
 	if err != nil {
-		fmt.Fprintf(stderr, "invalid targets: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("无效的工具目标: %v\n", "invalid targets: %v\n"), err)
 		return 1
 	}
 	homeDir, err := resolveCLIUserHome(deps.UserHome)
 	if err != nil {
-		fmt.Fprintf(stderr, "resolve home dir failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("解析用户主目录失败: %v\n", "resolve home dir failed: %v\n"), err)
 		return 1
 	}
 
@@ -4573,7 +4666,7 @@ func ExecuteDoctorCommand(args []string, stdout, stderr io.Writer, deps CLIDeps)
 		EnableDiscovery: shouldEnableSystemDiscovery(homeDir),
 	})
 	if err != nil {
-		fmt.Fprintf(stderr, "doctor failed: %v\n", err)
+		fmt.Fprintf(stderr, i18n.Pick("自检失败: %v\n", "doctor failed: %v\n"), err)
 		return 1
 	}
 	for _, item := range items {

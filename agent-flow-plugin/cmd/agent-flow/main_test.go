@@ -393,3 +393,33 @@ func TestCLIHookPolicyGovernanceAndSelectiveSync(t *testing.T) {
 		t.Fatalf("expected ONLY claude-code:hist-1 uploaded, got %+v", uploaded)
 	}
 }
+
+func TestCLIHelpAndLangFlagBilingual(t *testing.T) {
+	deps := appDeps{
+		homeDir:  t.TempDir(),
+		userHome: t.TempDir(),
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"--lang", "en", "help"}, bytes.NewReader(nil), &out, &errBuf, deps); code != 0 || !strings.Contains(out.String(), "Usage: agent-flow") {
+		t.Fatalf("expected English usage with --lang en help, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"help", "--lang=zh-CN"}, bytes.NewReader(nil), &out, &errBuf, deps); code != 0 || !strings.Contains(out.String(), "用法: agent-flow") {
+		t.Fatalf("expected Chinese usage with help --lang=zh-CN, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"doctor", "--lang", "en", "--targets", "claude-code"}, bytes.NewReader(nil), &out, &errBuf, deps); code != 0 || !strings.Contains(out.String(), "config file not found") {
+		t.Fatalf("expected English doctor output with post-subcommand --lang en, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"--lang", "fr", "help"}, bytes.NewReader(nil), &out, &errBuf, deps); code == 0 {
+		t.Fatalf("expected non-zero exit for invalid --lang fr, out=%q err=%q", out.String(), errBuf.String())
+	}
+}

@@ -18,11 +18,13 @@ func TestSaveLoadAndEnvOverrides(t *testing.T) {
 	t.Setenv(EnvEmployeeName, "")
 	t.Setenv(EnvEmployeeEmail, "")
 	t.Setenv(EnvDepartment, "")
+	t.Setenv(EnvLanguage, "")
 
 	cfg := Config{
 		ServerURL: "http://localhost:3100/",
 		APIKey:    "secret-token",
 		Org:       "geekcloud",
+		Language:  "en",
 		Employee: model.Employee{
 			ID:         "emp-1",
 			Name:       "Alice",
@@ -41,7 +43,7 @@ func TestSaveLoadAndEnvOverrides(t *testing.T) {
 	if loaded.ServerURL != "http://localhost:3100" {
 		t.Fatalf("ServerURL=%q, want trimmed URL", loaded.ServerURL)
 	}
-	if loaded.APIKey != "secret-token" || loaded.Org != "geekcloud" || loaded.Employee.ID != "emp-1" {
+	if loaded.APIKey != "secret-token" || loaded.Org != "geekcloud" || loaded.Employee.ID != "emp-1" || loaded.Language != "en" {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
 
@@ -59,6 +61,7 @@ func TestSaveLoadAndEnvOverrides(t *testing.T) {
 	t.Setenv(EnvEmployeeID, "emp-env")
 	t.Setenv(EnvEmployeeName, "Bob")
 	t.Setenv(EnvDepartment, "Platform")
+	t.Setenv(EnvLanguage, "zh-CN")
 
 	overridden, err := Load()
 	if err != nil {
@@ -69,8 +72,17 @@ func TestSaveLoadAndEnvOverrides(t *testing.T) {
 		overridden.Org != "starfleet" ||
 		overridden.Employee.ID != "emp-env" ||
 		overridden.Employee.Name != "Bob" ||
-		overridden.Employee.Department != "Platform" {
+		overridden.Employee.Department != "Platform" ||
+		overridden.Language != "zh-CN" {
 		t.Fatalf("unexpected overridden config: %+v", overridden)
+	}
+
+	rawLoaded, err := LoadFileFrom(home)
+	if err != nil {
+		t.Fatalf("LoadFileFrom failed: %v", err)
+	}
+	if rawLoaded.Language != "en" {
+		t.Fatalf("LoadFileFrom Language=%q, want en", rawLoaded.Language)
 	}
 
 	emptyHome := t.TempDir()

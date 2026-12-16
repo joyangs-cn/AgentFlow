@@ -1,5 +1,7 @@
 # Claude Code Adapter (`model-reporter`)
 
+**English** | [简体中文](./README.zh-CN.md)
+
 Native Claude Code plugin bundle and hook configuration for **AgentFlow**.
 
 ## Included Files

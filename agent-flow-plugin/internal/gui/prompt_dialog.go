@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/model"
 	"modelreporter/agent-flow/internal/policy"
 	"modelreporter/agent-flow/internal/queue"
@@ -115,12 +116,12 @@ func resolveDialogPrompt(ps policy.PendingSession) string {
 			return t
 		}
 	}
-	return "（无提示词预览内容）"
+	return i18n.Pick("（无提示词预览内容）", "(No prompt preview available)")
 }
 
 func formatDialogProject(ps policy.PendingSession) string {
 	if !isBoundDialogProject(ps) {
-		return "未绑定目录（临时会话）"
+		return i18n.Pick("未绑定目录（临时会话）", "Unbound Folder (Temporary Session)")
 	}
 	name := strings.TrimSpace(ps.ProjectName)
 	if name == "" && strings.TrimSpace(ps.WorkspacePath) != "" {
@@ -130,7 +131,7 @@ func formatDialogProject(ps policy.PendingSession) string {
 		name = strings.TrimSpace(ps.ProjectKey)
 	}
 	if name == "" {
-		name = "未命名项目"
+		name = i18n.Pick("未命名项目", "Untitled Project")
 	}
 	if ps.WorkspacePath != "" {
 		return fmt.Sprintf("%s (%s)", name, ps.WorkspacePath)
@@ -143,37 +144,47 @@ func runDarwinDialog(ctx context.Context, ps policy.PendingSession, pol policy.P
 	projectStr := formatDialogProject(ps)
 	bound := isBoundDialogProject(ps)
 
-	primaryBtn := "同步并允许本项目"
-	secondaryBtn := "仅同步本次"
+	laterBtn := i18n.Pick("稍后决定", "Later")
+	denyBtn := i18n.Pick("忽略此项目", "Ignore Project")
+	allowProjectBtn := i18n.Pick("同步并允许本项目", "Sync & Allow Project")
+	allowOnceBtn := i18n.Pick("仅同步本次", "Sync Once")
+
+	primaryBtn := allowProjectBtn
+	secondaryBtn := allowOnceBtn
 	if !bound || !pol.DefaultAllowProjectBox {
-		primaryBtn = "仅同步本次"
-		secondaryBtn = "同步并允许本项目"
+		primaryBtn = allowOnceBtn
+		secondaryBtn = allowProjectBtn
 	}
 
-	msg := fmt.Sprintf("AI 工具：%s\\n项目目录：%s\\n\\n提示词预览（已脱敏）：\\n%s",
+	msg := fmt.Sprintf(
+		i18n.Pick(
+			"AI 工具：%s\\n项目目录：%s\\n\\n提示词预览（已脱敏）：\\n%s",
+			"AI Tool: %s\\nProject Directory: %s\\n\\nPrompt Preview (Redacted):\\n%s",
+		),
 		escapeAppleScript(string(ps.AgentType)),
 		escapeAppleScript(projectStr),
 		escapeAppleScript(promptText),
 	)
 
+	title := i18n.Pick("AgentFlow · 会话同步确认", "AgentFlow · Session Sync Consent")
 	script := fmt.Sprintf(`activate
-set choiceResult to button returned of (display dialog %q with title "AgentFlow · 会话同步确认" buttons {"稍后决定", "忽略此项目", %q, %q} default button %q cancel button "稍后决定")
+set choiceResult to button returned of (display dialog %q with title %q buttons {%q, %q, %q, %q} default button %q cancel button %q)
 return choiceResult
-`, msg, secondaryBtn, primaryBtn, primaryBtn)
+`, msg, title, laterBtn, denyBtn, secondaryBtn, primaryBtn, primaryBtn, laterBtn)
 
 	cmd := exec.CommandContext(ctx, "osascript", "-e", script)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		// User clicked Cancel / "稍后决定" or closed dialog.
+		// User clicked Cancel / "Later" or closed dialog.
 		return choiceLater, nil
 	}
 	switch strings.TrimSpace(out.String()) {
-	case "同步并允许本项目":
+	case allowProjectBtn:
 		return choiceAllowProject, nil
-	case "仅同步本次":
+	case allowOnceBtn:
 		return choiceAllowOnce, nil
-	case "忽略此项目":
+	case denyBtn:
 		return choiceDenyProject, nil
 	default:
 		return choiceLater, nil
@@ -193,20 +204,27 @@ func runWindowsDialog(ctx context.Context, ps policy.PendingSession, pol policy.
 	projectStr := formatDialogProject(ps)
 	bound := isBoundDialogProject(ps)
 	defaultChecked := "$true"
-	cbLabel := "默认允许当前项目（文件夹）的所有会话自动同步"
+	cbLabel := i18n.Pick("默认允许当前项目（文件夹）的所有会话自动同步", "Always allow auto-sync for all sessions in this project folder")
 	if !bound {
 		defaultChecked = "$false"
-		cbLabel = "默认允许所有「未绑定项目目录」的临时会话自动同步"
+		cbLabel = i18n.Pick("默认允许所有「未绑定项目目录」的临时会话自动同步", "Always allow auto-sync for temporary sessions without a folder")
 	} else if !pol.DefaultAllowProjectBox {
 		defaultChecked = "$false"
 	}
+
+	formTitle := i18n.Pick("AgentFlow · 会话同步确认", "AgentFlow · Session Sync Consent")
+	lblFormat := i18n.Pick("AI 工具: %s`n项目目录: %s", "Agent: %s`nProject: %s")
+	btnAllowText := i18n.Pick("同步会话", "Sync")
+	btnSkipText := i18n.Pick("本次跳过", "Skip Once")
+	btnDenyText := i18n.Pick("忽略项目", "Ignore")
+	btnLaterText := i18n.Pick("稍后", "Later")
 
 	psScript := fmt.Sprintf(`
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'AgentFlow · 会话同步确认'
+$form.Text = %s
 $form.Size = New-Object System.Drawing.Size(380, 255)
 $form.StartPosition = 'Manual'
 $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -218,7 +236,7 @@ $form.MaximizeBox = $false
 $lbl = New-Object System.Windows.Forms.Label
 $lbl.Location = New-Object System.Drawing.Point(12, 10)
 $lbl.Size = New-Object System.Drawing.Size(344, 34)
-$lbl.Text = "AI 工具: %s`+"`n"+`项目目录: %s"
+$lbl.Text = "`+lblFormat+`"
 $form.Controls.Add($lbl)
 
 $txt = New-Object System.Windows.Forms.TextBox
@@ -239,28 +257,28 @@ $form.Controls.Add($cb)
 
 $script:res = 'later'
 $btnAllow = New-Object System.Windows.Forms.Button
-$btnAllow.Text = '同步会话'
+$btnAllow.Text = %s
 $btnAllow.Location = New-Object System.Drawing.Point(12, 168)
 $btnAllow.Size = New-Object System.Drawing.Size(82, 30)
 $btnAllow.Add_Click({ $script:res = if ($cb.Checked) { 'allow_project' } else { 'allow_once' }; $form.Close() })
 $form.Controls.Add($btnAllow)
 
 $btnSkip = New-Object System.Windows.Forms.Button
-$btnSkip.Text = '本次跳过'
+$btnSkip.Text = %s
 $btnSkip.Location = New-Object System.Drawing.Point(100, 168)
 $btnSkip.Size = New-Object System.Drawing.Size(82, 30)
 $btnSkip.Add_Click({ $script:res = 'skip_once'; $form.Close() })
 $form.Controls.Add($btnSkip)
 
 $btnDeny = New-Object System.Windows.Forms.Button
-$btnDeny.Text = '忽略项目'
+$btnDeny.Text = %s
 $btnDeny.Location = New-Object System.Drawing.Point(188, 168)
 $btnDeny.Size = New-Object System.Drawing.Size(82, 30)
 $btnDeny.Add_Click({ $script:res = 'deny_project'; $form.Close() })
 $form.Controls.Add($btnDeny)
 
 $btnLater = New-Object System.Windows.Forms.Button
-$btnLater.Text = '稍后'
+$btnLater.Text = %s
 $btnLater.Location = New-Object System.Drawing.Point(276, 168)
 $btnLater.Size = New-Object System.Drawing.Size(80, 30)
 $btnLater.Add_Click({ $script:res = 'later'; $form.Close() })
@@ -271,11 +289,16 @@ $form.Add_Shown({ $form.Activate() })
 [void]$form.ShowDialog()
 Write-Output $script:res
 `,
+		quotePowerShellSingle(formTitle),
 		escapePowerShell(string(ps.AgentType)),
 		escapePowerShell(projectStr),
 		quotePowerShellSingle(promptText),
 		quotePowerShellSingle(cbLabel),
 		defaultChecked,
+		quotePowerShellSingle(btnAllowText),
+		quotePowerShellSingle(btnSkipText),
+		quotePowerShellSingle(btnDenyText),
+		quotePowerShellSingle(btnLaterText),
 	)
 
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", psScript)
@@ -316,17 +339,17 @@ func runLinuxDialog(ctx context.Context, ps policy.PendingSession) (dialogChoice
 		return choiceLater, nil
 	}
 	bound := isBoundDialogProject(ps)
-	okLabel := "同步并允许本项目"
+	okLabel := i18n.Pick("同步并允许本项目", "Sync & Allow Project")
 	if !bound {
-		okLabel = "仅同步本次"
+		okLabel = i18n.Pick("仅同步本次", "Sync Once")
 	}
 	msg := fmt.Sprintf("Agent: %s\nProject: %s\n\n%s",
 		ps.AgentType, formatDialogProject(ps), model.TruncateRunes(resolveDialogPrompt(ps), 180))
 	cmd := exec.CommandContext(ctx, "zenity", "--question",
-		"--title=AgentFlow · 会话同步确认",
+		"--title="+i18n.Pick("AgentFlow · 会话同步确认", "AgentFlow · Session Sync Consent"),
 		"--text="+msg,
 		"--ok-label="+okLabel,
-		"--cancel-label=稍后决定",
+		"--cancel-label="+i18n.Pick("稍后决定", "Later"),
 	)
 	if err := cmd.Run(); err == nil {
 		if bound {

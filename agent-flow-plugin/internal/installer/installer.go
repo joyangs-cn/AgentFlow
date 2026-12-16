@@ -10,7 +10,28 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
+
+// ErrTargetNotDetected indicates RequireDetected was set and no app or config dir was found.
+var ErrTargetNotDetected = errors.New("target not detected")
+
+type targetNotDetectedError struct {
+	target Target
+}
+
+func (e *targetNotDetectedError) Error() string {
+	return i18n.Pickf(
+		"未检测到 %s 的应用或配置目录，请先点击「全盘扫描检测」或「指定位置」后再连接",
+		"No application or config directory detected for %s. Please click \"Deep Scan\" or \"Specify Location\" first.",
+		e.target,
+	)
+}
+
+func (e *targetNotDetectedError) Unwrap() error {
+	return ErrTargetNotDetected
+}
 
 // Target identifies a supported AI coding agent whose hook configuration can
 // be managed by the installer.
@@ -60,6 +81,7 @@ type DoctorItem struct {
 	CustomAppPath    string
 	CustomConfigPath string
 	Installed        bool
+	BinaryMissing    bool
 	Detail           string
 }
 
@@ -147,7 +169,7 @@ func ParseTargets(raw string) ([]Target, error) {
 		}
 		t := Target(token)
 		if _, ok := findSpec(t); !ok {
-			return nil, fmt.Errorf("unknown target %q (supported: claude-code, codex, antigravity, workbuddy, cursor, all)", token)
+			return nil, fmt.Errorf(i18n.Pick("未知工具 %q（支持: claude-code, codex, antigravity, workbuddy, cursor, all）", "unknown target %q (supported: claude-code, codex, antigravity, workbuddy, cursor, all)"), token)
 		}
 		if !seen[t] {
 			seen[t] = true
@@ -156,7 +178,7 @@ func ParseTargets(raw string) ([]Target, error) {
 	}
 
 	if len(out) == 0 {
-		return nil, errors.New("no valid targets specified")
+		return nil, errors.New(i18n.Pick("未指定有效工具", "no valid targets specified"))
 	}
 	return out, nil
 }
@@ -173,7 +195,7 @@ func Install(opts Options) ([]ActionResult, error) {
 	for _, t := range targets {
 		spec, ok := findSpec(t)
 		if !ok {
-			return results, fmt.Errorf("unknown target %q", t)
+			return results, fmt.Errorf(i18n.Pick("未知工具 %q", "unknown target %q"), t)
 		}
 		res, err := installTarget(spec, homeDir, binaryPath, opts)
 		results = append(results, res)
@@ -195,7 +217,7 @@ func Uninstall(opts Options) ([]ActionResult, error) {
 	for _, t := range targets {
 		spec, ok := findSpec(t)
 		if !ok {
-			return results, fmt.Errorf("unknown target %q", t)
+			return results, fmt.Errorf(i18n.Pick("未知工具 %q", "unknown target %q"), t)
 		}
 		res, err := uninstallTarget(spec, homeDir, opts)
 		results = append(results, res)
@@ -217,7 +239,7 @@ func Doctor(opts Options) ([]DoctorItem, error) {
 	for _, t := range targets {
 		spec, ok := findSpec(t)
 		if !ok {
-			return items, fmt.Errorf("unknown target %q", t)
+			return items, fmt.Errorf(i18n.Pick("未知工具 %q", "unknown target %q"), t)
 		}
 		items = append(items, doctorTarget(spec, homeDir, opts))
 	}
@@ -230,7 +252,7 @@ func resolveBaseOptions(opts Options) (string, []Target, error) {
 		var err error
 		homeDir, err = os.UserHomeDir()
 		if err != nil {
-			return "", nil, fmt.Errorf("resolve user home dir: %w", err)
+			return "", nil, fmt.Errorf(i18n.Pick("获取用户主目录失败: %w", "resolve user home dir: %w"), err)
 		}
 	}
 
@@ -243,7 +265,7 @@ func resolveBaseOptions(opts Options) (string, []Target, error) {
 		for _, t := range targets {
 			norm := Target(strings.ToLower(strings.TrimSpace(string(t))))
 			if _, ok := findSpec(norm); !ok {
-				return "", nil, fmt.Errorf("unknown target %q", t)
+				return "", nil, fmt.Errorf(i18n.Pick("未知工具 %q", "unknown target %q"), t)
 			}
 			if !seen[norm] {
 				seen[norm] = true
@@ -294,7 +316,7 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, opts Options) (A
 	}
 
 	if opts.RequireDetected && !det.Detected {
-		err := fmt.Errorf("未检测到 %s 的应用或配置目录，请先点击「全盘扫描检测」或「指定位置」后再连接", spec.target)
+		err := &targetNotDetectedError{target: spec.target}
 		res.Status = "not_detected"
 		res.Message = err.Error()
 		return res, err
@@ -340,20 +362,20 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, opts Options) (A
 	if !changed {
 		if extraStatus != "" {
 			res.Status = extraStatus
-			res.Message = "synced secondary config hooks"
+			res.Message = i18n.Pick("已同步关联配置中的 hooks", "synced secondary config hooks")
 			return res, nil
 		}
 		res.Status = "unchanged"
-		res.Message = "already installed"
+		res.Message = i18n.Pick("已连接", "already installed")
 		return res, nil
 	}
 
 	if opts.DryRun {
 		res.Status = "dry-run"
 		if existed {
-			res.Message = fmt.Sprintf("would update %s (backup at %s.bak)", cfgPath, cfgPath)
+			res.Message = i18n.Pickf("将更新 %s（备份于 %s.bak）", "would update %s (backup at %s.bak)", cfgPath, cfgPath)
 		} else {
-			res.Message = fmt.Sprintf("would create %s", cfgPath)
+			res.Message = i18n.Pickf("将创建 %s", "would create %s", cfgPath)
 		}
 		return res, nil
 	}
@@ -368,10 +390,10 @@ func installTarget(spec targetSpec, homeDir, binaryPath string, opts Options) (A
 	res.BackupPath = backupPath
 	if existed {
 		res.Status = "updated"
-		res.Message = "merged hooks into existing config"
+		res.Message = i18n.Pick("已合并写入 hooks 到现有配置", "merged hooks into existing config")
 	} else {
 		res.Status = "installed"
-		res.Message = "created config with hooks"
+		res.Message = i18n.Pick("已创建配置并写入 hooks", "created config with hooks")
 	}
 	return res, nil
 }
@@ -472,76 +494,77 @@ func uninstallTarget(spec targetSpec, homeDir string, opts Options) (ActionResul
 	if !anyChanged {
 		res.Status = "not_installed"
 		if !anyExisted {
-			res.Message = "config file does not exist"
+			res.Message = i18n.Pick("配置文件不存在", "config file does not exist")
 		} else {
-			res.Message = "no agent-flow hooks found"
+			res.Message = i18n.Pick("未找到 agent-flow hooks 配置", "no agent-flow hooks found")
 		}
 		return res, nil
 	}
 
 	if opts.DryRun {
 		res.Status = "dry-run"
-		res.Message = fmt.Sprintf("would remove agent-flow hooks from %s (backup at %s.bak)", res.ConfigPath, res.ConfigPath)
+		res.Message = i18n.Pickf("将从 %s 移除 agent-flow hooks（备份于 %s.bak）", "would remove agent-flow hooks from %s (backup at %s.bak)", res.ConfigPath, res.ConfigPath)
 		return res, nil
 	}
 
 	res.Status = "uninstalled"
 	res.BackupPath = firstBackup
-	res.Message = "removed agent-flow hooks"
+	res.Message = i18n.Pick("已移除 agent-flow hooks", "removed agent-flow hooks")
 	return res, nil
 }
 
-func doctorSingleConfig(spec targetSpec, cfgPath string) DoctorItem {
+func doctorSingleConfig(spec targetSpec, cfgPath string) (DoctorItem, bool) {
 	item := DoctorItem{
 		Target:     spec.target,
 		ConfigPath: cfgPath,
 	}
 
 	if _, err := os.Stat(cfgPath); errors.Is(err, os.ErrNotExist) {
-		item.Detail = "config file not found"
-		return item
+		item.Detail = i18n.Pick("未找到配置文件", "config file not found")
+		return item, true
 	}
 
 	root, _, _, err := readConfigObject(cfgPath)
 	if err != nil {
 		item.Detail = err.Error()
-		return item
+		return item, false
 	}
 
 	missing, binaries, err := inspectTarget(spec, root)
 	if err != nil {
 		item.Detail = err.Error()
-		return item
+		return item, false
 	}
 
 	if len(missing) == len(spec.events) {
-		item.Detail = "agent-flow hooks not configured"
-		return item
+		item.Detail = i18n.Pick("尚未配置 agent-flow hooks", "agent-flow hooks not configured")
+		return item, false
 	}
 	if len(missing) > 0 {
-		item.Detail = fmt.Sprintf("missing hooks for events: %s", strings.Join(missing, ", "))
-		return item
+		item.Detail = i18n.Pickf("缺少以下事件的 hooks：%s", "missing hooks for events: %s", strings.Join(missing, ", "))
+		return item, false
 	}
 
 	item.Installed = true
 	if spec.layout == layoutCursor && !hasValidCursorVersion(root) {
 		item.Installed = false
-		item.Detail = "cursor hooks configured but top-level version < 1 or invalid"
-		return item
+		item.Detail = i18n.Pick("已配置 cursor hooks，但顶层 version < 1 或格式无效", "cursor hooks configured but top-level version < 1 or invalid")
+		return item, false
 	}
 
 	binSummary := strings.Join(binaries, ", ")
 	missingBins := missingBinaryPaths(binaries)
 	if len(missingBins) > 0 {
-		item.Detail = fmt.Sprintf("all %d hooks configured (warning: binary not found: %s)", len(spec.events), strings.Join(missingBins, ", "))
-		return item
+		item.BinaryMissing = true
+		item.Detail = i18n.Pickf("已配置全部 %d 个 hooks（警告：未找到可执行文件：%s）", "all %d hooks configured (warning: binary not found: %s)", len(spec.events), strings.Join(missingBins, ", "))
+		return item, false
 	}
 	if binSummary != "" {
-		item.Detail = fmt.Sprintf("all %d hooks configured (binary: %s)", len(spec.events), binSummary)
-		return item
+		item.Detail = i18n.Pickf("已配置全部 %d 个 hooks（可执行文件：%s）", "all %d hooks configured (binary: %s)", len(spec.events), binSummary)
+		return item, false
 	}
-	item.Detail = fmt.Sprintf("all %d hooks configured", len(spec.events))
-	return item
+	item.Detail = i18n.Pickf("已配置全部 %d 个 hooks", "all %d hooks configured", len(spec.events))
+	return item, false
 }
 
 func doctorTarget(spec targetSpec, homeDir string, opts Options) DoctorItem {
@@ -562,7 +585,7 @@ func doctorTarget(spec targetSpec, homeDir string, opts Options) DoctorItem {
 		return it
 	}
 
-	primary := doctorSingleConfig(spec, checkPaths[0])
+	primary, primaryNotFound := doctorSingleConfig(spec, checkPaths[0])
 	if primary.Installed {
 		return decorate(primary)
 	}
@@ -570,16 +593,16 @@ func doctorTarget(spec targetSpec, homeDir string, opts Options) DoctorItem {
 		if !pathExists(candidate) {
 			continue
 		}
-		alt := doctorSingleConfig(spec, candidate)
+		alt, _ := doctorSingleConfig(spec, candidate)
 		if alt.Installed {
 			return decorate(alt)
 		}
 	}
 	// If primary file doesn't exist yet, still surface error/detail from primary (or malformed file if found).
-	if strings.HasPrefix(primary.Detail, "config file not found") {
+	if primaryNotFound {
 		for _, candidate := range checkPaths[1:] {
 			if pathExists(candidate) {
-				alt := doctorSingleConfig(spec, candidate)
+				alt, _ := doctorSingleConfig(spec, candidate)
 				return decorate(alt)
 			}
 		}

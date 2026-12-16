@@ -1,5 +1,7 @@
 # WorkBuddy / CodeBuddy Adapter (`model-reporter`)
 
+**English** | [简体中文](./README.zh-CN.md)
+
 Native plugin bundle and hook configuration for **WorkBuddy / CodeBuddy** integration with **AgentFlow**.
 
 ## Included Files

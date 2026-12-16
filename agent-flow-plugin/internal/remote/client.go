@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 const (
@@ -686,7 +687,12 @@ func (c *Client) GetDashboardOverview(ctx context.Context, opts DashboardOvervie
 	return out, nil
 }
 
-const errUpgradeServerV010 = "当前连接的云端服务端 (v0.1.0) 尚未部署远程删除/公开外链接口，请升级部署 progress-dashboard-server 后使用"
+func errUpgradeServerV010() string {
+	return i18n.Pick(
+		"当前连接的云端服务端 (v0.1.0) 尚未部署远程删除/公开外链接口，请升级部署 progress-dashboard-server 后使用",
+		"The connected cloud server (v0.1.0) does not support remote delete or public share link endpoints yet. Please upgrade progress-dashboard-server first.",
+	)
+}
 
 func isUnknownRoute404(err error) bool {
 	var apiErr *APIError
@@ -991,7 +997,7 @@ func (c *Client) DeleteSession(ctx context.Context, sessionID string) (*DeleteSe
 	var out DeleteSessionResponse
 	if err := c.doJSON(ctx, http.MethodDelete, "/api/v1/sessions/"+url.PathEscape(sid), nil, nil, &out); err != nil {
 		if isUnknownRoute404(err) {
-			return nil, &APIError{StatusCode: http.StatusNotImplemented, Message: errUpgradeServerV010}
+			return nil, &APIError{StatusCode: http.StatusNotImplemented, Message: errUpgradeServerV010()}
 		}
 		return nil, err
 	}
@@ -1013,7 +1019,7 @@ func (c *Client) BatchDeleteSessions(ctx context.Context, sessionIDs []string) (
 	payload := map[string]any{"session_ids": cleaned}
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/batch-delete", nil, payload, &out); err != nil {
 		if isUnknownRoute404(err) {
-			return nil, &APIError{StatusCode: http.StatusNotImplemented, Message: errUpgradeServerV010}
+			return nil, &APIError{StatusCode: http.StatusNotImplemented, Message: errUpgradeServerV010()}
 		}
 		return nil, err
 	}
@@ -1151,7 +1157,7 @@ func (c *Client) CreateShareLink(ctx context.Context, req CreateShareLinkRequest
 	var raw json.RawMessage
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/shares/links", nil, req, &raw); err != nil {
 		if isUnknownRoute404(err) {
-			return nil, &APIError{StatusCode: http.StatusNotImplemented, Message: errUpgradeServerV010}
+			return nil, &APIError{StatusCode: http.StatusNotImplemented, Message: errUpgradeServerV010()}
 		}
 		return nil, err
 	}

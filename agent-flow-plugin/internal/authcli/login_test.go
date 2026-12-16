@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 func TestLoginFlowImportsAPIKeyAndIdentity(t *testing.T) {
@@ -137,5 +138,16 @@ func TestExchangeCodeImportsConfigAndDetectsConsumed(t *testing.T) {
 	_, errUsed := ExchangeCode(context.Background(), srv.URL, config.Config{}, "AF-USED-9999", nil)
 	if !errors.Is(errUsed, ErrAuthCodeConsumed) {
 		t.Fatalf("expected ErrAuthCodeConsumed, got %v", errUsed)
+	}
+
+	// Empty code error respects active language and preserves Language preference on merge.
+	restoreEN := i18n.WithLang(i18n.LangEN)
+	defer restoreEN()
+	if _, errEmpty := ExchangeCode(context.Background(), srv.URL, config.Config{}, "", nil); errEmpty == nil || !strings.Contains(errEmpty.Error(), "authorization code") {
+		t.Fatalf("expected English empty code error, got %v", errEmpty)
+	}
+	resPreserved, err := ExchangeCode(context.Background(), srv.URL, config.Config{Language: "en"}, "AF-WXYZ-2345", nil)
+	if err != nil || resPreserved.Config.Language != "en" {
+		t.Fatalf("expected Language=\"en\" preserved, got %+v err=%v", resPreserved.Config, err)
 	}
 }

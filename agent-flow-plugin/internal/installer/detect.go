@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 // TargetOverride configures discovered or user-specified paths for a single agent target.
@@ -142,7 +144,7 @@ func isInstallRootDir(dir string) bool {
 func ResolveTargetOverride(target Target, homeDir, rawAppPath, rawConfigPath string) (TargetOverride, error) {
 	spec, ok := findSpec(target)
 	if !ok {
-		return TargetOverride{}, fmt.Errorf("未知工具 %q", target)
+		return TargetOverride{}, fmt.Errorf(i18n.Pick("未知工具 %q", "unknown target %q"), target)
 	}
 
 	appInput := cleanUserInputPath(rawAppPath)
@@ -175,7 +177,7 @@ func ResolveTargetOverride(target Target, homeDir, rawAppPath, rawConfigPath str
 	if appInput != "" {
 		info, err := os.Stat(appInput)
 		if err != nil {
-			return TargetOverride{}, fmt.Errorf("应用位置不存在: %s", appInput)
+			return TargetOverride{}, fmt.Errorf(i18n.Pick("应用位置不存在: %s", "application path does not exist: %s"), appInput)
 		}
 		if info.IsDir() && !strings.HasSuffix(strings.ToLower(appInput), ".app") {
 			if exe := findMatchingBinaryInDir(target, appInput); exe != "" {
@@ -197,7 +199,7 @@ func ResolveTargetOverride(target Target, homeDir, rawAppPath, rawConfigPath str
 	}
 
 	if out.AppPath == "" && out.ConfigPath == "" {
-		return TargetOverride{}, fmt.Errorf("请至少指定应用位置或配置位置")
+		return TargetOverride{}, fmt.Errorf("%s", i18n.Pick("请至少指定应用位置或配置位置", "please specify at least an application path or a config path"))
 	}
 	return out, nil
 }
@@ -216,7 +218,7 @@ func normalizeCustomConfigPath(spec targetSpec, input string) (string, error) {
 	if err == nil {
 		if !info.IsDir() {
 			if strings.ToLower(filepath.Ext(input)) != ".json" {
-				return "", fmt.Errorf("配置文件需为 JSON 文件: %s", input)
+				return "", fmt.Errorf(i18n.Pick("配置文件需为 JSON 文件: %s", "config file must be a JSON file: %s"), input)
 			}
 			return input, nil
 		}
@@ -232,9 +234,9 @@ func normalizeCustomConfigPath(spec targetSpec, input string) (string, error) {
 		if spec.target == TargetAntigravity && strings.EqualFold(filepath.Base(parent), "config") && isDir(filepath.Dir(parent)) {
 			return input, nil
 		}
-		return "", fmt.Errorf("配置目录不存在: %s", parent)
+		return "", fmt.Errorf(i18n.Pick("配置目录不存在: %s", "config directory does not exist: %s"), parent)
 	}
-	return "", fmt.Errorf("配置路径不存在: %s", input)
+	return "", fmt.Errorf(i18n.Pick("配置路径不存在: %s", "config path does not exist: %s"), input)
 }
 
 func resolveConfigFileInsideDir(spec targetSpec, dir string) string {
@@ -467,17 +469,17 @@ func resolveWorkBuddyConfigPaths(homeDir string, opts Options, customCfg, appPat
 	var variant string
 	switch {
 	case customCfg != "" && isWorkBuddyIntlConfigPath(customCfg):
-		variant = "国际版 (自定义)"
+		variant = i18n.Pick("国际版 (自定义)", "International (Custom)")
 	case intlActive && domActive:
-		variant = "国际版 + 国内版"
+		variant = i18n.Pick("国际版 + 国内版", "International + Domestic")
 	case intlActive || appIsIntl:
-		variant = "国际版"
+		variant = i18n.Pick("国际版", "International")
 	case domActive && cbActive:
-		variant = "国内版 + CodeBuddy"
+		variant = i18n.Pick("国内版 + CodeBuddy", "Domestic + CodeBuddy")
 	case !domActive && cbActive:
 		variant = "CodeBuddy"
 	case domActive:
-		variant = "国内版"
+		variant = i18n.Pick("国内版", "Domestic")
 	}
 
 	return out, variant, envUsed

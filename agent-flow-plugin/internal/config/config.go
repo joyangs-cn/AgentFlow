@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/model"
 )
 
@@ -20,6 +21,7 @@ const (
 	EnvEmployeeName   = "MODEL_REPORTER_EMPLOYEE_NAME"
 	EnvEmployeeEmail  = "MODEL_REPORTER_EMPLOYEE_EMAIL"
 	EnvDepartment     = "MODEL_REPORTER_DEPARTMENT"
+	EnvLanguage       = "MODEL_REPORTER_LANG"
 	defaultDirName    = ".model-reporter"
 	configFileName    = "config.json"
 	queueDirName      = "queue"
@@ -33,6 +35,7 @@ type Config struct {
 	APIKey        string         `json:"api_key,omitempty"`
 	Org           string         `json:"org,omitempty"`
 	InitialSyncAt string         `json:"initial_sync_at,omitempty"`
+	Language      string         `json:"language,omitempty"`
 	Employee      model.Employee `json:"employee"`
 }
 
@@ -102,7 +105,8 @@ func Load() (Config, error) {
 }
 
 // LoadFrom reads config.json from homeDir (or default HomeDir if empty) and applies env overrides.
-func LoadFrom(homeDir string) (Config, error) {
+// LoadFileFrom reads config.json inside homeDir without applying environment overrides.
+func LoadFileFrom(homeDir string) (Config, error) {
 	var cfg Config
 	path, err := ConfigPath(homeDir)
 	if err != nil {
@@ -129,6 +133,24 @@ func LoadFrom(homeDir string) (Config, error) {
 		}
 	}
 
+	if norm, ok := i18n.ParsePreference(cfg.Language); ok {
+		cfg.Language = norm
+	} else {
+		cfg.Language = ""
+	}
+	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	if cfg.ServerURL == "" {
+		cfg.ServerURL = DefaultServerURL
+	}
+	return cfg, nil
+}
+
+// LoadFrom reads config.json inside homeDir (or default HomeDir if empty) and applies env overrides.
+func LoadFrom(homeDir string) (Config, error) {
+	cfg, err := LoadFileFrom(homeDir)
+	if err != nil {
+		return cfg, err
+	}
 	applyEnvOverrides(&cfg)
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
 	if cfg.ServerURL == "" {
@@ -147,6 +169,9 @@ func Save(homeDir string, cfg Config) error {
 		return err
 	}
 	cfg.ServerURL = strings.TrimRight(strings.TrimSpace(cfg.ServerURL), "/")
+	if norm, ok := i18n.ParsePreference(cfg.Language); ok {
+		cfg.Language = norm
+	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
@@ -181,5 +206,10 @@ func applyEnvOverrides(cfg *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv(EnvDepartment)); v != "" {
 		cfg.Employee.Department = v
+	}
+	if v := strings.TrimSpace(os.Getenv(EnvLanguage)); v != "" {
+		if norm := i18n.Normalize(v); norm != "" {
+			cfg.Language = norm
+		}
 	}
 }

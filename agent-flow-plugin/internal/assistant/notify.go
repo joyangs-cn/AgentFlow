@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 var notifyDesktopFunc = defaultNotifyDesktop
@@ -20,7 +22,7 @@ func NotifyDesktop(title, subtitle, body string) {
 func defaultNotifyDesktop(title, subtitle, body string) {
 	t := strings.TrimSpace(title)
 	if t == "" {
-		t = "AgentFlow AI 助手"
+		t = i18n.Pick("AgentFlow AI 助手", "AgentFlow AI Assistant")
 	}
 	sub := strings.TrimSpace(subtitle)
 	msg := strings.TrimSpace(body)

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { generateSessionToken, hashPassword, hashSessionToken, verifyPassword } from './auth.js';
 import { estimateCostUsd } from './config.js';
+import { getCurrentLang, tr } from './i18n.js';
 import {
   VALID_ROLES,
   buildScopeClause,
@@ -16,13 +17,18 @@ import {
 } from './rbac.js';
 
 export const SHARE_STAGES = {
-  product: { key: 'product', label: '产品规划', next: 'design' },
-  design: { key: 'design', label: '设计出图', next: 'dev' },
-  dev: { key: 'dev', label: '开发实现', next: 'qa' },
-  qa: { key: 'qa', label: '测试验收', next: 'ops' },
-  ops: { key: 'ops', label: '发布运维', next: 'general' },
-  general: { key: 'general', label: '通用协作', next: 'general' }
+  product: { key: 'product', label: '产品规划', label_en: 'Product Planning', next: 'design' },
+  design: { key: 'design', label: '设计出图', label_en: 'UI/UX Design', next: 'dev' },
+  dev: { key: 'dev', label: '开发实现', label_en: 'Implementation', next: 'qa' },
+  qa: { key: 'qa', label: '测试验收', label_en: 'QA & Acceptance', next: 'ops' },
+  ops: { key: 'ops', label: '发布运维', label_en: 'Release & Ops', next: 'general' },
+  general: { key: 'general', label: '通用协作', label_en: 'General Collaboration', next: 'general' }
 };
+
+export function getShareStageLabel(stageKey, lang = getCurrentLang()) {
+  const meta = SHARE_STAGES[stageKey] || SHARE_STAGES.general;
+  return lang === 'en' && meta.label_en ? meta.label_en : meta.label;
+}
 
 function normalizeShareStage(raw) {
   const key = String(raw || '').trim().toLowerCase();
@@ -428,7 +434,7 @@ function deriveSessionTitle(rows, sessionId = '') {
     }
   }
   const sid = String(sessionId || '').trim();
-  return sid ? `会话 ${sid.slice(0, 8)}` : '未命名会话';
+  return sid ? tr(`会话 ${sid.slice(0, 8)}`, `Session ${sid.slice(0, 8)}`) : tr('未命名会话', 'Untitled Session');
 }
 
 function resolveEffectiveSessionId(sessionId, parentMap) {
@@ -2032,7 +2038,7 @@ export function openDatabase(dbPath, options = {}) {
     const sessionBucketMap = new Map();
 
     for (const r of rawEvents) {
-      const dept = r.department || '未分配部门';
+      const dept = r.department || tr('未分配部门', 'Unassigned');
       const empId = r.employee_id || '';
       const agentType = r.agent_type || 'unknown';
       const parentMap = parentMapByProj.get(r.project_key);
@@ -2055,7 +2061,7 @@ export function openDatabase(dbPath, options = {}) {
           department_id: r.department_id || '',
           enterprise_id: r.enterprise_id || '',
           employee_id: empId,
-          employee_name: r.employee_name || empId || '未知成员',
+          employee_name: r.employee_name || empId || tr('未知成员', 'Unknown Member'),
           project_key: r.project_key,
           project_name: resolveAlias(r.project_key, r.enterprise_id, r.project_name || r.project_key),
           git_branch: r.git_branch || '',
@@ -2089,7 +2095,7 @@ export function openDatabase(dbPath, options = {}) {
           department: dept,
           department_id: r.department_id || '',
           employee_id: empId,
-          employee_name: r.employee_name || empId || '未知成员',
+          employee_name: r.employee_name || empId || tr('未知成员', 'Unknown Member'),
           project_key: r.project_key,
           project_name: resolveAlias(r.project_key, r.enterprise_id, r.project_name || r.project_key),
           agent_type: agentType,
@@ -2172,7 +2178,7 @@ export function openDatabase(dbPath, options = {}) {
           parent_earliest_prompt ||
           earliest_prompt ||
           earliest_summary ||
-          `会话 ${String(rest.session_id || '').slice(0, 8)}`
+          tr(`会话 ${String(rest.session_id || '').slice(0, 8)}`, `Session ${String(rest.session_id || '').slice(0, 8)}`)
       }))
       .sort((a, b) => (b.last_activity_at || '').localeCompare(a.last_activity_at || '') || b.total_tokens - a.total_tokens);
 
@@ -2340,8 +2346,8 @@ export function openDatabase(dbPath, options = {}) {
           agent_type: row.agent_type || 'unknown',
           agents_used: new Set(),
           employee_id: row.employee_id || '',
-          employee_name: row.employee_name || row.employee_id || '未知成员',
-          department: row.department || '未分配部门',
+          employee_name: row.employee_name || row.employee_id || tr('未知成员', 'Unknown Member'),
+          department: row.department || tr('未分配部门', 'Unassigned'),
           model: row.model || '',
           total_events: 0,
           total_tokens: 0,
@@ -2626,7 +2632,7 @@ export function openDatabase(dbPath, options = {}) {
       return {
         employee_id: row.employee_id,
         employee_name: recent[0]?.employee_name || row.employee_name || row.employee_id,
-        department: recent[0]?.department || row.department || '未分组',
+        department: recent[0]?.department || row.department || tr('未分组', 'Unassigned'),
         email: recent[0]?.employee_email || row.email || '',
         total_events: Number(row.total_events || 0),
         total_sessions: Number(row.total_sessions || 0),
@@ -2819,7 +2825,7 @@ export function openDatabase(dbPath, options = {}) {
         employee_id: agg.employee_id,
         employee_name: latestRow.employee_name || agg.employee_name || agg.employee_id,
         email: latestRow.employee_email || agg.email || '',
-        department: latestRow.department || agg.department || '未分组',
+        department: latestRow.department || agg.department || tr('未分组', 'Unassigned'),
         total_events: Number(agg.total_events || 0),
         total_sessions: Number(agg.total_sessions || 0),
         projects_count: Number(agg.projects_count || 0),
@@ -3140,24 +3146,35 @@ export function openDatabase(dbPath, options = {}) {
     const id = String(requestId ?? '').trim();
     const code = String(userCode ?? '').trim().toUpperCase();
     if (!id || !code) {
-      return { ok: false, status: 'invalid', error: '缺少 request_id 或确认码' };
+      return { ok: false, status: 'invalid', error: tr('缺少 request_id 或确认码', 'Missing request_id or confirmation code') };
     }
 
     const row = db
       .prepare('SELECT request_id, user_code, status, expires_at FROM cli_auth_requests WHERE request_id = ? LIMIT 1')
       .get(id);
     if (!row) {
-      return { ok: false, status: 'not_found', error: '授权请求不存在或已失效' };
+      return { ok: false, status: 'not_found', error: tr('授权请求不存在或已失效', 'Authorization request not found or invalid') };
     }
     if (row.expires_at <= new Date().toISOString()) {
       db.prepare("UPDATE cli_auth_requests SET status = 'expired' WHERE request_id = ?").run(id);
-      return { ok: false, status: 'expired', error: '授权请求已过期，请在终端重新运行 agent-flow login' };
+      return {
+        ok: false,
+        status: 'expired',
+        error: tr(
+          '授权请求已过期，请在终端重新运行 agent-flow login',
+          'Authorization request expired; please re-run agent-flow login in your terminal'
+        )
+      };
     }
     if (row.status !== 'pending') {
-      return { ok: false, status: row.status, error: '该授权请求已被处理或消费' };
+      return { ok: false, status: row.status, error: tr('该授权请求已被处理或消费', 'This authorization request has already been processed') };
     }
     if (!safeEqualString(row.user_code.toUpperCase(), code)) {
-      return { ok: false, status: 'code_mismatch', error: '确认码不匹配，请核对终端显示的确认码' };
+      return {
+        ok: false,
+        status: 'code_mismatch',
+        error: tr('确认码不匹配，请核对终端显示的确认码', 'Confirmation code mismatch; please check the code shown in your terminal')
+      };
     }
 
     const exchangeCode = generateExchangeCode();
@@ -3169,7 +3186,7 @@ export function openDatabase(dbPath, options = {}) {
       )
       .run(JSON.stringify(payload), exchangeCodeHash, id);
     if (Number(res.changes) === 0) {
-      return { ok: false, status: 'conflict', error: '授权状态已变更，请重试' };
+      return { ok: false, status: 'conflict', error: tr('授权状态已变更，请重试', 'Authorization status changed; please retry') };
     }
     return {
       ok: true,
@@ -3492,19 +3509,24 @@ export function openDatabase(dbPath, options = {}) {
     const cleanName = String(name || '').trim();
     const cleanSlug = String(slug || '').trim().toLowerCase();
     if (!cleanName) {
-      const err = new Error('企业名称不能为空');
+      const err = new Error(tr('企业名称不能为空', 'Enterprise name cannot be empty'));
       err.statusCode = 400;
       throw err;
     }
     if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(cleanSlug)) {
-      const err = new Error('企业 slug 必须为 2-49 位小写字母、数字或连字符，且以字母或数字开头');
+      const err = new Error(
+        tr(
+          '企业 slug 必须为 2-49 位小写字母、数字或连字符，且以字母或数字开头',
+          'Enterprise slug must be 2-49 lowercase letters, digits, or hyphens, starting with a letter or digit'
+        )
+      );
       err.statusCode = 400;
       throw err;
     }
 
     const dup = db.prepare('SELECT id FROM enterprises WHERE slug = ? LIMIT 1').get(cleanSlug);
     if (dup) {
-      const err = new Error(`企业 slug 已存在: ${cleanSlug}`);
+      const err = new Error(tr(`企业 slug 已存在: ${cleanSlug}`, `Enterprise slug already exists: ${cleanSlug}`));
       err.statusCode = 409;
       throw err;
     }
@@ -3549,14 +3571,14 @@ export function openDatabase(dbPath, options = {}) {
     const entId = String(enterprise_id || '').trim();
     const ent = getEnterpriseById(entId);
     if (!ent) {
-      const err = new Error('所属企业不存在');
+      const err = new Error(tr('所属企业不存在', 'Enterprise does not exist'));
       err.statusCode = 400;
       throw err;
     }
 
     const cleanName = String(name || '').trim();
     if (!cleanName) {
-      const err = new Error('部门名称不能为空');
+      const err = new Error(tr('部门名称不能为空', 'Department name cannot be empty'));
       err.statusCode = 400;
       throw err;
     }
@@ -3565,7 +3587,12 @@ export function openDatabase(dbPath, options = {}) {
     if (cleanParentId) {
       const parent = getDepartmentById(cleanParentId);
       if (!parent || parent.enterprise_id !== entId) {
-        const err = new Error('上级部门不存在或不属于同一企业');
+        const err = new Error(
+          tr(
+            '上级部门不存在或不属于同一企业',
+            'Parent department does not exist or belongs to a different enterprise'
+          )
+        );
         err.statusCode = 400;
         throw err;
       }
@@ -3596,7 +3623,7 @@ export function openDatabase(dbPath, options = {}) {
     if (patch.name !== undefined) {
       const cleanName = String(patch.name || '').trim();
       if (!cleanName) {
-        const err = new Error('部门名称不能为空');
+        const err = new Error(tr('部门名称不能为空', 'Department name cannot be empty'));
         err.statusCode = 400;
         throw err;
       }
@@ -3613,14 +3640,19 @@ export function openDatabase(dbPath, options = {}) {
     if (patch.parent_id !== undefined) {
       const candidate = patch.parent_id ? String(patch.parent_id).trim() : null;
       if (candidate === existing.id) {
-        const err = new Error('不能将部门的上级设置为自己');
+        const err = new Error(tr('不能将部门的上级设置为自己', 'A department cannot be its own parent'));
         err.statusCode = 400;
         throw err;
       }
       if (candidate) {
         const parent = getDepartmentById(candidate);
         if (!parent || parent.enterprise_id !== existing.enterprise_id) {
-          const err = new Error('目标上级部门不存在或不属于同一企业');
+          const err = new Error(
+            tr(
+              '目标上级部门不存在或不属于同一企业',
+              'Target parent department does not exist or belongs to a different enterprise'
+            )
+          );
           err.statusCode = 400;
           throw err;
         }
@@ -3634,7 +3666,12 @@ export function openDatabase(dbPath, options = {}) {
         let cur = candidate;
         while (cur && !visited.has(cur)) {
           if (cur === existing.id) {
-            const err = new Error('不能将部门移动到自身或其子部门下');
+            const err = new Error(
+              tr(
+                '不能将部门移动到自身或其子部门下',
+                'Cannot move a department under itself or one of its sub-departments'
+              )
+            );
             err.statusCode = 400;
             throw err;
           }
@@ -3667,7 +3704,12 @@ export function openDatabase(dbPath, options = {}) {
       .prepare('SELECT COUNT(*) AS cnt FROM departments WHERE parent_id = ?')
       .get(existing.id);
     if (Number(childCnt?.cnt || 0) > 0) {
-      const err = new Error('该部门下仍存在子部门，请先删除或迁移子部门');
+      const err = new Error(
+        tr(
+          '该部门下仍存在子部门，请先删除或迁移子部门',
+          'This department still has sub-departments; delete or move them first'
+        )
+      );
       err.statusCode = 400;
       throw err;
     }
@@ -3676,7 +3718,12 @@ export function openDatabase(dbPath, options = {}) {
       .prepare('SELECT COUNT(*) AS cnt FROM admin_users WHERE department_id = ?')
       .get(existing.id);
     if (Number(memberCnt?.cnt || 0) > 0) {
-      const err = new Error('该部门下仍有成员，请先调整成员归属后再删除');
+      const err = new Error(
+        tr(
+          '该部门下仍有成员，请先调整成员归属后再删除',
+          'This department still has members; reassign them before deleting'
+        )
+      );
       err.statusCode = 400;
       throw err;
     }
@@ -3807,7 +3854,9 @@ export function openDatabase(dbPath, options = {}) {
             )
             .get(entId, cleanEmpId);
     if (dupUser) {
-      const err = new Error(`员工编号已被其他账号使用: ${cleanEmpId}`);
+      const err = new Error(
+        tr(`员工编号已被其他账号使用: ${cleanEmpId}`, `Employee ID is already in use by another account: ${cleanEmpId}`)
+      );
       err.statusCode = 409;
       throw err;
     }
@@ -3839,8 +3888,13 @@ export function openDatabase(dbPath, options = {}) {
           }
         }
         if (conflict) {
-          const otherLabel = String(hr.employee_name || hr.employee_email || '其他成员').trim();
-          const err = new Error(`员工编号 ${cleanEmpId} 已被历史员工（${otherLabel}）的云端记录占用，请更换其他编号以防会话串号`);
+          const otherLabel = String(hr.employee_name || hr.employee_email || tr('其他成员', 'another member')).trim();
+          const err = new Error(
+            tr(
+              `员工编号 ${cleanEmpId} 已被历史员工（${otherLabel}）的云端记录占用，请更换其他编号以防会话串号`,
+              `Employee ID ${cleanEmpId} is already associated with historical cloud records (${otherLabel}); choose a different ID to avoid mixing sessions`
+            )
+          );
           err.statusCode = 409;
           throw err;
         }
@@ -3908,24 +3962,26 @@ export function openDatabase(dbPath, options = {}) {
     const normalizedRole = String(role || 'employee').trim();
 
     if (!cleanUsername) {
-      const err = new Error('登录邮箱或用户名不能为空');
+      const err = new Error(tr('登录邮箱或用户名不能为空', 'Login email or username cannot be empty'));
       err.statusCode = 400;
       throw err;
     }
     if (pwd.length < 6) {
-      const err = new Error('密码长度不能少于 6 位');
+      const err = new Error(tr('密码长度不能少于 6 位', 'Password must be at least 6 characters'));
       err.statusCode = 400;
       throw err;
     }
     if (!VALID_ROLES.includes(normalizedRole)) {
-      const err = new Error(`无效角色: ${normalizedRole}`);
+      const err = new Error(tr(`无效角色: ${normalizedRole}`, `Invalid role: ${normalizedRole}`));
       err.statusCode = 400;
       throw err;
     }
 
     const dup = db.prepare('SELECT id FROM admin_users WHERE lower(username) = lower(?) LIMIT 1').get(cleanUsername);
     if (dup) {
-      const err = new Error(`用户名或登录邮箱已存在: ${cleanUsername}`);
+      const err = new Error(
+        tr(`用户名或登录邮箱已存在: ${cleanUsername}`, `Username or login email already exists: ${cleanUsername}`)
+      );
       err.statusCode = 409;
       throw err;
     }
@@ -3936,12 +3992,12 @@ export function openDatabase(dbPath, options = {}) {
         entId = 'ent-default';
       }
       if (!getEnterpriseById(entId)) {
-        const err = new Error('所属企业不存在');
+        const err = new Error(tr('所属企业不存在', 'Enterprise does not exist'));
         err.statusCode = 400;
         throw err;
       }
     } else if (entId && !getEnterpriseById(entId)) {
-      const err = new Error('所属企业不存在');
+      const err = new Error(tr('所属企业不存在', 'Enterprise does not exist'));
       err.statusCode = 400;
       throw err;
     }
@@ -3950,7 +4006,12 @@ export function openDatabase(dbPath, options = {}) {
     if (deptId) {
       const dept = getDepartmentById(deptId);
       if (!dept || dept.enterprise_id !== entId) {
-        const err = new Error('所属部门不存在或不属于该企业');
+        const err = new Error(
+          tr(
+            '所属部门不存在或不属于该企业',
+            'Department does not exist or does not belong to this enterprise'
+          )
+        );
         err.statusCode = 400;
         throw err;
       }
@@ -3966,7 +4027,7 @@ export function openDatabase(dbPath, options = {}) {
         .prepare("SELECT id FROM admin_users WHERE email != '' AND lower(email) = lower(?) LIMIT 1")
         .get(cleanEmail);
       if (emailDup) {
-        const err = new Error(`邮箱已被使用: ${cleanEmail}`);
+        const err = new Error(tr(`邮箱已被使用: ${cleanEmail}`, `Email is already in use: ${cleanEmail}`));
         err.statusCode = 409;
         throw err;
       }
@@ -4025,7 +4086,7 @@ export function openDatabase(dbPath, options = {}) {
     if (patch.role !== undefined) {
       const candidateRole = String(patch.role || '').trim();
       if (!VALID_ROLES.includes(candidateRole)) {
-        const err = new Error(`无效角色: ${candidateRole}`);
+        const err = new Error(tr(`无效角色: ${candidateRole}`, `Invalid role: ${candidateRole}`));
         err.statusCode = 400;
         throw err;
       }
@@ -4036,13 +4097,13 @@ export function openDatabase(dbPath, options = {}) {
     if (patch.enterprise_id !== undefined) {
       nextEntId = patch.enterprise_id ? String(patch.enterprise_id).trim() : null;
       if (nextEntId && !getEnterpriseById(nextEntId)) {
-        const err = new Error('所属企业不存在');
+        const err = new Error(tr('所属企业不存在', 'Enterprise does not exist'));
         err.statusCode = 400;
         throw err;
       }
     }
     if (nextRole !== 'super_admin' && !nextEntId) {
-      const err = new Error('非超管用户必须归属于一个企业');
+      const err = new Error(tr('非超管用户必须归属于一个企业', 'Non-super-admin users must belong to an enterprise'));
       err.statusCode = 400;
       throw err;
     }
@@ -4054,7 +4115,12 @@ export function openDatabase(dbPath, options = {}) {
     if (nextDeptId) {
       const dept = getDepartmentById(nextDeptId);
       if (!dept || dept.enterprise_id !== nextEntId) {
-        const err = new Error('所属部门不存在或不属于该企业');
+        const err = new Error(
+          tr(
+            '所属部门不存在或不属于该企业',
+            'Department does not exist or does not belong to this enterprise'
+          )
+        );
         err.statusCode = 400;
         throw err;
       }
@@ -4072,7 +4138,7 @@ export function openDatabase(dbPath, options = {}) {
         .prepare("SELECT id FROM admin_users WHERE email != '' AND lower(email) = lower(?) AND id != ? LIMIT 1")
         .get(nextEmail, existing.id);
       if (emailDup) {
-        const err = new Error(`邮箱已被使用: ${nextEmail}`);
+        const err = new Error(tr(`邮箱已被使用: ${nextEmail}`, `Email is already in use: ${nextEmail}`));
         err.statusCode = 409;
         throw err;
       }
@@ -4103,7 +4169,9 @@ export function openDatabase(dbPath, options = {}) {
         .prepare('SELECT id FROM admin_users WHERE lower(username) = lower(?) AND id != ? LIMIT 1')
         .get(candidateUsername, existing.id);
       if (userDup) {
-        const err = new Error(`邮箱/登录账号已被使用: ${nextEmail}`);
+        const err = new Error(
+          tr(`邮箱/登录账号已被使用: ${nextEmail}`, `Email or login username is already in use: ${nextEmail}`)
+        );
         err.statusCode = 409;
         throw err;
       }
@@ -4124,7 +4192,7 @@ export function openDatabase(dbPath, options = {}) {
     if (patch.password !== undefined && String(patch.password) !== '') {
       const pwd = String(patch.password);
       if (pwd.length < 6) {
-        const err = new Error('密码长度不能少于 6 位');
+        const err = new Error(tr('密码长度不能少于 6 位', 'Password must be at least 6 characters'));
         err.statusCode = 400;
         throw err;
       }
@@ -4371,7 +4439,7 @@ export function openDatabase(dbPath, options = {}) {
       resolved.push({
         target_type: 'user',
         target_id: String(u.id),
-        target_name: u.display_name || u.username || `用户#${u.id}`,
+        target_name: u.display_name || u.username || tr(`用户#${u.id}`, `User #${u.id}`),
         target_sublabel: subParts.join(' · ')
       });
     }
@@ -4384,7 +4452,9 @@ export function openDatabase(dbPath, options = {}) {
         target_type: 'department',
         target_id: d.id,
         target_name: d.name,
-        target_sublabel: d.code ? `部门 (${d.code})` : '部门及下级成员'
+        target_sublabel: d.code
+          ? tr(`部门 (${d.code})`, `Department (${d.code})`)
+          : tr('部门及下级成员', 'Department & Sub-members')
       });
     }
 
@@ -4392,15 +4462,18 @@ export function openDatabase(dbPath, options = {}) {
       for (const rawId of user_ids) {
         const uid = Number(rawId);
         if (!Number.isFinite(uid) || uid <= 0) {
-          throw createHttpError(`无效的接收人 ID: ${rawId}`, 400);
+          throw createHttpError(tr(`无效的接收人 ID: ${rawId}`, `Invalid recipient ID: ${rawId}`), 400);
         }
         const matched = userById.get(uid);
         if (!matched) {
           const anyUser = db.prepare('SELECT id, enterprise_id FROM admin_users WHERE id = ? LIMIT 1').get(uid);
           if (anyUser) {
-            throw createHttpError('不可向其他企业的成员分享会话', 403);
+            throw createHttpError(
+              tr('不可向其他企业的成员分享会话', 'Cannot share sessions with members of another enterprise'),
+              403
+            );
           }
-          throw createHttpError(`接收人不存在: ${uid}`, 400);
+          throw createHttpError(tr(`接收人不存在: ${uid}`, `Recipient not found: ${uid}`), 400);
         }
         addUserTarget(matched);
       }
@@ -4414,9 +4487,12 @@ export function openDatabase(dbPath, options = {}) {
         if (!matched) {
           const anyDept = db.prepare('SELECT id, enterprise_id FROM departments WHERE id = ? LIMIT 1').get(did);
           if (anyDept) {
-            throw createHttpError('不可向其他企业的部门分享会话', 403);
+            throw createHttpError(
+              tr('不可向其他企业的部门分享会话', 'Cannot share sessions with departments of another enterprise'),
+              403
+            );
           }
-          throw createHttpError(`目标部门不存在: ${did}`, 400);
+          throw createHttpError(tr(`目标部门不存在: ${did}`, `Target department not found: ${did}`), 400);
         }
         addDeptTarget(matched);
       }
@@ -4439,7 +4515,10 @@ export function openDatabase(dbPath, options = {}) {
           );
         }
         if (!matched) {
-          throw createHttpError(`未在当前组织中找到匹配的同事: ${term}`, 400);
+          throw createHttpError(
+            tr(`未在当前组织中找到匹配的同事: ${term}`, `No matching colleague found in the organization: ${term}`),
+            400
+          );
         }
         addUserTarget(matched);
       }
@@ -4456,14 +4535,20 @@ export function openDatabase(dbPath, options = {}) {
             (d) => String(d.code || '').toLowerCase() === lower || String(d.name || '').toLowerCase() === lower
           );
         if (!matched) {
-          throw createHttpError(`未在当前组织中找到匹配的部门: ${term}`, 400);
+          throw createHttpError(
+            tr(`未在当前组织中找到匹配的部门: ${term}`, `No matching department found in the organization: ${term}`),
+            400
+          );
         }
         addDeptTarget(matched);
       }
     }
 
     if (resolved.length === 0) {
-      throw createHttpError('请至少选择一位同组织同事或一个部门', 400);
+      throw createHttpError(
+        tr('请至少选择一位同组织同事或一个部门', 'Please select at least one colleague or department in your organization'),
+        400
+      );
     }
 
     return resolved;
@@ -4501,7 +4586,7 @@ export function openDatabase(dbPath, options = {}) {
     {
       effectiveScope = null,
       user = null,
-      notFoundMsg = '未找到会话或无权分享此会话',
+      notFoundMsg = tr('未找到会话或无权分享此会话', 'Session not found or permission denied to share'),
       allowedParentSessionIds = null,
       allowedParentEnterpriseId = ''
     } = {}
@@ -4522,7 +4607,7 @@ export function openDatabase(dbPath, options = {}) {
     if (rawSessionIds.length > 0 || cleanSessionId) {
       const targetIds = rawSessionIds.length > 0 ? rawSessionIds : [cleanSessionId];
       if (targetIds.length > 200) {
-        throw createHttpError('单次最多组合分享 200 个会话', 400);
+        throw createHttpError(tr('单次最多组合分享 200 个会话', 'Cannot bundle more than 200 sessions at once'), 400);
       }
       for (const sid of targetIds) {
         let rows = collectSessionEventRows({ sessionId: sid, scope: effectiveScope });
@@ -4617,20 +4702,23 @@ export function openDatabase(dbPath, options = {}) {
         throw createHttpError(notFoundMsg, 404);
       }
     } else {
-      throw createHttpError('session_id 不能为空', 400);
+      throw createHttpError(tr('session_id 不能为空', 'session_id cannot be empty'), 400);
     }
 
     const enterpriseIds = Array.from(
       new Set(bundles.map((b) => b.eventRows[0]?.enterprise_id || user?.enterprise_id || 'ent-default'))
     );
     if (enterpriseIds.length > 1) {
-      throw createHttpError('不可跨企业组合分享会话', 403);
+      throw createHttpError(
+        tr('不可跨企业组合分享会话', 'Cannot bundle sessions across different enterprises'),
+        403
+      );
     }
 
     const enterpriseId = enterpriseIds[0] || user?.enterprise_id || 'ent-default';
     const role = user ? normalizeRole(user.role) : 'super_admin';
     if (role !== 'super_admin' && user?.enterprise_id && user.enterprise_id !== enterpriseId) {
-      throw createHttpError('无权跨企业分享会话', 403);
+      throw createHttpError(tr('无权跨企业分享会话', 'Cannot share sessions across enterprises'), 403);
     }
 
     const resolvedSessionIds = bundles.map((b) => b.sessionId);
@@ -4657,7 +4745,10 @@ export function openDatabase(dbPath, options = {}) {
 
     const derivedTitle =
       finalScope === 'project'
-        ? `${resolvedProjectName || rawProjectKey || '项目会话'}（${resolvedAgentTypes.join(' / ') || 'AI'} · ${resolvedSessionIds.length} 个会话）`
+        ? tr(
+            `${resolvedProjectName || rawProjectKey || '项目会话'}（${resolvedAgentTypes.join(' / ') || 'AI'} · ${resolvedSessionIds.length} 个会话）`,
+            `${resolvedProjectName || rawProjectKey || 'Project Sessions'} (${resolvedAgentTypes.join(' / ') || 'AI'} · ${resolvedSessionIds.length} sessions)`
+          )
         : deriveSessionTitle([...primaryRows].reverse(), primarySessionId);
 
     return {
@@ -4738,8 +4829,65 @@ export function openDatabase(dbPath, options = {}) {
   }
 
   function buildMcpHandoffPrompt(share, { mcpUrl = '', apiKey = '', artifacts = [], chainArtifacts = [] } = {}) {
-    const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
+    const lang = getCurrentLang();
+    const stageLabel = getShareStageLabel(share.stage, lang);
     const sids = resolveShareSessionIds(share);
+    const effectiveArtifacts =
+      Array.isArray(chainArtifacts) && chainArtifacts.length > 0
+        ? chainArtifacts
+        : Array.isArray(artifacts)
+        ? artifacts
+        : [];
+
+    if (lang === 'en') {
+      const scopeHint =
+        sids.length > 1 || share.share_scope === 'project'
+          ? ` (Project scope, ${sids.length} sessions)`
+          : '';
+      const endpoint = String(mcpUrl || '').trim() || '<AgentFlow Server URL>/mcp';
+      const baseUrl = endpoint.endsWith('/mcp') ? endpoint.slice(0, -4) : '<AgentFlow Server URL>';
+      const token = String(apiKey || '').trim() || '<Your personal API Key (mr_pat_...)>';
+      const header = [
+        '[AgentFlow MCP Configuration]',
+        `- MCP Endpoint (Streamable HTTP): ${endpoint}`,
+        `- Auth Header: Authorization: Bearer ${token}`,
+        `- Usage: Prefer your configured agent-flow MCP tool; if not configured, send POST requests (JSON-RPC 2.0 tools/call with Authorization: Bearer ${token} and Content-Type: application/json) or add the serverUrl and auth header in your MCP settings.`
+      ].join('\n');
+
+      if (effectiveArtifacts.length === 0) {
+        const body = `Please call the AgentFlow MCP tool get_shared_session(share_id="${share.id}") to read the context and conversation history of "${share.title}"${scopeHint} (Stage: ${stageLabel}), summarize key decisions, constraints, and action items into working memory. Because session logs only store prompts and text outputs, if this share has attached deliverables (artifacts / chain_artifacts), also read them with get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") or the download URL. Once absorbed, call acknowledge_shared_session(share_id="${share.id}", memory_note="Your handoff summary") to send an acknowledgment.`;
+        return `${header}\n\n${body}`;
+      }
+
+      const maxListed = 10;
+      const artifactLines = effectiveArtifacts.slice(0, maxListed).map((art) => {
+        const artStage = getShareStageLabel(art.stage, 'en');
+        const dlPath = `/api/v1/shares/${encodeURIComponent(share.id)}/artifacts/${encodeURIComponent(art.id)}/download`;
+        const notePart = art.note ? `, note: ${art.note}` : '';
+        return `- ${art.file_name} (artifact_id="${art.id}", ${formatArtifactSizeBrief(art.file_size)}, stage: ${artStage}${notePart}) · Download: ${baseUrl}${dlPath}`;
+      });
+      if (effectiveArtifacts.length > maxListed) {
+        artifactLines.push(
+          `- ...${effectiveArtifacts.length - maxListed} more artifacts available in chain_artifacts after calling get_shared_session`
+        );
+      }
+
+      const body = [
+        `Please call the AgentFlow MCP tool get_shared_session(share_id="${share.id}") to read the context and conversation history of "${share.title}"${scopeHint} (Stage: ${stageLabel}).`,
+        `Because session logs only record prompts and text replies, ${effectiveArtifacts.length} local deliverable artifact(s) are attached to this handoff — please inspect them before forming your working memory:`,
+        '',
+        `[Attached Session Deliverables (${effectiveArtifacts.length})]`,
+        ...artifactLines,
+        '',
+        '[How to Read or Download Deliverables]',
+        `- Text / Docs / Code: Call get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") to read the full text (supports offset pagination for large files).`,
+        `- Images / PDFs / Archives: Call get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") (images return inline) or download with GET + Authorization: Bearer ${token}.`,
+        '',
+        `After absorbing the context and deliverables, call acknowledge_shared_session(share_id="${share.id}", memory_note="Your handoff summary covering key artifact findings") to confirm receipt.`
+      ].join('\n');
+      return `${header}\n\n${body}`;
+    }
+
     const scopeHint =
       sids.length > 1 || share.share_scope === 'project' ? `（项目范围，共 ${sids.length} 个会话）` : '';
     const endpoint = String(mcpUrl || '').trim() || '<AgentFlow 服务地址>/mcp';
@@ -4751,13 +4899,6 @@ export function openDatabase(dbPath, options = {}) {
       `- 认证请求头：Authorization: Bearer ${token}`,
       `- 调用方式：优先使用已配置的 agent-flow MCP 工具；若未配置，请直接向上述 MCP 地址发送 POST 请求（JSON-RPC 2.0 tools/call，携带 Authorization: Bearer ${token} 与 Content-Type: application/json），或在 MCP 配置中添加该 serverUrl 与认证头。`
     ].join('\n');
-
-    const effectiveArtifacts =
-      Array.isArray(chainArtifacts) && chainArtifacts.length > 0
-        ? chainArtifacts
-        : Array.isArray(artifacts)
-        ? artifacts
-        : [];
 
     if (effectiveArtifacts.length === 0) {
       const body = `请调用 AgentFlow MCP 工具 get_shared_session(share_id="${share.id}") 读取「${share.title}」${scopeHint}（阶段：${stageLabel}）的上下文与历史会话，梳理核心结论、约束与待办并形成工作记忆；由于会话记录仅保存提问（prompt）与模型文本输出，若该分享后续追加或包含交付产物（artifacts / chain_artifacts），请一并调用 get_shared_artifact(share_id="${share.id}", artifact_id="<artifact_id>") 或通过下载地址获取；吸收完成后请调用 acknowledge_shared_session(share_id="${share.id}", memory_note="你的接力理解摘要") 发送记忆回执。`;
@@ -4795,7 +4936,105 @@ export function openDatabase(dbPath, options = {}) {
   }
 
   function buildMemoryBrief({ share, session, events, filesTouched, relayChain, chainArtifacts = [] }) {
-    const stageLabel = SHARE_STAGES[share.stage]?.label || '通用协作';
+    const lang = getCurrentLang();
+    const stageLabel = getShareStageLabel(share.stage, lang);
+    const maxTurns = 60;
+    const omitted = events.length > maxTurns ? events.length - maxTurns : 0;
+    const slice = omitted > 0 ? events.slice(-maxTurns) : events;
+
+    if (lang === 'en') {
+      const lines = [
+        `# Handoff Session Brief: ${share.title}`,
+        '',
+        `- **Share ID**: \`${share.id}\``,
+        `- **Stage**: ${stageLabel} (\`${share.stage}\`)`,
+        `- **Shared By**: ${share.shared_by_name || share.shared_by_username || 'Colleague'}${share.shared_by_department ? ` (${share.shared_by_department})` : ''}`,
+        `- **Project**: ${share.project_name || share.project_key || 'Unspecified'}${session?.git_branch ? ` · Branch \`${session.git_branch}\`` : ''}`,
+        `- **Source Session ID**: \`${share.session_id}\``,
+        `- **Shared At**: ${share.created_at}`,
+        ''
+      ];
+
+      if (share.handoff_note) {
+        lines.push('## Handoff Notes', share.handoff_note, '');
+      }
+
+      if (Array.isArray(relayChain) && relayChain.length > 1) {
+        lines.push('## Relay Chain');
+        relayChain.forEach((step, idx) => {
+          const stepLabel = getShareStageLabel(step.stage, 'en');
+          const marker = step.is_current ? ' **[Current]**' : '';
+          lines.push(
+            `${idx + 1}. **${stepLabel}** · ${step.shared_by_name || 'Colleague'}: ${step.title}${marker}${step.handoff_note ? ` — ${step.handoff_note}` : ''}`
+          );
+        });
+        lines.push('');
+      }
+
+      if (Array.isArray(chainArtifacts) && chainArtifacts.length > 0) {
+        lines.push(`## Deliverables & Attachments (${chainArtifacts.length})`);
+        for (const art of chainArtifacts.slice(0, 30)) {
+          const dlTarget = art.download_url || art.download_path || '';
+          const artStage = getShareStageLabel(art.stage, 'en');
+          lines.push(
+            `- **Round ${art.round_number} · ${artStage}** \`${art.file_name}\` (artifact_id=\`${art.id}\`, ${art.file_size} bytes, ${art.mime_type}) — Uploaded by: ${art.uploaded_by_name || art.uploaded_by_username || 'Colleague'}${art.note ? `; Note: ${art.note}` : ''} · Download: \`${dlTarget}\``
+          );
+          if (art.text_preview) {
+            const snippet = String(art.text_preview).slice(0, 1200).trim();
+            lines.push('  ```', snippet, '  ```');
+          }
+          if (!art.text_preview || String(art.text_preview).includes('...(truncated)') || Number(art.file_size || 0) > 1200) {
+            lines.push(`  - Read full content: \`get_shared_artifact(share_id="${share.id}", artifact_id="${art.id}")\``);
+          }
+        }
+        lines.push('');
+      }
+
+      if (Array.isArray(filesTouched) && filesTouched.length > 0) {
+        lines.push('## Files Touched');
+        for (const f of filesTouched.slice(0, 30)) {
+          lines.push(`- \`${f.path}\` (${f.touch_count} touches)`);
+        }
+        lines.push('');
+      }
+
+      lines.push(`## Conversation Turns (${events.length} total, chronological)`);
+      if (omitted > 0) {
+        lines.push(`> Note: ${omitted} earlier turn(s) omitted; showing the latest ${slice.length} turns in full.`, '');
+      }
+
+      slice.forEach((ev, idx) => {
+        const turnNum = omitted + idx + 1;
+        lines.push(`### Turn ${turnNum} · ${ev.timestamp} · ${ev.agent_type}${ev.model ? ` (${ev.model})` : ''}`);
+        if (ev.prompt) {
+          lines.push(`- **Prompt**: ${ev.prompt.replace(/\s+/g, ' ').trim().slice(0, 600)}`);
+        }
+        const answer = ev.response_summary || ev.work_summary;
+        if (answer) {
+          lines.push(`- **Outcome / Output**: ${answer.replace(/\s+/g, ' ').trim().slice(0, 800)}`);
+        }
+        if (Array.isArray(ev.files_touched) && ev.files_touched.length > 0) {
+          lines.push(`- **Files Modified**: ${ev.files_touched.slice(0, 12).map((p) => `\`${p}\``).join(', ')}`);
+        }
+        lines.push('');
+      });
+
+      lines.push('## AI Handoff Memory Instructions');
+      lines.push('1. Internalize the requirements, design decisions, API contracts, boundaries, and handoff notes above as context for this session.');
+      let nextStep = 2;
+      if (Array.isArray(chainArtifacts) && chainArtifacts.length > 0) {
+        lines.push(
+          `${nextStep}. Note: Session logs only include prompts and model text outputs; call \`get_shared_artifact(share_id="${share.id}", artifact_id="...")\` to inspect the ${chainArtifacts.length} attached deliverable(s) and include key findings in working memory.`
+        );
+        nextStep += 1;
+      }
+      lines.push(
+        `${nextStep}. Proceed directly with the downstream task using this context without asking the sender to repeat details.`,
+        `${nextStep + 1}. After absorbing the handoff, call \`acknowledge_shared_session(share_id="${share.id}", memory_note="...")\` to record your handoff summary.`
+      );
+      return lines.join('\n');
+    }
+
     const lines = [
       `# 协作接力会话简报：${share.title}`,
       '',
@@ -4851,9 +5090,6 @@ export function openDatabase(dbPath, options = {}) {
     }
 
     lines.push(`## 会话对话脉络（共 ${events.length} 轮，按时间正序）`);
-    const maxTurns = 60;
-    const omitted = events.length > maxTurns ? events.length - maxTurns : 0;
-    const slice = omitted > 0 ? events.slice(-maxTurns) : events;
     if (omitted > 0) {
       lines.push(`> 注：较早的 ${omitted} 轮记录已省略，以下保留最近 ${slice.length} 轮完整上下文。`, '');
     }
@@ -5099,7 +5335,7 @@ export function openDatabase(dbPath, options = {}) {
         project_name: row.project_name || row.project_key,
         title: row.title,
         stage: stageMeta.key,
-        stage_label: stageMeta.label,
+        stage_label: getShareStageLabel(stageMeta.key),
         next_stage: stageMeta.next,
         handoff_note: row.handoff_note || '',
         parent_share_id: row.parent_share_id || null,
@@ -5349,17 +5585,26 @@ export function openDatabase(dbPath, options = {}) {
     if (cleanParentId) {
       parentRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanParentId);
       if (!parentRow || parentRow.status !== 'active') {
-        throw createHttpError('上级接力分享不存在或已撤销', 404);
+        throw createHttpError(
+          tr('上级接力分享不存在或已撤销', 'Parent relay share does not exist or has been revoked'),
+          404
+        );
       }
       if (role !== 'super_admin' && user?.enterprise_id && user.enterprise_id !== parentRow.enterprise_id) {
-        throw createHttpError('不可跨企业建立接力分享', 403);
+        throw createHttpError(
+          tr('不可跨企业建立接力分享', 'Cannot create relay shares across enterprises'),
+          403
+        );
       }
       const parentTargets = db
         .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
         .all(parentRow.id);
       const parentAuthz = isUserAuthorizedForShare(parentRow, user, parentTargets);
       if (!parentAuthz.allowed) {
-        throw createHttpError('无权基于该分享发起接力', 403);
+        throw createHttpError(
+          tr('无权基于该分享发起接力', 'Not allowed to continue a relay from this share'),
+          403
+        );
       }
       allowedParentEnterpriseId = parentRow.enterprise_id;
       allowedParentSessionIds = new Set(resolveShareSessionIds(parentRow));
@@ -5390,7 +5635,7 @@ export function openDatabase(dbPath, options = {}) {
       {
         effectiveScope,
         user,
-        notFoundMsg: '未找到该会话或无权分享此会话',
+        notFoundMsg: tr('未找到该会话或无权分享此会话', 'Session not found or permission denied to share'),
         allowedParentSessionIds,
         allowedParentEnterpriseId
       }
@@ -5408,7 +5653,10 @@ export function openDatabase(dbPath, options = {}) {
     } = bundle;
 
     if (parentRow && parentRow.enterprise_id !== enterpriseId) {
-      throw createHttpError('不可跨企业建立接力分享', 403);
+      throw createHttpError(
+        tr('不可跨企业建立接力分享', 'Cannot create relay shares across enterprises'),
+        403
+      );
     }
 
     const targets = resolveShareTargets(enterpriseId, {
@@ -5427,7 +5675,7 @@ export function openDatabase(dbPath, options = {}) {
 
     const sharedByUserId = user?.id ? Number(user.id) : null;
     const sharedByUsername = user?.username || '';
-    const sharedByName = user?.display_name || user?.username || primaryRows[0].employee_name || '团队成员';
+    const sharedByName = user?.display_name || user?.username || primaryRows[0].employee_name || tr('团队成员', 'Team Member');
     const sharedByDept = user?.department_name || primaryRows[0].department || '';
 
     const insertShareStmt = db.prepare(`
@@ -5775,7 +6023,7 @@ export function openDatabase(dbPath, options = {}) {
     for (const ev of subagentEvents) {
       const rm = ev?.raw_meta || {};
       const subKey = String(rm.subagent_session_id || rm.subagent_name || ev.session_id || 'subagent').trim();
-      const subName = String(rm.subagent_name || rm.subagent_session_id || ev.session_id || '子代理').trim();
+      const subName = String(rm.subagent_name || rm.subagent_session_id || ev.session_id || tr('子代理', 'Subagent')).trim();
       if (!subMap.has(subKey)) {
         subMap.set(subKey, {
           subagent_key: subKey,
@@ -5840,12 +6088,12 @@ export function openDatabase(dbPath, options = {}) {
   ) {
     const cleanId = String(shareId || '').trim();
     if (!cleanId) {
-      throw createHttpError('share_id 不能为空', 400);
+      throw createHttpError(tr('share_id 不能为空', 'share_id cannot be empty'), 400);
     }
 
     const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
     if (!row) {
-      throw createHttpError(`未找到会话分享: ${cleanId}`, 404);
+      throw createHttpError(tr(`未找到会话分享: ${cleanId}`, `Shared session not found: ${cleanId}`), 404);
     }
 
     const targets = db
@@ -5854,10 +6102,13 @@ export function openDatabase(dbPath, options = {}) {
     const authz = isUserAuthorizedForShare(row, user, targets);
 
     if (row.status !== 'active' && !authz.isSharer && !authz.isAdmin) {
-      throw createHttpError(`该会话分享已被撤销: ${cleanId}`, 404);
+      throw createHttpError(
+        tr(`该会话分享已被撤销: ${cleanId}`, `This shared session has been revoked: ${cleanId}`),
+        404
+      );
     }
     if (!authz.allowed) {
-      throw createHttpError('无权查看该会话分享', 403);
+      throw createHttpError(tr('无权查看该会话分享', 'Not allowed to view this shared session'), 403);
     }
 
     if (record_view && row.status === 'active' && user?.id && Number(user.id) > 0) {
@@ -6072,7 +6323,7 @@ export function openDatabase(dbPath, options = {}) {
     const cleanId = String(shareId || '').trim();
     const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
     if (!row) {
-      throw createHttpError(`未找到会话分享: ${cleanId}`, 404);
+      throw createHttpError(tr(`未找到会话分享: ${cleanId}`, `Shared session not found: ${cleanId}`), 404);
     }
 
     const role = user ? normalizeRole(user.role) : 'super_admin';
@@ -6081,7 +6332,10 @@ export function openDatabase(dbPath, options = {}) {
       role === 'super_admin' ||
       (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === row.enterprise_id);
     if (!isSharer && !isAdmin) {
-      throw createHttpError('Forbidden: 仅分享发起人或管理员可修改该分享', 403);
+      throw createHttpError(
+        tr('Forbidden: 仅分享发起人或管理员可修改该分享', 'Forbidden: Only the share creator or an admin can edit this share'),
+        403
+      );
     }
 
     const nextTitle =
@@ -6144,7 +6398,7 @@ export function openDatabase(dbPath, options = {}) {
     const cleanId = String(shareId || '').trim();
     const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
     if (!row) {
-      throw createHttpError(`未找到会话分享: ${cleanId}`, 404);
+      throw createHttpError(tr(`未找到会话分享: ${cleanId}`, `Shared session not found: ${cleanId}`), 404);
     }
 
     const role = user ? normalizeRole(user.role) : 'super_admin';
@@ -6153,7 +6407,10 @@ export function openDatabase(dbPath, options = {}) {
       role === 'super_admin' ||
       (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === row.enterprise_id);
     if (!isSharer && !isAdmin) {
-      throw createHttpError('Forbidden: 仅分享发起人或管理员可撤销该分享', 403);
+      throw createHttpError(
+        tr('Forbidden: 仅分享发起人或管理员可撤销该分享', 'Forbidden: Only the share creator or an admin can revoke this share'),
+        403
+      );
     }
 
     const now = new Date().toISOString();
@@ -6168,16 +6425,19 @@ export function openDatabase(dbPath, options = {}) {
   ) {
     const cleanId = String(shareId || '').trim();
     if (!cleanId) {
-      throw createHttpError('share_id 不能为空', 400);
+      throw createHttpError(tr('share_id 不能为空', 'share_id cannot be empty'), 400);
     }
     const rawStatus = String(status ?? 'acknowledged').trim().toLowerCase() || 'acknowledged';
     if (!['acknowledged', 'handed_off', 'ignored', 'pending'].includes(rawStatus)) {
-      throw createHttpError(`无效的接力状态: ${status}`, 400);
+      throw createHttpError(tr(`无效的接力状态: ${status}`, `Invalid relay status: ${status}`), 400);
     }
 
     const row = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
     if (!row || row.status !== 'active') {
-      throw createHttpError(`会话分享不存在或已撤销: ${cleanId}`, 404);
+      throw createHttpError(
+        tr(`会话分享不存在或已撤销: ${cleanId}`, `Shared session not found or revoked: ${cleanId}`),
+        404
+      );
     }
 
     const targets = db
@@ -6185,7 +6445,7 @@ export function openDatabase(dbPath, options = {}) {
       .all(cleanId);
     const authz = isUserAuthorizedForShare(row, user, targets);
     if (!authz.allowed) {
-      throw createHttpError('无权确认该会话分享', 403);
+      throw createHttpError(tr('无权确认该会话分享', 'Not allowed to acknowledge this shared session'), 403);
     }
 
     const uid = Number(user?.id || 0);
@@ -6716,13 +6976,13 @@ export function openDatabase(dbPath, options = {}) {
   ) {
     const cleanSessionId = String(sessionId || '').trim();
     if (!cleanSessionId) {
-      throw createHttpError('session_id 不能为空', 400);
+      throw createHttpError(tr('session_id 不能为空', 'session_id cannot be empty'), 400);
     }
 
     const effectiveScope = scope || (user ? resolveUserScope(user) : null);
     const eventRows = collectSessionEventRows({ sessionId: cleanSessionId, scope: effectiveScope });
     if (eventRows.length === 0) {
-      throw createHttpError(`未找到会话: ${cleanSessionId}`, 404);
+      throw createHttpError(tr(`未找到会话: ${cleanSessionId}`, `Session not found: ${cleanSessionId}`), 404);
     }
 
     const enterpriseId = eventRows[0].enterprise_id || user?.enterprise_id || 'ent-default';
@@ -6781,13 +7041,16 @@ export function openDatabase(dbPath, options = {}) {
   function deleteRemoteSession(sessionId, { scope = null, user = null } = {}) {
     const cleanSessionId = String(sessionId || '').trim();
     if (!cleanSessionId) {
-      throw createHttpError('session_id 不能为空', 400);
+      throw createHttpError(tr('session_id 不能为空', 'session_id cannot be empty'), 400);
     }
 
     const effectiveScope = scope || (user ? resolveUserScope(user) : null);
     const eventRows = collectSessionEventRows({ sessionId: cleanSessionId, scope: effectiveScope });
     if (eventRows.length === 0) {
-      throw createHttpError(`未找到会话或无权删除: ${cleanSessionId}`, 404);
+      throw createHttpError(
+        tr(`未找到会话或无权删除: ${cleanSessionId}`, `Session not found or permission denied to delete: ${cleanSessionId}`),
+        404
+      );
     }
 
     const uids = Array.from(new Set(eventRows.map((r) => r.event_uid).filter(Boolean)));
@@ -6891,20 +7154,20 @@ export function openDatabase(dbPath, options = {}) {
 
   function batchDeleteRemoteSessions(sessionIds = [], { scope = null, user = null } = {}) {
     if (!Array.isArray(sessionIds) || sessionIds.length === 0) {
-      throw createHttpError('session_ids 必须为非空数组', 400);
+      throw createHttpError(tr('session_ids 必须为非空数组', 'session_ids must be a non-empty array'), 400);
     }
     if (sessionIds.length > 200) {
-      throw createHttpError('单次最多批量删除 200 个会话', 400);
+      throw createHttpError(tr('单次最多批量删除 200 个会话', 'Cannot batch-delete more than 200 sessions at once'), 400);
     }
 
     const uniqueIds = Array.from(
       new Set(sessionIds.map((id) => String(id || '').trim()).filter(Boolean))
     );
     if (uniqueIds.length === 0) {
-      throw createHttpError('请至少提供一个有效的 session_id', 400);
+      throw createHttpError(tr('请至少提供一个有效的 session_id', 'Please provide at least one valid session_id'), 400);
     }
     if (uniqueIds.length > 200) {
-      throw createHttpError('单次最多批量删除 200 个会话', 400);
+      throw createHttpError(tr('单次最多批量删除 200 个会话', 'Cannot batch-delete more than 200 sessions at once'), 400);
     }
 
     let deleted_sessions = 0;
@@ -6921,7 +7184,7 @@ export function openDatabase(dbPath, options = {}) {
         results.push({
           ok: false,
           session_id: sid,
-          error: err?.message || '删除失败',
+          error: err?.message || tr('删除失败', 'Delete failed'),
           status: err?.statusCode || 400
         });
       }
@@ -6952,7 +7215,14 @@ export function openDatabase(dbPath, options = {}) {
     const effectiveScope = scope || (user ? resolveUserScope(user) : null);
     const bundle = resolveTargetSessionBundle(
       { session_id, session_ids, share_scope, project_key, project_name, agent_types },
-      { effectiveScope, user, notFoundMsg: '未找到该会话或无权为此会话生成只读外链' }
+      {
+        effectiveScope,
+        user,
+        notFoundMsg: tr(
+          '未找到该会话或无权为此会话生成只读外链',
+          'Session not found or permission denied to create a public share link'
+        )
+      }
     );
     const {
       enterpriseId,
@@ -6970,7 +7240,7 @@ export function openDatabase(dbPath, options = {}) {
     if (expires_in_hours !== null && expires_in_hours !== '') {
       const hoursNum = Number(expires_in_hours);
       if (!Number.isFinite(hoursNum)) {
-        throw createHttpError('expires_in_hours 必须为有效数字', 400);
+        throw createHttpError(tr('expires_in_hours 必须为有效数字', 'expires_in_hours must be a valid number'), 400);
       }
       if (hoursNum > 0) {
         const clampedHours = Math.min(hoursNum, 24 * 365 * 10);
@@ -6988,7 +7258,7 @@ export function openDatabase(dbPath, options = {}) {
     const createdByUserId = user?.id ? Number(user.id) : null;
     const createdByUsername = user?.username || '';
     const createdByName =
-      user?.display_name || user?.username || primaryRows[0].employee_name || '团队成员';
+      user?.display_name || user?.username || primaryRows[0].employee_name || tr('团队成员', 'Team Member');
 
     db.prepare(
       `
@@ -7100,12 +7370,12 @@ export function openDatabase(dbPath, options = {}) {
   function revokeSessionShareLink(linkId, { user = null } = {}) {
     const cleanId = String(linkId || '').trim();
     if (!cleanId) {
-      throw createHttpError('link_id 不能为空', 400);
+      throw createHttpError(tr('link_id 不能为空', 'link_id cannot be empty'), 400);
     }
 
     const row = db.prepare('SELECT * FROM session_share_links WHERE id = ? LIMIT 1').get(cleanId);
     if (!row) {
-      throw createHttpError(`未找到会话外链: ${cleanId}`, 404);
+      throw createHttpError(tr(`未找到会话外链: ${cleanId}`, `Share link not found: ${cleanId}`), 404);
     }
 
     const role = user ? normalizeRole(user.role) : 'super_admin';
@@ -7117,7 +7387,13 @@ export function openDatabase(dbPath, options = {}) {
       (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === row.enterprise_id);
 
     if (!isCreator && !isAdmin) {
-      throw createHttpError('Forbidden: 仅外链创建人或企业管理员可撤销该外链', 403);
+      throw createHttpError(
+        tr(
+          'Forbidden: 仅外链创建人或企业管理员可撤销该外链',
+          'Forbidden: Only the link creator or an org admin can revoke this share link'
+        ),
+        403
+      );
     }
 
     const now = new Date().toISOString();
@@ -7131,17 +7407,20 @@ export function openDatabase(dbPath, options = {}) {
   function getPublicSharedSessionByToken(token, { limit = 300, record_view = true, baseUrl = '' } = {}) {
     const cleanToken = String(token || '').trim();
     if (!cleanToken) {
-      throw createHttpError('分享外链不存在', 404);
+      throw createHttpError(tr('分享外链不存在', 'Share link does not exist'), 404);
     }
 
     const row = db.prepare('SELECT * FROM session_share_links WHERE token = ? LIMIT 1').get(cleanToken);
     if (!row || row.status !== 'active') {
-      throw createHttpError('该分享外链不存在或已被撤销', 404);
+      throw createHttpError(
+        tr('该分享外链不存在或已被撤销', 'This share link does not exist or has been revoked'),
+        404
+      );
     }
 
     const now = new Date().toISOString();
     if (row.expires_at && row.expires_at <= now) {
-      throw createHttpError('该分享外链已过期', 410);
+      throw createHttpError(tr('该分享外链已过期', 'This share link has expired'), 410);
     }
 
     const resolveAlias = loadProjectAliasLookup({ enterpriseId: row.enterprise_id });
@@ -7153,7 +7432,10 @@ export function openDatabase(dbPath, options = {}) {
       resolveAlias
     });
     if (bundled.sessions.length === 0) {
-      throw createHttpError('该会话记录已被删除或不存在', 404);
+      throw createHttpError(
+        tr('该会话记录已被删除或不存在', 'The underlying session record was deleted or no longer exists'),
+        404
+      );
     }
 
     let finalRow = row;
@@ -7263,7 +7545,7 @@ export function openDatabase(dbPath, options = {}) {
   function resolveArtifactDiskPath(storageRelPath) {
     const rel = String(storageRelPath || '').replace(/^\/+/, '');
     if (!rel) {
-      throw createHttpError('无效的附件存储路径', 404);
+      throw createHttpError(tr('无效的附件存储路径', 'Invalid artifact storage path'), 404);
     }
     const baseResolved = path.resolve(artifactsDir);
     const full = path.resolve(baseResolved, rel);
@@ -7365,7 +7647,7 @@ export function openDatabase(dbPath, options = {}) {
       link_id: row.link_id || null,
       session_id: row.session_id || '',
       stage: stageMeta.key,
-      stage_label: stageMeta.label,
+      stage_label: getShareStageLabel(stageMeta.key),
       round_number: Number(row.round_number || 1),
       file_name: row.file_name,
       mime_type: row.mime_type || 'application/octet-stream',
@@ -7429,7 +7711,7 @@ export function openDatabase(dbPath, options = {}) {
       }
       fs.writeFileSync(destPath, data_buffer);
     } else {
-      throw createHttpError('缺少附件文件内容', 400);
+      throw createHttpError(tr('缺少附件文件内容', 'Missing artifact file content'), 400);
     }
 
     if (finalSize <= 0) {
@@ -7438,7 +7720,7 @@ export function openDatabase(dbPath, options = {}) {
       } catch {
         // Ignore cleanup failure
       }
-      throw createHttpError('附件内容不能为空', 400);
+      throw createHttpError(tr('附件内容不能为空', 'Artifact content cannot be empty'), 400);
     }
 
     return { relPath, destPath, finalSize, finalSha };
@@ -7461,18 +7743,24 @@ export function openDatabase(dbPath, options = {}) {
   ) {
     const cleanId = String(shareId || '').trim();
     if (!cleanId) {
-      throw createHttpError('share_id 不能为空', 400);
+      throw createHttpError(tr('share_id 不能为空', 'share_id cannot be empty'), 400);
     }
     const shareRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanId);
     if (!shareRow || shareRow.status !== 'active') {
-      throw createHttpError(`未找到会话分享或已撤销: ${cleanId}`, 404);
+      throw createHttpError(
+        tr(`未找到会话分享或已撤销: ${cleanId}`, `Shared session not found or revoked: ${cleanId}`),
+        404
+      );
     }
     const targets = db
       .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
       .all(cleanId);
     const authz = isUserAuthorizedForShare(shareRow, user, targets);
     if (!authz.allowed) {
-      throw createHttpError('无权向该会话分享上传交付物附件', 403);
+      throw createHttpError(
+        tr('无权向该会话分享上传交付物附件', 'Not allowed to upload deliverables to this shared session'),
+        403
+      );
     }
 
     const rootShareId = shareRow.root_share_id || shareRow.id;
@@ -7532,7 +7820,7 @@ export function openDatabase(dbPath, options = {}) {
         cleanNote,
         user?.id ? Number(user.id) : null,
         user?.username || '',
-        user?.display_name || user?.username || '团队成员',
+        user?.display_name || user?.username || tr('团队成员', 'Team Member'),
         user?.department_name || '',
         now
       );
@@ -7561,17 +7849,20 @@ export function openDatabase(dbPath, options = {}) {
     const cleanArtId = String(artifactId || '').trim();
     const shareRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanShareId);
     if (!shareRow) {
-      throw createHttpError(`未找到会话分享: ${cleanShareId}`, 404);
+      throw createHttpError(tr(`未找到会话分享: ${cleanShareId}`, `Shared session not found: ${cleanShareId}`), 404);
     }
     const targets = db
       .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
       .all(cleanShareId);
     const authz = isUserAuthorizedForShare(shareRow, user, targets);
     if (shareRow.status !== 'active' && !authz.isSharer && !authz.isAdmin) {
-      throw createHttpError(`该会话分享已被撤销: ${cleanShareId}`, 404);
+      throw createHttpError(
+        tr(`该会话分享已被撤销: ${cleanShareId}`, `This shared session has been revoked: ${cleanShareId}`),
+        404
+      );
     }
     if (!authz.allowed) {
-      throw createHttpError('无权下载该分享附件', 403);
+      throw createHttpError(tr('无权下载该分享附件', 'Not allowed to download this shared artifact'), 403);
     }
 
     const artRow = db
@@ -7582,12 +7873,15 @@ export function openDatabase(dbPath, options = {}) {
       artRow &&
       (artRow.share_id === shareRow.id || (artRow.root_share_id && artRow.root_share_id === rootId));
     if (!belongsToChain) {
-      throw createHttpError(`未找到附件: ${cleanArtId}`, 404);
+      throw createHttpError(tr(`未找到附件: ${cleanArtId}`, `Artifact not found: ${cleanArtId}`), 404);
     }
 
     const diskPath = resolveArtifactDiskPath(artRow.storage_rel_path);
     if (!fs.existsSync(diskPath)) {
-      throw createHttpError('附件文件不存在或已被清理', 404);
+      throw createHttpError(
+        tr('附件文件不存在或已被清理', 'Artifact file does not exist or has been removed'),
+        404
+      );
     }
 
     return {
@@ -7639,7 +7933,10 @@ export function openDatabase(dbPath, options = {}) {
       is_text: false,
       is_image: isImage,
       content: null,
-      hint: '该产物为二进制或大文件，请使用 download_url（携带 Authorization: Bearer <API_KEY>）下载到本地工作区查看。'
+      hint: tr(
+        '该产物为二进制或大文件，请使用 download_url（携带 Authorization: Bearer <API_KEY>）下载到本地工作区查看。',
+        'This artifact is binary or large; use download_url (with Authorization: Bearer <API_KEY>) to download it locally.'
+      )
     };
     if (include_image && isImage && fileSize > 0 && fileSize <= MAX_INLINE_IMAGE_BYTES) {
       out.image_base64 = fs.readFileSync(diskPath).toString('base64');
@@ -7689,7 +7986,7 @@ export function openDatabase(dbPath, options = {}) {
     const cleanArtId = String(artifactId || '').trim();
     const shareRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(cleanShareId);
     if (!shareRow) {
-      throw createHttpError(`未找到会话分享: ${cleanShareId}`, 404);
+      throw createHttpError(tr(`未找到会话分享: ${cleanShareId}`, `Shared session not found: ${cleanShareId}`), 404);
     }
     const artRow = db
       .prepare("SELECT * FROM session_share_artifacts WHERE id = ? AND status = 'active' LIMIT 1")
@@ -7699,11 +7996,17 @@ export function openDatabase(dbPath, options = {}) {
       artRow &&
       (artRow.share_id === shareRow.id || (artRow.root_share_id && artRow.root_share_id === rootId));
     if (!belongsToChain) {
-      throw createHttpError(`未找到附件: ${cleanArtId}`, 404);
+      throw createHttpError(tr(`未找到附件: ${cleanArtId}`, `Artifact not found: ${cleanArtId}`), 404);
     }
 
     if (!canDeleteArtifact(artRow, shareRow.shared_by_user_id, shareRow.enterprise_id, user)) {
-      throw createHttpError('Forbidden: 仅上传人、分享发起人或管理员可删除该附件', 403);
+      throw createHttpError(
+        tr(
+          'Forbidden: 仅上传人、分享发起人或管理员可删除该附件',
+          'Forbidden: Only the uploader, share creator, or an admin can delete this artifact'
+        ),
+        403
+      );
     }
 
     db.prepare("UPDATE session_share_artifacts SET status = 'deleted' WHERE id = ?").run(cleanArtId);
@@ -7737,7 +8040,7 @@ export function openDatabase(dbPath, options = {}) {
     const cleanLinkId = String(linkId || '').trim();
     const linkRow = db.prepare('SELECT * FROM session_share_links WHERE id = ? LIMIT 1').get(cleanLinkId);
     if (!linkRow || linkRow.status !== 'active') {
-      throw createHttpError(`未找到外链或已撤销: ${cleanLinkId}`, 404);
+      throw createHttpError(tr(`未找到外链或已撤销: ${cleanLinkId}`, `Share link not found or revoked: ${cleanLinkId}`), 404);
     }
     const role = user ? normalizeRole(user.role) : 'super_admin';
     const isCreator = Boolean(
@@ -7747,7 +8050,13 @@ export function openDatabase(dbPath, options = {}) {
       role === 'super_admin' ||
       (role === 'org_admin' && Boolean(user?.enterprise_id) && user.enterprise_id === linkRow.enterprise_id);
     if (!isCreator && !isAdmin) {
-      throw createHttpError('Forbidden: 仅外链创建人或企业管理员可上传外链附件', 403);
+      throw createHttpError(
+        tr(
+          'Forbidden: 仅外链创建人或企业管理员可上传外链附件',
+          'Forbidden: Only the link creator or an org admin can upload link artifacts'
+        ),
+        403
+      );
     }
 
     const artId = `art_${crypto.randomBytes(8).toString('hex')}`;
@@ -7795,7 +8104,7 @@ export function openDatabase(dbPath, options = {}) {
         cleanNote,
         user?.id ? Number(user.id) : null,
         user?.username || '',
-        user?.display_name || user?.username || '团队成员',
+        user?.display_name || user?.username || tr('团队成员', 'Team Member'),
         user?.department_name || '',
         now
       );
@@ -7822,28 +8131,34 @@ export function openDatabase(dbPath, options = {}) {
     const cleanToken = String(token || '').trim();
     const cleanArtId = String(artifactId || '').trim();
     if (!cleanToken || !cleanArtId) {
-      throw createHttpError('分享外链或附件不存在', 404);
+      throw createHttpError(tr('分享外链或附件不存在', 'Share link or artifact does not exist'), 404);
     }
 
     const linkRow = db.prepare('SELECT * FROM session_share_links WHERE token = ? LIMIT 1').get(cleanToken);
     if (!linkRow || linkRow.status !== 'active') {
-      throw createHttpError('该分享外链不存在或已被撤销', 404);
+      throw createHttpError(
+        tr('该分享外链不存在或已被撤销', 'This share link does not exist or has been revoked'),
+        404
+      );
     }
     const now = new Date().toISOString();
     if (linkRow.expires_at && linkRow.expires_at <= now) {
-      throw createHttpError('该分享外链已过期', 410);
+      throw createHttpError(tr('该分享外链已过期', 'This share link has expired'), 410);
     }
 
     const artRow = db
       .prepare("SELECT * FROM session_share_artifacts WHERE id = ? AND link_id = ? AND status = 'active' LIMIT 1")
       .get(cleanArtId, linkRow.id);
     if (!artRow) {
-      throw createHttpError(`未找到外链附件: ${cleanArtId}`, 404);
+      throw createHttpError(tr(`未找到外链附件: ${cleanArtId}`, `Link artifact not found: ${cleanArtId}`), 404);
     }
 
     const diskPath = resolveArtifactDiskPath(artRow.storage_rel_path);
     if (!fs.existsSync(diskPath)) {
-      throw createHttpError('附件文件不存在或已被清理', 404);
+      throw createHttpError(
+        tr('附件文件不存在或已被清理', 'Artifact file does not exist or has been removed'),
+        404
+      );
     }
 
     return {
@@ -7862,17 +8177,23 @@ export function openDatabase(dbPath, options = {}) {
     const cleanArtId = String(artifactId || '').trim();
     const linkRow = db.prepare('SELECT * FROM session_share_links WHERE id = ? LIMIT 1').get(cleanLinkId);
     if (!linkRow) {
-      throw createHttpError(`未找到外链: ${cleanLinkId}`, 404);
+      throw createHttpError(tr(`未找到外链: ${cleanLinkId}`, `Share link not found: ${cleanLinkId}`), 404);
     }
     const artRow = db
       .prepare("SELECT * FROM session_share_artifacts WHERE id = ? AND link_id = ? AND status = 'active' LIMIT 1")
       .get(cleanArtId, linkRow.id);
     if (!artRow) {
-      throw createHttpError(`未找到外链附件: ${cleanArtId}`, 404);
+      throw createHttpError(tr(`未找到外链附件: ${cleanArtId}`, `Link artifact not found: ${cleanArtId}`), 404);
     }
 
     if (!canDeleteArtifact(artRow, linkRow.created_by_user_id, linkRow.enterprise_id, user)) {
-      throw createHttpError('Forbidden: 仅上传人、外链创建人或企业管理员可删除该附件', 403);
+      throw createHttpError(
+        tr(
+          'Forbidden: 仅上传人、外链创建人或企业管理员可删除该附件',
+          'Forbidden: Only the uploader, link creator, or an org admin can delete this artifact'
+        ),
+        403
+      );
     }
 
     db.prepare("UPDATE session_share_artifacts SET status = 'deleted' WHERE id = ?").run(cleanArtId);

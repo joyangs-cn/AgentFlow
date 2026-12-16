@@ -1,5 +1,7 @@
 # agent-flow-plugin
 
+**English** | [简体中文](./README.zh-CN.md)
+
 `agent-flow` is a zero-dependency Go CLI and cross-agent context collaboration & sharing desktop client that organizes AI coding workflows (prompts, work summaries, deliverables, token usage, and touched files) across **Claude Code**, **Codex**, **Antigravity**, **WorkBuddy / CodeBuddy**, and **Cursor**, enabling one-click read-only share links and cross-role AI handoffs via `progress-dashboard-server`.
 
 ## Key Features
@@ -18,6 +20,7 @@
   - **macOS (`AgentFlow.app`)**: Native Swift Cocoa menu bar app (`LSUIElement=true`, Dock icon hidden) with `WKWebView` Control Center (`1120x760`) and topmost floating `NSPanel` (`470x370`) for real-time hook consent.
   - **Windows (`AgentFlow-windows-amd64.exe`)**: Pure Go Win32 `Shell_NotifyIconW` system tray app (`-H=windowsgui`) with native popup menu, balloon alerts, chromeless Edge/Chrome `--app=` windows, and built-in `hook`/`flush`/`doctor` CLI subcommands.
   - **Privacy & Governance (`~/.model-reporter/policy.json`)**: Supports `ask` / `auto` / `manual` modes, 1-hour pause, per-project allow/ask/deny rules, custom literal & `re:` redaction terms, selective local history scan & sync, remote session deletion, team relay handoff shares, and read-only share links.
+- **Bilingual Desktop & CLI (`zh-CN` / `en`)**: Automatically detects PC OS locale across macOS, Windows, and Linux, adapts the Desktop WebView automatically, and provides a manual language switcher in Settings and the Sidebar.
 
 ## Build
 
@@ -77,11 +80,13 @@ You can also re-sync historical sessions anytime:
   --employee-id emp-001 \
   --employee-name "Alice" \
   --email "alice@example.com" \
-  --department "Engineering"
+  --department "Engineering" \
+  --lang auto
 ```
 
 - `--org <slug>`: Enterprise/organization slug (e.g., `geekcloud`), carried in `org_slug` and `employee.org` on uploaded events.
 - `--token <ENTERPRISE_INGEST_KEY>`: Enterprise-level `ingest_key` or personal `mr_pat_*` token (sent as `Authorization: Bearer <token>`).
+- `--lang <auto|zh-CN|en>`: Language preference saved to `~/.model-reporter/config.json` (`auto` by default).
 
 3. **Verify installation health**:
 
@@ -121,7 +126,7 @@ Ready-to-distribute native plugin manifests and hook definitions are also provid
 
 ## Configuration & Environment Variables
 
-- Default config path: `~/.model-reporter/config.json`
+- Default config path: `~/.model-reporter/config.json` (supports `"language": "auto" | "zh-CN" | "en"`).
 - Supported environment variable overrides:
   - `MODEL_REPORTER_HOME`: Override base directory (`~/.model-reporter`)
   - `MODEL_REPORTER_SERVER_URL`: Upload server URL
@@ -131,7 +136,15 @@ Ready-to-distribute native plugin manifests and hook definitions are also provid
   - `MODEL_REPORTER_EMPLOYEE_NAME`
   - `MODEL_REPORTER_EMPLOYEE_EMAIL`
   - `MODEL_REPORTER_DEPARTMENT`
+  - `MODEL_REPORTER_LANG`: Language override (`auto` | `zh-CN` | `en`)
 - Project identification priority: `.model-reporter.json` in workspace > Git remote / `.git/config` > workspace directory name > `"general"`.
+
+### Language & Localization
+
+- **Supported Locales**: `zh-CN` (Simplified Chinese) and `en` (English). Defaults to `auto`.
+- **Automatic PC OS Detection**: When set to `auto`, `agent-flow` resolves the host OS language automatically via `AppleLanguages` on macOS, the Win32 user locale on Windows, and `LC_*` / `LANG` / `/etc/locale.conf` on Linux.
+- **Desktop WebView & Manual Switcher**: The Desktop Control Center and consent popup WebView adapt automatically to the active language and offer a manual language switcher in **Settings** and the **Sidebar**.
+- **Explicit Configuration**: Set `MODEL_REPORTER_LANG` (`auto` | `zh-CN` | `en`), configure `"language"` in `~/.model-reporter/config.json`, or run `agent-flow init --lang <auto|zh-CN|en>`.
 
 ## Testing
 

@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	mainWindowTitlePrefix    = "AgentFlow Desktop"
-	consentWindowTitlePrefix = "AgentFlow · 会话同步确认"
+	mainWindowTitlePrefix = "AgentFlow Desktop"
+	consentWindowTitleZH  = "AgentFlow · 会话同步确认"
+	consentWindowTitleEN  = "AgentFlow · Session Sync Consent"
 
 	defaultMainLogicalWidth  = 1120
 	defaultMainLogicalHeight = 760
@@ -35,9 +36,14 @@ type WindowBounds struct {
 	Maximized bool `json:"maximized,omitempty"`
 }
 
+func isConsentWindowTitle(title string) bool {
+	return strings.Contains(title, consentWindowTitleZH) ||
+		strings.Contains(title, consentWindowTitleEN)
+}
+
 func isMainWindowTitle(title string) bool {
 	return strings.Contains(title, mainWindowTitlePrefix) &&
-		!strings.Contains(title, consentWindowTitlePrefix)
+		!isConsentWindowTitle(title)
 }
 
 func clampDPI(dpi int32) int32 {

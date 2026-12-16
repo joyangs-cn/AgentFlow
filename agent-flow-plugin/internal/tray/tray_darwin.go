@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 type darwinController struct {
@@ -43,6 +45,9 @@ func (c *darwinController) Run(ctx context.Context) error {
 			args = append(args, "--token", c.localToken)
 		}
 		cmd := exec.Command(binPath, args...)
+		if pref := i18n.ConfiguredLanguage(); pref != "" {
+			cmd.Env = append(os.Environ(), "MODEL_REPORTER_LANG="+pref)
+		}
 		if err := cmd.Start(); err == nil {
 			exited := make(chan struct{})
 			c.mu.Lock()
@@ -98,7 +103,7 @@ func (c *darwinController) PopupConsent(sessionKey, title, projectPath string) {
 
 	displayTitle := strings.TrimSpace(title)
 	if displayTitle == "" {
-		displayTitle = "新 AI 会话待确认上传"
+		displayTitle = i18n.Pick("新 AI 会话待确认上传", "New AI session waiting for upload consent")
 	}
 	subtitle := filepath.Base(strings.TrimSpace(projectPath))
 	if subtitle == "." || subtitle == "/" {

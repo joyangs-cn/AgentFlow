@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/installer"
 	"modelreporter/agent-flow/internal/remote"
 )
@@ -263,6 +264,8 @@ func TestStreamParserAllSchemas(t *testing.T) {
 }
 
 func TestPromptsRoleAwareAndPlaceholders(t *testing.T) {
+	t.Cleanup(i18n.WithLang(i18n.LangZH))
+
 	empRC := RoleContextFromAuth(&remote.AuthMeResponse{
 		User: &remote.AuthUser{
 			Role:           "employee",
@@ -301,6 +304,25 @@ func TestPromptsRoleAwareAndPlaceholders(t *testing.T) {
 	custom := BuildReportPrompt("daily", "日期={{date}} 员工={{employee_name}} 范围={{scope_label}}", adminRC, now)
 	if !strings.Contains(custom, "日期=2026-12-07") || !strings.Contains(custom, "员工=张伟") || !strings.Contains(custom, "极客云 · 仅平台研发部及下级部门") {
 		t.Fatalf("placeholder interpolation failed: %s", custom)
+	}
+
+	restoreEN := i18n.WithLang(i18n.LangEN)
+	defer restoreEN()
+	adminEN := RoleContextFromAuth(&remote.AuthMeResponse{
+		User: &remote.AuthUser{
+			Role:           "dept_admin",
+			DisplayName:    "Wei Zhang",
+			EmployeeID:     "emp-001",
+			DepartmentName: "Platform R&D",
+			EnterpriseName: "GeekCloud",
+		},
+	}, config.Config{})
+	promptEN := DefaultReportPrompt("weekly", adminEN)
+	if !strings.Contains(promptEN, "## I. Personal Work Progress") || !strings.Contains(promptEN, "## II. Team / Department Overview") {
+		t.Fatalf("english admin prompt missing sections: %s", promptEN)
+	}
+	if !strings.Contains(adminEN.ScopeLabel, "Platform R&D & Sub-departments Only") {
+		t.Fatalf("unexpected English ScopeLabel: %q", adminEN.ScopeLabel)
 	}
 }
 

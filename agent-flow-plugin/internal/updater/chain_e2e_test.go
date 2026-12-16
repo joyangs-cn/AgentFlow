@@ -487,7 +487,7 @@ func TestChainE2ECorruptPatchFallback(t *testing.T) {
 				GOARCH:         "amd64",
 				SkipRestart:    true,
 				OnProgress: func(p UpdateProgress) {
-					if strings.Contains(p.Message, "切换完整下载") {
+					if strings.Contains(p.Message, "切换完整下载") || strings.Contains(p.Message, "switching to full download") {
 						fallbackSaw.Store(true)
 					}
 				},

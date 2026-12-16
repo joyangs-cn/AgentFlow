@@ -1,9 +1,10 @@
 package assistant
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 // AuthRequirement describes a detected CLI authentication/login requirement.
@@ -149,7 +150,7 @@ func DetectAuthRequired(engine EngineID, errStr, content, stderr string) AuthReq
 	return AuthRequirement{
 		Required: true,
 		Engine:   normEngine,
-		Reason:   fmt.Sprintf("本地 %s 尚未登录或授权已过期，请在终端完成登录后重试", name),
+		Reason:   i18n.Pickf("本地 %s 尚未登录或授权已过期，请在终端完成登录后重试", "Local %s is not signed in or authorization has expired. Please sign in via terminal and retry.", name),
 		LoginCmd: loginCmd,
 		LoginURL: loginURL,
 	}

@@ -16,6 +16,7 @@ import (
 
 	"modelreporter/agent-flow/internal/assistant"
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/remote"
 	syncer "modelreporter/agent-flow/internal/sync"
 )
@@ -175,13 +176,23 @@ var workspaceNoiseFilenames = map[string]bool{
 	"tsconfig.tsbuildinfo": true,
 }
 
-var relayStageDescriptions = map[string]string{
-	"general": "通用协作 (general)",
-	"product": "产品规划 / 需求移交 (product)",
-	"design":  "设计出图 / 交互视觉移交 (design)",
-	"dev":     "开发实现 / 技术移交 (dev)",
-	"qa":      "测试验收 / 质量移交 (qa)",
-	"ops":     "发布运维 / 上线移交 (ops)",
+func resolveRelayStageDescription(stage string) string {
+	switch strings.TrimSpace(stage) {
+	case "product":
+		return i18n.Pick("产品规划 / 需求移交 (product)", "Product Planning / Requirements Handoff (product)")
+	case "design":
+		return i18n.Pick("设计出图 / 交互视觉移交 (design)", "Design / UX Visual Handoff (design)")
+	case "dev":
+		return i18n.Pick("开发实现 / 技术移交 (dev)", "Engineering / Technical Handoff (dev)")
+	case "qa":
+		return i18n.Pick("测试验收 / 质量移交 (qa)", "QA / Acceptance Handoff (qa)")
+	case "ops":
+		return i18n.Pick("发布运维 / 上线移交 (ops)", "Release / Ops Handoff (ops)")
+	case "", "general":
+		return i18n.Pick("通用协作 (general)", "General Collaboration (general)")
+	default:
+		return strings.TrimSpace(stage)
+	}
 }
 
 func (s *Server) resolveRelayAnalyzeEngine(ctx context.Context, rawEngine string) (config.Config, assistant.MCPConfig, assistant.AssistantSettings, assistant.EngineInfo, *engineNotInstalledError) {
@@ -345,9 +356,10 @@ func (s *Server) executeRelayArtifactAnalysis(
 	rc *remote.Client,
 	onProgress func(phase, message string, extra map[string]any),
 ) relayAnalysisResult {
-	onProgress("collecting", "正在收集本轮会话上下文与本地候选文件...", nil)
+	abortedErr := i18n.Pick("已取消本地 Agent 产物分析", "Local agent artifact analysis canceled")
+	onProgress("collecting", i18n.Pick("正在收集本轮会话上下文与本地候选文件...", "Collecting session context and local candidate files..."), nil)
 	if runCtx.Err() != nil {
-		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+		return relayAnalysisResult{Aborted: true, Err: errors.New(abortedErr)}
 	}
 
 	sessionIDs := collectUniqueSessionIDs(req.SessionID, req.SessionIDs)
@@ -362,7 +374,7 @@ func (s *Server) executeRelayArtifactAnalysis(
 		RemoteClient:  rc,
 	})
 	if runCtx.Err() != nil {
-		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+		return relayAnalysisResult{Aborted: true, Err: errors.New(abortedErr)}
 	}
 
 	primaryWS := strings.TrimSpace(discovered.WorkspacePath)
@@ -375,7 +387,7 @@ func (s *Server) executeRelayArtifactAnalysis(
 
 	candidates := mergeRecentWorkspaceDeliverables(runCtx, discovered.Items, primaryWS, s.now())
 	if runCtx.Err() != nil {
-		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+		return relayAnalysisResult{Aborted: true, Err: errors.New(abortedErr)}
 	}
 	turns := fetchSessionTurnSnippets(runCtx, rc, sessionIDs)
 	if len(turns) == 0 && len(sessionIDs) > 0 && runCtx.Err() == nil {
@@ -383,10 +395,10 @@ func (s *Server) executeRelayArtifactAnalysis(
 	}
 
 	if runCtx.Err() != nil {
-		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+		return relayAnalysisResult{Aborted: true, Err: errors.New(abortedErr)}
 	}
 
-	onProgress("analyzing", fmt.Sprintf("正在调用本地 %s 分析本轮移交产物...", eng.Name), map[string]any{
+	onProgress("analyzing", i18n.Pickf("正在调用本地 %s 分析本轮移交产物...", "Analyzing handoff deliverables with local %s...", eng.Name), map[string]any{
 		"candidate_count": len(candidates),
 	})
 
@@ -424,16 +436,16 @@ func (s *Server) executeRelayArtifactAnalysis(
 			toolMu.Unlock()
 			label := strings.TrimSpace(ev.ToolEvent.Name)
 			if label == "" {
-				label = "分析文件"
+				label = i18n.Pick("分析文件", "Inspecting file")
 			}
-			onProgress("analyzing", fmt.Sprintf("本地 %s 正在检查：%s", eng.Name, label), map[string]any{
+			onProgress("analyzing", i18n.Pickf("本地 %s 正在检查：%s", "Local %s inspecting: %s", eng.Name, label), map[string]any{
 				"tool_calls": toolSnapshot,
 			})
 		},
 	})
 
 	if errors.Is(runCtx.Err(), context.Canceled) {
-		return relayAnalysisResult{Aborted: true, Err: errors.New("已取消本地 Agent 产物分析")}
+		return relayAnalysisResult{Aborted: true, Err: errors.New(abortedErr)}
 	}
 
 	errStr := ""
@@ -446,14 +458,14 @@ func (s *Server) executeRelayArtifactAnalysis(
 	}
 	if runErr != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return relayAnalysisResult{Err: errors.New("本地 Agent 产物分析超时，请稍后重试或手动选择文件上传")}
+			return relayAnalysisResult{Err: errors.New(i18n.Pick("本地 Agent 产物分析超时，请稍后重试或手动选择文件上传", "Local agent artifact analysis timed out. Please retry or select files manually."))}
 		}
 		return relayAnalysisResult{Err: runErr}
 	}
 
 	plan, parseErr := parseRelayArtifactPlan(res.Content)
 	if parseErr != nil {
-		return relayAnalysisResult{Err: fmt.Errorf("未能从 %s 返回中解析出产物清单：%v", eng.Name, parseErr)}
+		return relayAnalysisResult{Err: fmt.Errorf(i18n.Pick("未能从 %s 返回中解析出产物清单：%v", "failed to parse artifact list from %s output: %v"), eng.Name, parseErr)}
 	}
 
 	alreadySet := make(map[string]bool, len(req.AlreadyUploadedPaths))
@@ -477,7 +489,7 @@ func (s *Server) executeRelayArtifactAnalysis(
 		if len(items) >= maxAutoRelayArtifacts {
 			skipped = append(skipped, relayAutoSkippedArtifact{
 				Path:   item.Path,
-				Reason: fmt.Sprintf("超过单轮自动识别数量上限（%d 个）", maxAutoRelayArtifacts),
+				Reason: i18n.Pickf("超过单轮自动识别数量上限（%d 个）", "Exceeded per-round auto-selection limit (%d files)", maxAutoRelayArtifacts),
 			})
 			continue
 		}
@@ -488,7 +500,7 @@ func (s *Server) executeRelayArtifactAnalysis(
 		}
 		key := cleanAbsKey(resolvedPath)
 		if alreadySet[key] || seenUpload[key] {
-			skipped = append(skipped, relayAutoSkippedArtifact{Path: resolvedPath, Reason: "已上传或重复文件"})
+			skipped = append(skipped, relayAutoSkippedArtifact{Path: resolvedPath, Reason: i18n.Pick("已上传或重复文件", "Already uploaded or duplicate file")})
 			continue
 		}
 		seenUpload[key] = true
@@ -497,14 +509,14 @@ func (s *Server) executeRelayArtifactAnalysis(
 			note = strings.TrimSpace(item.Reason)
 		}
 		if note == "" {
-			note = fmt.Sprintf("由本地 %s 自动识别为本轮交付产物", eng.Name)
+			note = i18n.Pickf("由本地 %s 自动识别为本轮交付产物", "Auto-identified as a deliverable by local %s", eng.Name)
 		}
 		note = truncateRunes(note, 200)
 
 		var size int64
 		var modTime string
 		source := "agent_discovered"
-		sourceLabel := "AI 发现产物"
+		sourceLabel := i18n.Pick("AI 发现产物", "AI Discovered")
 		mimeType := detectArtifactMimeType(resolvedPath)
 		if cand, ok := candidateByKey[key]; ok {
 			size = cand.Size
@@ -720,11 +732,11 @@ func (s *Server) runRelayAutoArtifactsJob(
 				"uploaded":       uploaded,
 				"uploaded_count": len(uploaded),
 				"skipped":        skipped,
-				"error":          "上传过程已取消",
+				"error":          i18n.Pick("上传过程已取消", "Upload canceled"),
 			})
 			return
 		}
-		broadcastProgress("uploading", fmt.Sprintf("正在上传产物 (%d/%d)：%s", i+1, len(toUpload), item.Name), map[string]any{
+		broadcastProgress("uploading", i18n.Pickf("正在上传产物 (%d/%d)：%s", "Uploading artifact (%d/%d): %s", i+1, len(toUpload), item.Name), map[string]any{
 			"uploaded_index": i + 1,
 			"total_selected": len(toUpload),
 			"current_file":   item.Name,
@@ -775,7 +787,7 @@ func (s *Server) runRelayAutoArtifactsJob(
 		doneExtra["mcp_prompt"] = latestPrompt
 	}
 	if len(uploaded) == 0 && len(uploadErrors) > 0 {
-		doneExtra["error"] = "产物上传失败: " + uploadErrors[0]
+		doneExtra["error"] = i18n.Pick("产物上传失败: ", "Artifact upload failed: ") + uploadErrors[0]
 		broadcastDone("error", doneExtra)
 		return
 	}
@@ -1004,7 +1016,7 @@ func mergeRecentWorkspaceDeliverables(ctx context.Context, existing []LocalArtif
 					Size:        info.Size(),
 					MimeType:    detectArtifactMimeType(cleanPath),
 					Source:      "workspace_recent",
-					SourceLabel: "工作区近期文档/产物",
+					SourceLabel: i18n.Pick("工作区近期文档/产物", "Recent Workspace Doc/Artifact"),
 					ModTime:     info.ModTime().UTC().Format(time.RFC3339),
 					TooLarge:    false,
 					modTimeUnix: info.ModTime().UnixNano(),
@@ -1066,12 +1078,85 @@ func buildRelayArtifactAnalysisPrompt(
 	candidates []LocalArtifactCandidate,
 ) string {
 	var b strings.Builder
-	stageDesc := relayStageDescriptions[strings.TrimSpace(req.Stage)]
-	if stageDesc == "" {
-		stageDesc = strings.TrimSpace(req.Stage)
-	}
-	if stageDesc == "" {
-		stageDesc = relayStageDescriptions["general"]
+	stageDesc := resolveRelayStageDescription(req.Stage)
+
+	if i18n.IsEnglish() {
+		b.WriteString("You are executing the 'Auto-Identify Round Deliverables' task for AgentFlow team relay (READ-ONLY analysis mode; do not modify any local files).\n")
+		b.WriteString("Based on the relay metadata, session context, and local candidate files, identify which local files are key deliverables that should be uploaded for the downstream teammate.\n\n")
+
+		b.WriteString("## Relay Info\n")
+		b.WriteString("- Handoff Stage: " + stageDesc + "\n")
+		if t := strings.TrimSpace(req.Title); t != "" {
+			b.WriteString("- Relay Title: " + t + "\n")
+		}
+		if note := strings.TrimSpace(req.HandoffNote); note != "" {
+			b.WriteString("- Handoff Note: " + note + "\n")
+		}
+		if workspacePath != "" {
+			b.WriteString("- Workspace Path: " + workspacePath + "\n")
+		}
+		if len(req.AlreadyUploadedPaths) > 0 {
+			b.WriteString("- Already Uploaded (skip): " + strings.Join(req.AlreadyUploadedPaths, ", ") + "\n")
+		}
+
+		if len(turns) > 0 {
+			b.WriteString("\n## Related Session Summary (Recent Turns)\n")
+			for idx, turn := range turns {
+				fmt.Fprintf(&b, "%d. ", idx+1)
+				if turn.Prompt != "" {
+					b.WriteString("User: " + turn.Prompt)
+				}
+				if turn.Summary != "" {
+					if turn.Prompt != "" {
+						b.WriteString(" | ")
+					}
+					b.WriteString("Progress/Reply: " + turn.Summary)
+				}
+				b.WriteString("\n")
+			}
+		}
+
+		b.WriteString("\n## Local Candidate Files\n")
+		if len(candidates) == 0 {
+			b.WriteString("(No candidate files found automatically; if a workspace path is provided, you may inspect read-only to find key newly created deliverables.)\n")
+		} else {
+			for idx, c := range candidates {
+				fmt.Fprintf(
+					&b,
+					"%d. [%s] %s | Abs Path: %s | Size: %d bytes | Modified: %s\n",
+					idx+1,
+					c.SourceLabel,
+					c.RelPath,
+					c.Path,
+					c.Size,
+					c.ModTime,
+				)
+			}
+		}
+
+		b.WriteString(`
+## Selection Principles (Important)
+1. Focus on high-value handoff deliverables rather than scattered source file edits.
+2. Prioritize files directly matching the handoff stage, title, note, or session outcome (PRDs, design specs, diagrams, screenshots, architecture docs, API specs, test reports, release notes, etc.).
+3. NEVER select sensitive or noisy files: .env, keys/certs (.pem/.key), credential configs, .git, node_modules, lockfiles (package-lock.json/go.sum), build artifacts.
+4. Select at most 10 key files ordered by importance. If this session only has routine discussion with no standalone deliverables, return an empty array "artifacts": [].
+5. If read-only workspace inspection reveals key newly created deliverables absent from the candidate list, include their real absolute paths.
+6. Write a concise note (15-40 words) for each selected file explaining its purpose in this handoff.
+
+## Output Format
+At the end of your reply, output ONLY one valid JSON code block (no comments or extra fields):
+` + "```json" + `
+{
+  "summary": "One-sentence summary of deliverables identified in this round",
+  "artifacts": [
+    {
+      "path": "/existing/absolute/path/to/local/file",
+      "note": "Brief description of this file's role in the handoff"
+    }
+  ]
+}
+` + "```" + "\n")
+		return b.String()
 	}
 
 	b.WriteString("你正在执行 AgentFlow 团队流转（接力）的「本轮移交产物自动识别」任务（只读分析模式，请勿修改任何本地文件）。\n")
@@ -1320,7 +1405,7 @@ func resolveAndValidateRelayArtifactPath(
 ) (resolvedAbs string, relPath string, skipReason string) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
-		return "", "", "路径为空"
+		return "", "", i18n.Pick("路径为空", "Path is empty")
 	}
 
 	var resolved string
@@ -1341,26 +1426,26 @@ func resolveAndValidateRelayArtifactPath(
 		}
 	}
 	if resolved == "" || !filepath.IsAbs(resolved) {
-		return "", "", "无法解析为有效本地路径"
+		return "", "", i18n.Pick("无法解析为有效本地路径", "Cannot resolve to a valid local path")
 	}
 	if isSensitiveOrForbiddenArtifactPath(resolved, homeDir) {
-		return "", "", "已拦截敏感或受限路径"
+		return "", "", i18n.Pick("已拦截敏感或受限路径", "Blocked sensitive or restricted path")
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", "文件不存在"
+			return "", "", i18n.Pick("文件不存在", "File does not exist")
 		}
 		return "", "", err.Error()
 	}
 	if !info.Mode().IsRegular() {
-		return "", "", "非普通文件"
+		return "", "", i18n.Pick("非普通文件", "Not a regular file")
 	}
 	if info.Size() <= 0 {
-		return "", "", "文件为空"
+		return "", "", i18n.Pick("文件为空", "File is empty")
 	}
 	if info.Size() > maxLocalArtifactBytes {
-		return "", "", "超过 50MB 大小限制"
+		return "", "", i18n.Pick("超过 50MB 大小限制", "Exceeds 50MB size limit")
 	}
 	if relPath == "" {
 		if ws := strings.TrimSpace(workspacePath); ws != "" {

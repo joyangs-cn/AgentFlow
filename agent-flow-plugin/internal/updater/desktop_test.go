@@ -405,7 +405,7 @@ func TestApplyDesktopUpdateDeltaChainAndFallbacks(t *testing.T) {
 		GOARCH:         "amd64",
 		SkipRestart:    true,
 		OnProgress: func(p UpdateProgress) {
-			if strings.Contains(p.Message, "切换") {
+			if strings.Contains(p.Message, "切换") || strings.Contains(p.Message, "switching to full download") {
 				fallbackSeen.Store(true)
 			}
 		},

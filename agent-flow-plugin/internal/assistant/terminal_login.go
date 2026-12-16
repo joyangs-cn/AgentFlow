@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 // TerminalLoginRequest configures opening a local terminal window to guide user authentication for an AI CLI.
@@ -34,7 +35,7 @@ type TerminalLoginResult struct {
 func LaunchEngineLoginTerminal(ctx context.Context, req TerminalLoginRequest) (TerminalLoginResult, error) {
 	engine := NormalizeEngineID(string(req.Engine))
 	if !IsValidEngine(engine) {
-		return TerminalLoginResult{}, fmt.Errorf("不支持的本地引擎: %s", req.Engine)
+		return TerminalLoginResult{}, fmt.Errorf(i18n.Pick("不支持的本地引擎: %s", "unsupported local engine: %s"), req.Engine)
 	}
 
 	binPath := strings.TrimSpace(req.BinaryPath)
@@ -42,12 +43,12 @@ func LaunchEngineLoginTerminal(ctx context.Context, req TerminalLoginRequest) (T
 		binPath = FindEngineBinary(engine, req.UserHome)
 	}
 	if binPath == "" || !isRegularFile(binPath) {
-		return TerminalLoginResult{}, fmt.Errorf("未检测到本地 %s CLI 可执行文件，请先完成安装", EngineDisplayName(engine))
+		return TerminalLoginResult{}, fmt.Errorf(i18n.Pick("未检测到本地 %s CLI 可执行文件，请先完成安装", "local %s CLI executable not found; please install it first"), EngineDisplayName(engine))
 	}
 
 	loginCmd, _, _, _, ok := EngineLoginSpec(engine)
 	if !ok {
-		return TerminalLoginResult{}, fmt.Errorf("未找到 %s 的登录配置", EngineDisplayName(engine))
+		return TerminalLoginResult{}, fmt.Errorf(i18n.Pick("未找到 %s 的登录配置", "login configuration not found for %s"), EngineDisplayName(engine))
 	}
 
 	tmpDir := resolveLoginTmpDir(req.HomeDir)
@@ -66,7 +67,7 @@ func LaunchEngineLoginTerminal(ctx context.Context, req TerminalLoginRequest) (T
 
 	scriptPath := filepath.Join(tmpDir, fmt.Sprintf("login-%s-%d%s", engine, time.Now().UnixNano(), loginScriptExtension()))
 	if err := os.WriteFile(scriptPath, []byte(scriptBody), 0o700); err != nil {
-		return TerminalLoginResult{}, fmt.Errorf("写入登录引导脚本失败: %w", err)
+		return TerminalLoginResult{}, fmt.Errorf(i18n.Pick("写入登录引导脚本失败: %w", "failed to write login helper script: %w"), err)
 	}
 
 	terminalName, err := openTerminalWithScript(ctx, scriptPath, engine, loginCmd)
@@ -107,11 +108,11 @@ func BuildPOSIXLoginScript(engine EngineID, binPath, enrichedPATH string) string
 	sb.WriteString("unset AGENT_FLOW_INTERNAL\n\n")
 	sb.WriteString("echo \"========================================\"\n")
 	sb.WriteString("echo ")
-	sb.WriteString(posixSingleQuote(" AgentFlow · " + displayName + " 登录引导"))
+	sb.WriteString(posixSingleQuote(i18n.Pickf(" AgentFlow · %s 登录引导", " AgentFlow - %s Sign-In Guide", displayName)))
 	sb.WriteString("\n")
 	if loginCmd != "" {
 		sb.WriteString("echo ")
-		sb.WriteString(posixSingleQuote(" 执行命令: " + loginCmd))
+		sb.WriteString(posixSingleQuote(i18n.Pickf(" 执行命令: %s", " Running: %s", loginCmd)))
 		sb.WriteString("\n")
 	}
 	sb.WriteString("echo \"========================================\"\n")
@@ -122,7 +123,10 @@ func BuildPOSIXLoginScript(engine EngineID, binPath, enrichedPATH string) string
 	if fallbackInteractive && len(loginArgs) > 0 {
 		sb.WriteString("if [ \"$rc\" -ne 0 ]; then\n")
 		sb.WriteString("  echo \"\"\n")
-		sb.WriteString("  echo \"登录子命令退出码为 $rc，正在启动交互模式（按提示完成登录或输入 /login）...\"\n")
+		sb.WriteString(i18n.Pick(
+			"  echo \"登录子命令退出码为 $rc，正在启动交互模式（按提示完成登录或输入 /login）...\"\n",
+			"  echo \"Login subcommand exited with code $rc, launching interactive mode (follow prompts or type /login)...\"\n",
+		))
 		sb.WriteString("  ")
 		sb.WriteString(posixSingleQuote(binPath))
 		sb.WriteString("\n")
@@ -131,11 +135,20 @@ func BuildPOSIXLoginScript(engine EngineID, binPath, enrichedPATH string) string
 	}
 	sb.WriteString("\necho \"\"\n")
 	sb.WriteString("if [ \"$rc\" -eq 0 ]; then\n")
-	sb.WriteString("  echo \"✓ 登录流程已完成，可关闭此窗口，返回 AgentFlow 点击「已完成登录，立即重试」。\"\n")
+	sb.WriteString(i18n.Pick(
+		"  echo \"✓ 登录流程已完成，可关闭此窗口，返回 AgentFlow 点击「已完成登录，立即重试」。\"\n",
+		"  echo \"✓ Sign-in finished. You can close this window and click 'I've Signed In, Retry' in AgentFlow.\"\n",
+	))
 	sb.WriteString("else\n")
-	sb.WriteString("  echo \"⚠ 命令退出码为 $rc，请检查终端提示信息；如仍未登录，可在下方手动执行登录命令。\"\n")
+	sb.WriteString(i18n.Pick(
+		"  echo \"⚠ 命令退出码为 $rc，请检查终端提示信息；如仍未登录，可在下方手动执行登录命令。\"\n",
+		"  echo \"⚠ Command exited with code $rc. Check the terminal output above; if still not signed in, run the login command manually.\"\n",
+	))
 	sb.WriteString("fi\n")
-	sb.WriteString("read -r -p \"按回车键结束...\" _ || true\n")
+	sb.WriteString(i18n.Pick(
+		"read -r -p \"按回车键结束...\" _ || true\n",
+		"read -r -p \"Press Enter to close...\" _ || true\n",
+	))
 	return sb.String()
 }
 
@@ -168,14 +181,14 @@ func BuildWindowsLoginScript(engine EngineID, binPath, enrichedPATH string) stri
 	lines = append(lines,
 		"@echo off",
 		"chcp 65001 >nul",
-		fmt.Sprintf("title AgentFlow - %s", batchSafeText(displayName)+" 登录引导"),
+		fmt.Sprintf("title AgentFlow - %s", batchSafeText(displayName)+i18n.Pick(" 登录引导", " Sign-In Guide")),
 		fmt.Sprintf(`set "PATH=%s"`, batchSafeText(enrichedPATH)),
 		"set AGENT_FLOW_INTERNAL=",
 		"echo ========================================",
-		fmt.Sprintf("echo  AgentFlow - %s 登录引导", batchSafeText(displayName)),
+		fmt.Sprintf("echo  AgentFlow - %s", batchSafeText(displayName)+i18n.Pick(" 登录引导", " Sign-In Guide")),
 	)
 	if loginCmd != "" {
-		lines = append(lines, fmt.Sprintf("echo  执行命令: %s", batchSafeText(loginCmd)))
+		lines = append(lines, fmt.Sprintf("echo  %s%s", i18n.Pick("执行命令: ", "Running: "), batchSafeText(loginCmd)))
 	}
 	lines = append(lines,
 		"echo ========================================",
@@ -187,7 +200,10 @@ func BuildWindowsLoginScript(engine EngineID, binPath, enrichedPATH string) stri
 		lines = append(lines,
 			"if not \"%RC%\"==\"0\" (",
 			"  echo.",
-			"  echo 登录子命令返回错误，正在启动交互界面（请按提示输入 /login 或完成授权）...",
+			i18n.Pick(
+				"  echo 登录子命令返回错误，正在启动交互界面（请按提示输入 /login 或完成授权）...",
+				"  echo Login subcommand returned an error, launching interactive mode - type /login or follow prompts...",
+			),
 			fmt.Sprintf(`  %s"%s"`, invokePrefix, escapedBin),
 			"  set \"RC=%ERRORLEVEL%\"",
 			")",
@@ -196,9 +212,15 @@ func BuildWindowsLoginScript(engine EngineID, binPath, enrichedPATH string) stri
 	lines = append(lines,
 		"echo.",
 		"if \"%RC%\"==\"0\" (",
-		"  echo [OK] 登录流程已完成，可关闭此窗口并返回 AgentFlow 点击「已完成登录，立即重试」。",
+		i18n.Pick(
+			"  echo [OK] 登录流程已完成，可关闭此窗口并返回 AgentFlow 点击「已完成登录，立即重试」。",
+			"  echo [OK] Sign-in finished. Close this window and click \"I've Signed In, Retry\" in AgentFlow.",
+		),
 		") else (",
-		"  echo [!] 登录命令退出码 %RC%，请参考上方提示信息排查后重试。",
+		i18n.Pick(
+			"  echo [!] 登录命令退出码 %RC%，请参考上方提示信息排查后重试。",
+			"  echo [!] Login command exited with code %RC%. Review the output above and try again.",
+		),
 		")",
 		"pause",
 	)

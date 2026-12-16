@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"syscall"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 func loginScriptExtension() string {
@@ -39,5 +41,5 @@ func openTerminalWithScript(_ context.Context, scriptPath string, _ EngineID, lo
 			return cand.bin, nil
 		}
 	}
-	return "", fmt.Errorf("未检测到可用的桌面终端程序，请手动打开终端并执行: %s", loginCmd)
+	return "", fmt.Errorf(i18n.Pick("未检测到可用的桌面终端程序，请手动打开终端并执行: %s", "no supported desktop terminal found; please open a terminal manually and run: %s"), loginCmd)
 }

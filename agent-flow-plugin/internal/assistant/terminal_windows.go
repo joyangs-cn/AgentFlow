@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os/exec"
 	"syscall"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 const winCreateNewConsole = 0x00000010
@@ -30,5 +32,5 @@ func openTerminalWithScript(_ context.Context, scriptPath string, _ EngineID, lo
 	if err := cmd.Start(); err == nil {
 		return "Command Prompt", nil
 	}
-	return "", fmt.Errorf("无法自动打开 Windows 终端，请手动打开终端并执行: %s", loginCmd)
+	return "", fmt.Errorf(i18n.Pick("无法自动打开 Windows 终端，请手动打开终端并执行: %s", "cannot open Windows terminal automatically; please open a terminal manually and run: %s"), loginCmd)
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 const agentFlowMCPServerName = "agentflow"
@@ -37,7 +38,7 @@ func BuildMCPConfig(cfg config.Config) MCPConfig {
 // WriteTempMCPConfigFile writes a 0600 temporary MCP JSON file for CLIs supporting --mcp-config.
 func WriteTempMCPConfigFile(mcpCfg MCPConfig) (string, func(), error) {
 	if !mcpCfg.Configured || mcpCfg.Endpoint == "" {
-		return "", func() {}, errors.New("AgentFlow 服务端地址未配置")
+		return "", func() {}, errors.New(i18n.Pick("AgentFlow 服务端地址未配置", "AgentFlow server URL is not configured"))
 	}
 
 	entry := map[string]any{
@@ -129,7 +130,7 @@ func fileHasMCPServer(path, serverName string) bool {
 // SyncManagedMCP configures the built-in AgentFlow MCP server for engines that read local MCP config files.
 func SyncManagedMCP(ctx context.Context, engine EngineID, binPath, userHome string, mcpCfg MCPConfig) error {
 	if !mcpCfg.Configured || mcpCfg.Endpoint == "" {
-		return errors.New("未配置 AgentFlow 服务端地址，无法写入 MCP 配置")
+		return errors.New(i18n.Pick("未配置 AgentFlow 服务端地址，无法写入 MCP 配置", "AgentFlow server URL is not configured; cannot write MCP config"))
 	}
 
 	switch engine {
@@ -138,7 +139,7 @@ func SyncManagedMCP(ctx context.Context, engine EngineID, binPath, userHome stri
 			binPath = FindEngineBinary(EngineAntigravity, userHome)
 		}
 		if binPath == "" {
-			return errors.New("未检测到 agy 命令")
+			return errors.New(i18n.Pick("未检测到 agy 命令", "agy command not found"))
 		}
 		args := []string{"mcp", "add", "--type", "http"}
 		if mcpCfg.APIKey != "" {
@@ -157,13 +158,13 @@ func SyncManagedMCP(ctx context.Context, engine EngineID, binPath, userHome stri
 			if msg == "" {
 				msg = err.Error()
 			}
-			return fmt.Errorf("agy mcp add 失败: %s", msg)
+			return fmt.Errorf(i18n.Pick("agy mcp add 失败: %s", "agy mcp add failed: %s"), msg)
 		}
 		return nil
 
 	case EngineCursor:
 		if strings.TrimSpace(userHome) == "" {
-			return errors.New("无法定位用户目录，不能写入 ~/.cursor/mcp.json")
+			return errors.New(i18n.Pick("无法定位用户目录，不能写入 ~/.cursor/mcp.json", "unable to resolve home directory; cannot write ~/.cursor/mcp.json"))
 		}
 		mcpPath := filepath.Join(userHome, ".cursor", "mcp.json")
 		if err := mergeCursorMCPConfig(mcpPath, mcpCfg); err != nil {
@@ -193,7 +194,7 @@ func mergeCursorMCPConfig(path string, mcpCfg MCPConfig) error {
 	raw, err := os.ReadFile(path)
 	if err == nil && len(bytes.TrimSpace(raw)) > 0 {
 		if jErr := json.Unmarshal(raw, &root); jErr != nil {
-			return fmt.Errorf("解析 %s 失败: %w", path, jErr)
+			return fmt.Errorf(i18n.Pick("解析 %s 失败: %w", "failed to parse %s: %w"), path, jErr)
 		}
 		_ = os.WriteFile(path+".bak", raw, 0o600)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -241,7 +242,7 @@ func TestMCPConnection(ctx context.Context, mcpCfg MCPConfig) MCPCheckResult {
 		Endpoint:   mcpCfg.Endpoint,
 	}
 	if !mcpCfg.Configured || mcpCfg.Endpoint == "" {
-		res.Error = "尚未配置服务端地址"
+		res.Error = i18n.Pick("尚未配置服务端地址", "Server URL is not configured")
 		return res
 	}
 

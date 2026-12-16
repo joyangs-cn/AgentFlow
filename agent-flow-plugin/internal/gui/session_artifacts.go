@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/policy"
 	"modelreporter/agent-flow/internal/remote"
 	syncer "modelreporter/agent-flow/internal/sync"
@@ -385,7 +386,7 @@ func discoverSessionLocalArtifacts(ctx context.Context, opts discoverSessionArti
 				Size:        info.Size(),
 				MimeType:    detectArtifactMimeType(cleanPath),
 				Source:      "session_artifact",
-				SourceLabel: "会话产物",
+				SourceLabel: i18n.Pick("会话产物", "Session Artifact"),
 				ModTime:     info.ModTime().UTC().Format(time.RFC3339),
 				TooLarge:    info.Size() > maxLocalArtifactBytes,
 				modTimeUnix: info.ModTime().UnixNano(),
@@ -443,7 +444,7 @@ func discoverSessionLocalArtifacts(ctx context.Context, opts discoverSessionArti
 			Size:        info.Size(),
 			MimeType:    detectArtifactMimeType(resolved),
 			Source:      "touched_file",
-			SourceLabel: "变更文件",
+			SourceLabel: i18n.Pick("变更文件", "Modified File"),
 			ModTime:     info.ModTime().UTC().Format(time.RFC3339),
 			TooLarge:    info.Size() > maxLocalArtifactBytes,
 			modTimeUnix: info.ModTime().UnixNano(),

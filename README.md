@@ -1,6 +1,8 @@
 # AgentFlow
 
-**AgentFlow** 是一个零外部依赖、跨 5 大 AI 编程智能体的团队级 AI 上下文协作与分享平台。它由桌面客户端与本地引擎 [`agent-flow-plugin`](./agent-flow-plugin/README.md)（纯 Go 标准库）以及团队协作服务端 [`progress-dashboard-server`](./progress-dashboard-server/README.md)（Node.js 22 + 内置 `node:sqlite`）组成，支持 **Claude Code**、**Codex**、**Antigravity**、**WorkBuddy / CodeBuddy** 与 **Cursor**，主打免登录只读分享外链、跨角色 AI 接力与按项目自主掌控的隐私边界。
+[English](./README.en.md) | **简体中文**
+
+**AgentFlow** 是一个零外部依赖、跨 5 大 AI 编程智能体的团队级 AI 上下文协作与分享平台。它由桌面客户端与本地引擎 [`agent-flow-plugin`](./agent-flow-plugin/README.zh-CN.md)（纯 Go 标准库）以及团队协作服务端 [`progress-dashboard-server`](./progress-dashboard-server/README.md)（Node.js 22 + 内置 `node:sqlite`）组成，支持 **Claude Code**、**Codex**、**Antigravity**、**WorkBuddy / CodeBuddy** 与 **Cursor**，主打免登录只读分享外链、跨角色 AI 接力与按项目自主掌控的隐私边界。
 
 ## 系统架构
 
@@ -30,6 +32,7 @@
 ```text
 ModelReporter/
 ├── README.md
+├── README.en.md
 ├── .gitignore
 ├── agent-flow-plugin/              # 项目一：Go 桌面客户端、本地引擎与原生智能体适配器
 │   ├── cmd/
@@ -112,7 +115,7 @@ cd agent-flow-plugin
 ```
 
 > 桌面端架构与 API 契约详见 [`docs/DESKTOP_FRONTEND_PLAN.md`](./docs/DESKTOP_FRONTEND_PLAN.md)。
-> 环境变量覆盖支持：`MODEL_REPORTER_ORG`（企业标识 `org_slug`）、`MODEL_REPORTER_API_KEY`（企业级 `ingest_key`）、`MODEL_REPORTER_SERVER_URL`、`MODEL_REPORTER_EMPLOYEE_ID` 等，详见 [`agent-flow-plugin/README.md`](./agent-flow-plugin/README.md)。
+> 环境变量覆盖支持：`MODEL_REPORTER_ORG`（企业标识 `org_slug`）、`MODEL_REPORTER_API_KEY`（企业级 `ingest_key`）、`MODEL_REPORTER_SERVER_URL`、`MODEL_REPORTER_EMPLOYEE_ID`、`MODEL_REPORTER_LANG` 等，详见 [`agent-flow-plugin/README.zh-CN.md`](./agent-flow-plugin/README.zh-CN.md)。
 
 ## 支持的 5 大智能体
 
@@ -137,6 +140,21 @@ cd agent-flow-plugin
 5. `get_employee_activity(employee, days?, limit?)` — 查询某位成员近期工作动态与参与项目
 6. `get_token_usage(days?, group_by?)` — 按 `day | employee | project | agent | model` 维度统计消耗
 7. `search_work_logs(query?, project?, employee?, agent?, days?, limit?)` — 全文检索工作日志
+
+## 多语言支持
+
+AgentFlow 全链路支持 **简体中文（`zh-CN`）** 与 **English（`en`）** 双语体验：
+
+- **自动语言检测**：
+  - **PC 桌面端与 CLI**：自动识别操作系统区域设置（macOS `AppleLanguages`、Windows Win32 用户区域设置、Linux `LC_*` / `LANG` / `/etc/locale.conf`），Desktop WebView 自动同步适配。
+  - **Web 协作空间与服务端**：前端自动读取浏览器语言偏好（`navigator.languages` / `localStorage`），服务端 REST API 根据 `Accept-Language`、`?lang=` 与 `X-AgentFlow-Lang` 返回本地化响应。
+- **手动切换与配置**：
+  - Web 端右上角及桌面端**设置（Settings）**/ 侧边栏均支持一键切换 `EN` / `中文`。
+  - 可通过环境变量 `MODEL_REPORTER_LANG`（`auto` | `zh-CN` | `en`）、`~/.model-reporter/config.json` 中的 `"language"` 字段，或执行 `agent-flow init --lang <auto|zh-CN|en>` 指定语言偏好。
+- **双语文档**：
+  - 根目录：[`README.en.md`](./README.en.md) | [`README.md`](./README.md)
+  - 客户端与适配器：[`agent-flow-plugin/README.zh-CN.md`](./agent-flow-plugin/README.zh-CN.md) | [`agent-flow-plugin/README.md`](./agent-flow-plugin/README.md)
+  - 协作服务端：[`progress-dashboard-server/README.en.md`](./progress-dashboard-server/README.en.md) | [`progress-dashboard-server/README.md`](./progress-dashboard-server/README.md)
 
 ## 运行全量测试
 

@@ -114,7 +114,7 @@ func TestRelayPollerNotifiesOnlyOnNewPendingShares(t *testing.T) {
 	if len(notes) != 1 {
 		t.Fatalf("expected 1 notification for new pending share, got %+v", notes)
 	}
-	if notes[0].title != "AgentFlow 团队接力" || notes[0].body != "请接力前端登录弹窗" || notes[0].tab != "relay" || notes[0].extra["subtab"] != "received" {
+	if (notes[0].title != "AgentFlow 团队接力" && notes[0].title != "AgentFlow Team Relay") || notes[0].body != "请接力前端登录弹窗" || notes[0].tab != "relay" || notes[0].extra["subtab"] != "received" {
 		t.Fatalf("unexpected notification payload: %+v", notes[0])
 	}
 

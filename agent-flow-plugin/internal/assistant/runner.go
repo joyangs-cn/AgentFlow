@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 const (
@@ -84,14 +86,14 @@ func AssistantWorkspaceDir(homeDir string) string {
 func (r *Runner) PrepareCommand(ctx context.Context, req RunRequest) (PreparedCommand, error) {
 	engine := NormalizeEngineID(string(req.Engine))
 	if !IsValidEngine(engine) {
-		return PreparedCommand{}, fmt.Errorf("不支持的本地工具: %s", req.Engine)
+		return PreparedCommand{}, fmt.Errorf(i18n.Pick("不支持的本地工具: %s", "unsupported local engine: %s"), req.Engine)
 	}
 	binPath := strings.TrimSpace(req.BinaryPath)
 	if binPath == "" {
 		binPath = FindEngineBinary(engine, req.UserHome)
 	}
 	if binPath == "" {
-		return PreparedCommand{}, fmt.Errorf("未检测到本地 %s CLI 命令", EngineDisplayName(engine))
+		return PreparedCommand{}, fmt.Errorf(i18n.Pick("未检测到本地 %s CLI 命令", "local %s CLI command not found"), EngineDisplayName(engine))
 	}
 
 	perm := req.Permission
@@ -261,7 +263,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if errors.Is(ctxErr, context.Canceled) {
 			return RunResult{}, context.Canceled
 		}
-		return RunResult{}, fmt.Errorf("执行已取消或超时: %w", ctxErr)
+		return RunResult{}, fmt.Errorf(i18n.Pick("执行已取消或超时: %w", "execution canceled or timed out: %w"), ctxErr)
 	}
 
 	started := time.Now()
@@ -325,7 +327,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Start(); err != nil {
-		return RunResult{}, fmt.Errorf("启动 %s 失败: %w", EngineDisplayName(req.Engine), err)
+		return RunResult{}, fmt.Errorf(i18n.Pick("启动 %s 失败: %w", "failed to start %s: %w"), EngineDisplayName(req.Engine), err)
 	}
 
 	waitErr := cmd.Wait()
@@ -344,7 +346,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 		if errors.Is(ctxErr, context.Canceled) {
 			return res, context.Canceled
 		}
-		return res, fmt.Errorf("执行超时: %w", ctxErr)
+		return res, fmt.Errorf(i18n.Pick("执行超时: %w", "execution timed out: %w"), ctxErr)
 	}
 	if streamErr != "" && res.Content == "" {
 		return res, errors.New(streamErr)
@@ -354,9 +356,9 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			return res, errors.New(streamErr)
 		}
 		if res.Stderr != "" {
-			return res, fmt.Errorf("%s 退出异常 (%v): %s", EngineDisplayName(req.Engine), waitErr, res.Stderr)
+			return res, fmt.Errorf(i18n.Pick("%s 退出异常 (%v): %s", "%s exited abnormally (%v): %s"), EngineDisplayName(req.Engine), waitErr, res.Stderr)
 		}
-		return res, fmt.Errorf("%s 退出异常: %w", EngineDisplayName(req.Engine), waitErr)
+		return res, fmt.Errorf(i18n.Pick("%s 退出异常: %w", "%s exited abnormally: %w"), EngineDisplayName(req.Engine), waitErr)
 	}
 	return res, nil
 }

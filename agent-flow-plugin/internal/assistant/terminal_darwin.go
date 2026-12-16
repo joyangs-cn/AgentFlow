@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 func loginScriptExtension() string {
@@ -23,5 +25,5 @@ func openTerminalWithScript(_ context.Context, scriptPath string, _ EngineID, lo
 	if err := exec.Command("open", scriptPath).Start(); err == nil {
 		return "Terminal.app", nil
 	}
-	return "", fmt.Errorf("无法自动打开 macOS 终端，请手动打开 Terminal 并执行: %s", loginCmd)
+	return "", fmt.Errorf(i18n.Pick("无法自动打开 macOS 终端，请手动打开 Terminal 并执行: %s", "cannot open macOS Terminal automatically; please open Terminal manually and run: %s"), loginCmd)
 }

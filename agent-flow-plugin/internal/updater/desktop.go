@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/installer"
 )
 
@@ -213,7 +214,7 @@ func checkDesktopUpdate(ctx context.Context, opts DesktopCheckOptions) (DesktopC
 	}
 	res.ManifestFound = found
 	if !found {
-		return res, PatchChainPlan{}, "", errors.New("服务端暂未开放版本清单 (/downloads/manifest.json)")
+		return res, PatchChainPlan{}, "", errors.New(i18n.Pick("服务端暂未开放版本清单 (/downloads/manifest.json)", "server version manifest is unavailable (/downloads/manifest.json)"))
 	}
 
 	res.RemoteVersion = strings.TrimSpace(manifest.Version)
@@ -282,7 +283,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		}
 	}
 
-	emit(UpdateProgress{Status: "checking", Percent: 0, Message: "正在检查服务端最新版本..."})
+	emit(UpdateProgress{Status: "checking", Percent: 0, Message: i18n.Pick("正在检查服务端最新版本...", "Checking server for latest version...")})
 
 	goos := strings.ToLower(strings.TrimSpace(opts.GOOS))
 	if goos == "" {
@@ -317,21 +318,22 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 	}
 
 	if !check.HasUpdate && !opts.Force {
+		upToDateMsg := i18n.Pick("当前已是最新版本", "Already up to date")
 		emit(UpdateProgress{
 			Status:        "done",
 			Percent:       100,
 			RemoteVersion: check.RemoteVersion,
-			Message:       "当前已是最新版本",
+			Message:       upToDateMsg,
 		})
 		return DesktopApplyResult{
 			Check:    check,
 			UpToDate: true,
-			Message:  "当前已是最新版本",
+			Message:  upToDateMsg,
 		}, nil
 	}
 
 	if !check.CanAutoInstall || check.DownloadURL == "" {
-		msg := fmt.Sprintf("服务端尚未提供当前平台 (%s) 的安装包", check.Platform)
+		msg := i18n.Pickf("服务端尚未提供当前平台 (%s) 的安装包", "server does not provide an installer for %s yet", check.Platform)
 		emit(UpdateProgress{Status: "error", Error: msg, Message: msg, RemoteVersion: check.RemoteVersion})
 		return DesktopApplyResult{Check: check}, errors.New(msg)
 	}
@@ -369,7 +371,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 			Percent:       0,
 			TotalBytes:    check.DeltaTotalSize,
 			RemoteVersion: check.RemoteVersion,
-			Message:       fmt.Sprintf("正在增量更新 v%s (%d 跳差分)...", check.RemoteVersion, check.DeltaHops),
+			Message:       i18n.Pickf("正在增量更新 v%s (%d 跳差分)...", "Downloading delta update v%s (%d hops)...", check.RemoteVersion, check.DeltaHops),
 		})
 		written, dlSHA, err = ApplyPatchChain(ctx, client, serverURL, targetBin, plan, dlPath, func(done, total int64, pct int) {
 			emit(UpdateProgress{
@@ -378,7 +380,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 				DownloadedBytes: done,
 				TotalBytes:      total,
 				RemoteVersion:   check.RemoteVersion,
-				Message:         fmt.Sprintf("正在增量更新 v%s (%d%%)...", check.RemoteVersion, pct),
+				Message:         i18n.Pickf("正在增量更新 v%s (%d%%)...", "Applying delta update v%s (%d%%)...", check.RemoteVersion, pct),
 			})
 		})
 		if err == nil && written > 0 {
@@ -391,7 +393,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 				Percent:       0,
 				TotalBytes:    check.RemoteSize,
 				RemoteVersion: check.RemoteVersion,
-				Message:       fmt.Sprintf("增量更新失败，已切换完整下载 v%s...", check.RemoteVersion),
+				Message:       i18n.Pickf("增量更新失败，已切换完整下载 v%s...", "Delta update failed; switching to full download v%s...", check.RemoteVersion),
 			})
 		}
 	}
@@ -403,7 +405,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 				Percent:       0,
 				TotalBytes:    check.RemoteSize,
 				RemoteVersion: check.RemoteVersion,
-				Message:       fmt.Sprintf("正在下载 v%s (%s)...", check.RemoteVersion, check.Filename),
+				Message:       i18n.Pickf("正在下载 v%s (%s)...", "Downloading v%s (%s)...", check.RemoteVersion, check.Filename),
 			})
 		}
 
@@ -414,7 +416,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 				DownloadedBytes: done,
 				TotalBytes:      total,
 				RemoteVersion:   check.RemoteVersion,
-				Message:         fmt.Sprintf("正在下载 v%s (%d%%)...", check.RemoteVersion, pct),
+				Message:         i18n.Pickf("正在下载 v%s (%d%%)...", "Downloading v%s (%d%%)...", check.RemoteVersion, pct),
 			})
 		})
 		if err != nil {
@@ -424,7 +426,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 	}
 
 	if written == 0 {
-		err := errors.New("下载的安装包为空")
+		err := errors.New(i18n.Pick("下载的安装包为空", "downloaded installer package is empty"))
 		emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
 		return DesktopApplyResult{Check: check}, err
 	}
@@ -435,11 +437,11 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		DownloadedBytes: written,
 		TotalBytes:      written,
 		RemoteVersion:   check.RemoteVersion,
-		Message:         "正在校验安装包 SHA-256 完整性...",
+		Message:         i18n.Pick("正在校验安装包 SHA-256 完整性...", "Verifying installer SHA-256 checksum..."),
 	})
 
 	if check.RemoteSHA256 != "" && !strings.EqualFold(dlSHA, check.RemoteSHA256) {
-		err := fmt.Errorf("安装包校验失败 (sha256 mismatch: got %s, want %s)", shortHexPrefix(dlSHA), shortHexPrefix(check.RemoteSHA256))
+		err := fmt.Errorf(i18n.Pick("安装包校验失败 (sha256 mismatch: got %s, want %s)", "installer checksum failed (sha256 mismatch: got %s, want %s)"), shortHexPrefix(dlSHA), shortHexPrefix(check.RemoteSHA256))
 		emit(UpdateProgress{Status: "error", Error: err.Error(), Message: err.Error(), RemoteVersion: check.RemoteVersion})
 		return DesktopApplyResult{Check: check}, err
 	}
@@ -450,7 +452,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		DownloadedBytes: written,
 		TotalBytes:      written,
 		RemoteVersion:   check.RemoteVersion,
-		Message:         "正在安装新版本...",
+		Message:         i18n.Pick("正在安装新版本...", "Installing new version..."),
 	})
 
 	switch goos {
@@ -462,7 +464,10 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		}
 		if manualOpened {
 			removeDL = false // Keep DMG available while Finder/hdiutil opens it.
-			msg := "安装目录需要系统权限，已自动打开安装包，请将 AgentFlow 拖入 Applications 完成覆盖安装"
+			msg := i18n.Pick(
+				"安装目录需要系统权限，已自动打开安装包，请将 AgentFlow 拖入 Applications 完成覆盖安装",
+				"Administrator permission is required for the install folder. The installer DMG has been opened—drag AgentFlow into Applications to finish updating.",
+			)
 			emit(UpdateProgress{
 				Status:              "manual_required",
 				Percent:             100,
@@ -481,7 +486,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 				Message:             msg,
 			}, nil
 		}
-		msg := fmt.Sprintf("v%s 安装完成，正在重启 AgentFlow...", check.RemoteVersion)
+		msg := i18n.Pickf("v%s 安装完成，正在重启 AgentFlow...", "v%s installed; restarting AgentFlow...", check.RemoteVersion)
 		emit(UpdateProgress{
 			Status:          "restarting",
 			Percent:         100,
@@ -515,7 +520,7 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 			handedOff, handoffErr := tryWindowsPatcherHandoff(ctx, client, check, targetBin, dlPath, expectedSHA, stageDir, opts)
 			if handoffErr == nil && handedOff {
 				removeDL = false // Staged binary must remain on disk until the detached patcher finishes replacing targetBin.
-				msg := fmt.Sprintf("v%s 更新已就绪，正在重启并完成替换...", check.RemoteVersion)
+				msg := i18n.Pickf("v%s 更新已就绪，正在重启并完成替换...", "v%s update ready; restarting to finish replacement...", check.RemoteVersion)
 				emit(UpdateProgress{
 					Status:          "restarting",
 					Percent:         100,
@@ -540,12 +545,12 @@ func ApplyDesktopUpdate(ctx context.Context, opts DesktopApplyOptions) (DesktopA
 		}
 		if !opts.SkipRestart {
 			if err := spawnBinaryRelaunch(targetBin, goos); err != nil {
-				msg := fmt.Sprintf("已更新至 v%s，请手动重新打开应用: %v", check.RemoteVersion, err)
+				msg := i18n.Pickf("已更新至 v%s，请手动重新打开应用: %v", "Updated to v%s. Please relaunch the app manually: %v", check.RemoteVersion, err)
 				emit(UpdateProgress{Status: "done", Percent: 100, RemoteVersion: check.RemoteVersion, Message: msg})
 				return DesktopApplyResult{Check: check, TargetPath: targetBin, Updated: true, Message: msg}, nil
 			}
 		}
-		msg := fmt.Sprintf("v%s 更新完成，正在重启应用...", check.RemoteVersion)
+		msg := i18n.Pickf("v%s 更新完成，正在重启应用...", "v%s updated; restarting application...", check.RemoteVersion)
 		emit(UpdateProgress{
 			Status:          "restarting",
 			Percent:         100,
@@ -574,12 +579,12 @@ func downloadWithProgress(ctx context.Context, client *http.Client, url, dstPath
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, "", fmt.Errorf("下载更新包失败: %w", err)
+		return 0, "", fmt.Errorf(i18n.Pick("下载更新包失败: %w", "failed to download update: %w"), err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return 0, "", fmt.Errorf("下载更新包返回状态码 %d", resp.StatusCode)
+		return 0, "", fmt.Errorf(i18n.Pick("下载更新包返回状态码 %d", "update download returned status %d"), resp.StatusCode)
 	}
 
 	total := resp.ContentLength
@@ -626,7 +631,7 @@ func downloadWithProgress(ctx context.Context, client *http.Client, url, dstPath
 			break
 		}
 		if readErr != nil {
-			return written, "", fmt.Errorf("读取下载流失败: %w", readErr)
+			return written, "", fmt.Errorf(i18n.Pick("读取下载流失败: %w", "failed to read download stream: %w"), readErr)
 		}
 	}
 	if onChunk != nil {
@@ -640,7 +645,7 @@ func resolveDesktopBinaryTarget(explicitTarget string) (string, error) {
 	if target == "" {
 		exe, err := os.Executable()
 		if err != nil {
-			return "", fmt.Errorf("无法定位当前程序路径: %w", err)
+			return "", fmt.Errorf(i18n.Pick("无法定位当前程序路径: %w", "cannot locate current executable: %w"), err)
 		}
 		if resolved, symErr := filepath.EvalSymlinks(exe); symErr == nil && resolved != "" {
 			exe = resolved
@@ -657,7 +662,7 @@ func installBinaryFromDownloadedFile(dlPath, targetBin, goos string) error {
 	}
 	tmpFile, err := os.CreateTemp(targetDir, ".agent-flow-update-*")
 	if err != nil {
-		return fmt.Errorf("无法在目标目录写入更新 (%s): %w", targetDir, err)
+		return fmt.Errorf(i18n.Pick("无法在目标目录写入更新 (%s): %w", "cannot write update to target directory (%s): %w"), targetDir, err)
 	}
 	tmpPath := tmpFile.Name()
 	cleanupTmp := true
@@ -757,12 +762,12 @@ func installMacOSDMG(ctx context.Context, dmgPath, explicitTarget, userHome stri
 
 	attachCmd := exec.CommandContext(ctx, "hdiutil", "attach", dmgPath, "-nobrowse", "-readonly", "-mountpoint", mntDir)
 	if out, err := attachCmd.CombinedOutput(); err != nil {
-		return targetApp, false, fmt.Errorf("挂载 DMG 失败: %s (%w)", strings.TrimSpace(string(out)), err)
+		return targetApp, false, fmt.Errorf(i18n.Pick("挂载 DMG 失败: %s (%w)", "failed to mount DMG: %s (%w)"), strings.TrimSpace(string(out)), err)
 	}
 
 	srcApp := filepath.Join(mntDir, "AgentFlow.app")
 	if _, err := os.Stat(filepath.Join(srcApp, "Contents", "MacOS", "AgentFlow")); err != nil {
-		return targetApp, false, fmt.Errorf("DMG 内缺少 AgentFlow.app 主程序: %w", err)
+		return targetApp, false, fmt.Errorf(i18n.Pick("DMG 内缺少 AgentFlow.app 主程序: %w", "AgentFlow.app main binary missing from DMG: %w"), err)
 	}
 
 	stagingApp := filepath.Join(parentDir, fmt.Sprintf(".AgentFlow.app.new-%d", time.Now().UnixNano()))
@@ -770,7 +775,7 @@ func installMacOSDMG(ctx context.Context, dmgPath, explicitTarget, userHome stri
 	dittoCmd := exec.CommandContext(ctx, "ditto", srcApp, stagingApp)
 	if out, err := dittoCmd.CombinedOutput(); err != nil {
 		_ = os.RemoveAll(stagingApp)
-		return targetApp, false, fmt.Errorf("复制新版 AgentFlow.app 失败: %s (%w)", strings.TrimSpace(string(out)), err)
+		return targetApp, false, fmt.Errorf(i18n.Pick("复制新版 AgentFlow.app 失败: %s (%w)", "failed to copy updated AgentFlow.app: %s (%w)"), strings.TrimSpace(string(out)), err)
 	}
 	_ = exec.Command("xattr", "-dr", "com.apple.quarantine", stagingApp).Run()
 
@@ -802,7 +807,7 @@ func installMacOSDMG(ctx context.Context, dmgPath, explicitTarget, userHome stri
 			_ = os.Rename(backupApp, targetApp)
 		}
 		_ = os.RemoveAll(stagingApp)
-		return targetApp, false, fmt.Errorf("替换 %s 失败: %w", targetApp, err)
+		return targetApp, false, fmt.Errorf(i18n.Pick("替换 %s 失败: %w", "failed to replace %s: %w"), targetApp, err)
 	}
 	if hasBackup {
 		_ = os.RemoveAll(backupApp)
@@ -812,7 +817,7 @@ func installMacOSDMG(ctx context.Context, dmgPath, explicitTarget, userHome stri
 		cmd := exec.Command("sh", "-c", `sleep 1.0; killall AgentFlow 2>/dev/null || true; sleep 0.5; open -n "$1" --args --open --tab settings`, "_", targetApp)
 		configureDetachedNoWindowCmd(cmd)
 		if err := cmd.Start(); err != nil {
-			return targetApp, false, fmt.Errorf("重启新版应用失败: %w", err)
+			return targetApp, false, fmt.Errorf(i18n.Pick("重启新版应用失败: %w", "failed to relaunch updated app: %w"), err)
 		}
 	}
 	return targetApp, false, nil

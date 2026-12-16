@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 // Options configures a self-update check or binary replacement.
@@ -73,7 +74,7 @@ func BinaryNameFor(goos, goarch string) (platformKey string, filename string, er
 
 	switch osName + "/" + archName {
 	case "darwin/arm64", "darwin/amd64":
-		return "", "", errors.New("macOS 请直接下载安装 AgentFlow-macos.dmg 桌面客户端")
+		return "", "", errors.New(i18n.Pick("macOS 请直接下载安装 AgentFlow-macos.dmg 桌面客户端", "On macOS, please download and install the AgentFlow-macos.dmg desktop client"))
 	case "linux/amd64":
 		return "linux-amd64", "agent-flow-linux-amd64", nil
 	case "windows/amd64":

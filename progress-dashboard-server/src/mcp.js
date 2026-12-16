@@ -1,4 +1,5 @@
 import { VERSION } from './config.js';
+import { getCurrentLang, tr } from './i18n.js';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05'];
 export const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
@@ -351,6 +352,358 @@ export const MCP_TOOLS = [
   }
 ];
 
+export const MCP_TOOLS_EN = [
+  {
+    name: 'get_team_overview',
+    description:
+      'Get an overview of team AI coding productivity, including total token usage, estimated cost, active projects/employees, daily trends, and agent/model breakdowns.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: {
+          type: 'integer',
+          description: 'Number of recent days to summarize (default 7, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'list_projects',
+    description: 'List projects with recent AI coding activity, including contributors, token usage, and latest progress summaries.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: {
+          type: 'integer',
+          description: 'Number of recent days to summarize (default 7, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_project_progress',
+    description:
+      'Query detailed project progress by name or project_key (fuzzy match supported): phase summary, member contributions, touched files, and recent work timeline.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          description: 'Project name, project_key, or repository keyword, e.g. "order-center"'
+        },
+        days: {
+          type: 'integer',
+          description: 'Number of recent days to summarize (default 7, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of timeline events to return (default 50, range 1-500)',
+          minimum: 1,
+          maximum: 500
+        }
+      },
+      required: ['project'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'list_employees',
+    description: 'List recently active employees, optionally filtered by department, with top agents, projects, token usage, and latest activity.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: {
+          type: 'integer',
+          description: 'Number of recent days to summarize (default 7, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        },
+        department: {
+          type: 'string',
+          description: 'Optional department name filter, e.g. "Engineering" or "Product"'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_employee_activity',
+    description:
+      'Query an employee\'s recent projects, AI tools used, and detailed work logs by name, email, or employee ID (fuzzy match supported).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        employee: {
+          type: 'string',
+          description: 'Employee name, email, or ID, e.g. "Alice" or "emp-001"'
+        },
+        days: {
+          type: 'integer',
+          description: 'Number of recent days to summarize (default 7, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of work logs to return (default 50, range 1-500)',
+          minimum: 1,
+          maximum: 500
+        }
+      },
+      required: ['employee'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_token_usage',
+    description: 'Aggregate token consumption and estimated cost grouped by day, employee, project, agent, or model.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: {
+          type: 'integer',
+          description: 'Number of recent days to summarize (default 7, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        },
+        group_by: {
+          type: 'string',
+          enum: ['day', 'employee', 'project', 'agent', 'model'],
+          description: 'Grouping dimension: day | employee | project | agent | model (default: day)'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'search_work_logs',
+    description: 'Search work logs (prompts, reply summaries, work summaries, touched files) by keyword, project, employee, or agent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Full-text fuzzy search keyword'
+        },
+        project: {
+          type: 'string',
+          description: 'Filter by project name or project_key'
+        },
+        employee: {
+          type: 'string',
+          description: 'Filter by employee name, email, or ID'
+        },
+        agent: {
+          type: 'string',
+          description: 'Filter by agent: claude-code | codex | antigravity | workbuddy | cursor'
+        },
+        days: {
+          type: 'integer',
+          description: 'Number of recent days to search (default 7, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of records to return (default 50, range 1-500)',
+          minimum: 1,
+          maximum: 500
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_org_tree',
+    description: 'Get the enterprise organization tree and member distribution within the caller\'s permission scope.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enterprise_id: {
+          type: 'string',
+          description: 'Optional enterprise ID or slug (effective only for super_admin; other roles are scoped to their own enterprise)'
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'list_shared_sessions',
+    description:
+      'List AI sessions shared with me (or sent by me) within the organization for cross-role handoffs (Product -> Design -> Dev -> QA).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        box: {
+          type: 'string',
+          enum: ['received', 'sent', 'all'],
+          description: 'Mailbox filter: received (default) | sent | all'
+        },
+        stage: {
+          type: 'string',
+          enum: ['product', 'design', 'dev', 'qa', 'ops', 'general'],
+          description: 'Optional handoff stage filter: product | design | dev | qa | ops | general'
+        },
+        query: {
+          type: 'string',
+          description: 'Fuzzy search by title, handoff note, project name, sender, or session_id'
+        },
+        unacknowledged_only: {
+          type: 'boolean',
+          description: 'Return only shares not yet acknowledged (default: false)'
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of shares to return (default 20, range 1-100)',
+          minimum: 1,
+          maximum: 100
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_shared_session',
+    description:
+      'Read the full context of a shared session: handoff notes, relay chain, deliverable artifacts (artifacts / chain_artifacts), structured memory brief (memory_brief), touched files, and full conversation turns.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        share_id: {
+          type: 'string',
+          description: 'Share ID (e.g. shr_xxxxxxxx), obtainable via list_shared_sessions'
+        },
+        limit: {
+          type: 'integer',
+          description: 'Maximum number of conversation turns to return (default 200, range 1-500)',
+          minimum: 1,
+          maximum: 500
+        },
+        include_events: {
+          type: 'boolean',
+          description: 'Whether to include raw conversation turn events (default: true)'
+        }
+      },
+      required: ['share_id'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'acknowledge_shared_session',
+    description:
+      'Acknowledge reading and absorbing a shared session, recording a handoff memory note (memory_note) and optional linked_session_id for upstream visibility.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        share_id: {
+          type: 'string',
+          description: 'Share ID (e.g. shr_xxxxxxxx)'
+        },
+        memory_note: {
+          type: 'string',
+          description: 'Key takeaways, confirmed constraints, or next steps absorbed from the handoff'
+        },
+        linked_session_id: {
+          type: 'string',
+          description: 'Optional local session ID continuing this task'
+        }
+      },
+      required: ['share_id'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'share_session',
+    description:
+      'Share an accessible AI session with colleagues or departments in the same enterprise, specifying handoff stage, notes, and optional parent_share_id to extend a relay chain.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session_id: {
+          type: 'string',
+          description: 'Session ID to share'
+        },
+        recipients: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Recipient colleagues (by name, username, email, employee ID, or user ID)'
+        },
+        departments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Recipient departments (by name, code, or department ID; includes sub-departments)'
+        },
+        title: {
+          type: 'string',
+          description: 'Optional share title (auto-derived from first prompt or session title if omitted)'
+        },
+        stage: {
+          type: 'string',
+          enum: ['product', 'design', 'dev', 'qa', 'ops', 'general'],
+          description: 'Handoff stage: product | design | dev | qa | ops | general'
+        },
+        handoff_note: {
+          type: 'string',
+          description: 'Handoff notes covering key decisions, API/design constraints, and downstream action items'
+        },
+        parent_share_id: {
+          type: 'string',
+          description: 'Optional upstream share ID to link this relay into an existing chain'
+        }
+      },
+      required: ['session_id'],
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'get_shared_artifact',
+    description:
+      'Read an attached deliverable artifact from a shared session: returns full text for docs/code (with offset pagination), inline image for images, or metadata and authenticated download_url for large binaries.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        share_id: {
+          type: 'string',
+          description: 'Share ID (e.g. shr_xxxxxxxx)'
+        },
+        artifact_id: {
+          type: 'string',
+          description: 'Artifact ID (e.g. art_xxxxxxxx), listed in artifacts / chain_artifacts or handoff prompt'
+        },
+        offset: {
+          type: 'integer',
+          description: 'Optional starting character offset for text content (default: 0)',
+          minimum: 0
+        },
+        max_chars: {
+          type: 'integer',
+          description: 'Optional max characters per read (default 65536, range 1000-200000)',
+          minimum: 1000,
+          maximum: 200000
+        },
+        include_image: {
+          type: 'boolean',
+          description: 'Optional: inline image content in MCP result if artifact is an image (<= 4MB, default: true)'
+        }
+      },
+      required: ['share_id', 'artifact_id'],
+      additionalProperties: false
+    }
+  }
+];
+
+export function getMcpTools(lang = getCurrentLang()) {
+  return lang === 'en' ? MCP_TOOLS_EN : MCP_TOOLS;
+}
+
 function jsonRpcError(id, code, message, data) {
   const err = { code, message };
   if (data !== undefined) {
@@ -393,6 +746,8 @@ function hydrateMcpShareUrls(data, baseUrl) {
     text
       .replaceAll('<AgentFlow 服务地址>/mcp', mcpUrl)
       .replaceAll('<AgentFlow 服务地址>', cleanBase)
+      .replaceAll('<AgentFlow Server URL>/mcp', mcpUrl)
+      .replaceAll('<AgentFlow Server URL>', cleanBase)
       .replaceAll('<AgentReporter 服务地址>/mcp', mcpUrl)
       .replaceAll('<AgentReporter 服务地址>', cleanBase);
   const patchArtifact = (art) => {
@@ -446,7 +801,7 @@ export function createMcpHandler(service) {
       case 'get_project_progress': {
         const project = String(args.project ?? '').trim();
         if (!project) {
-          return toolTextResponse('参数 project 不能为空', true);
+          return toolTextResponse(tr('参数 project 不能为空', 'Parameter project cannot be empty'), true);
         }
         const data = await service.getProjectTimeline(project, {
           days: args.days,
@@ -454,7 +809,14 @@ export function createMcpHandler(service) {
           scope
         });
         if (!data) {
-          return toolTextResponse(`在最近 ${args.days ?? 7} 天内未找到匹配项目: ${project}`, true);
+          const d = args.days ?? 7;
+          return toolTextResponse(
+            tr(
+              `在最近 ${d} 天内未找到匹配项目: ${project}`,
+              `No matching project found in the last ${d} days: ${project}`
+            ),
+            true
+          );
         }
         return toolTextResponse(data);
       }
@@ -469,7 +831,7 @@ export function createMcpHandler(service) {
       case 'get_employee_activity': {
         const employee = String(args.employee ?? '').trim();
         if (!employee) {
-          return toolTextResponse('参数 employee 不能为空', true);
+          return toolTextResponse(tr('参数 employee 不能为空', 'Parameter employee cannot be empty'), true);
         }
         const data = await service.getEmployeeActivity(employee, {
           days: args.days,
@@ -477,7 +839,14 @@ export function createMcpHandler(service) {
           scope
         });
         if (!data) {
-          return toolTextResponse(`在最近 ${args.days ?? 7} 天内未找到匹配员工: ${employee}`, true);
+          const d = args.days ?? 7;
+          return toolTextResponse(
+            tr(
+              `在最近 ${d} 天内未找到匹配员工: ${employee}`,
+              `No matching employee found in the last ${d} days: ${employee}`
+            ),
+            true
+          );
         }
         return toolTextResponse(data);
       }
@@ -524,7 +893,7 @@ export function createMcpHandler(service) {
       case 'get_shared_session': {
         const shareId = String(args.share_id ?? '').trim();
         if (!shareId) {
-          return toolTextResponse('参数 share_id 不能为空', true);
+          return toolTextResponse(tr('参数 share_id 不能为空', 'Parameter share_id cannot be empty'), true);
         }
         try {
           const data = await service.getSharedSession(
@@ -547,7 +916,7 @@ export function createMcpHandler(service) {
       case 'acknowledge_shared_session': {
         const shareId = String(args.share_id ?? '').trim();
         if (!shareId) {
-          return toolTextResponse('参数 share_id 不能为空', true);
+          return toolTextResponse(tr('参数 share_id 不能为空', 'Parameter share_id cannot be empty'), true);
         }
         try {
           const data = await service.acknowledgeSharedSession(
@@ -569,7 +938,7 @@ export function createMcpHandler(service) {
       case 'share_session': {
         const sessionId = String(args.session_id ?? '').trim();
         if (!sessionId) {
-          return toolTextResponse('参数 session_id 不能为空', true);
+          return toolTextResponse(tr('参数 session_id 不能为空', 'Parameter session_id cannot be empty'), true);
         }
         try {
           const data = await service.createSessionShare(
@@ -599,7 +968,10 @@ export function createMcpHandler(service) {
         const shareId = String(args.share_id ?? '').trim();
         const artifactId = String(args.artifact_id ?? '').trim();
         if (!shareId || !artifactId) {
-          return toolTextResponse('参数 share_id 和 artifact_id 不能为空', true);
+          return toolTextResponse(
+            tr('参数 share_id 和 artifact_id 不能为空', 'Parameters share_id and artifact_id cannot be empty'),
+            true
+          );
         }
         try {
           const raw = await service.getShareArtifactContent(
@@ -674,7 +1046,7 @@ export function createMcpHandler(service) {
     }
 
     if (method === 'tools/list') {
-      return jsonRpcResult(id, { tools: MCP_TOOLS });
+      return jsonRpcResult(id, { tools: getMcpTools() });
     }
 
     if (method === 'tools/call') {

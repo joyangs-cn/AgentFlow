@@ -5,11 +5,14 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"modelreporter/agent-flow/internal/i18n"
 )
 
 func createDummyBinary(t *testing.T, dir, name string) string {
@@ -413,7 +416,7 @@ func TestDoctor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !items[0].Installed || !strings.Contains(items[0].Detail, "binary not found") {
+	if !items[0].Installed || !items[0].BinaryMissing || (!strings.Contains(items[0].Detail, "binary not found") && !strings.Contains(items[0].Detail, "未找到可执行文件")) {
 		t.Errorf("codex missing binary warning expected, got: %+v", items[0])
 	}
 }
@@ -586,7 +589,7 @@ func TestBinaryPathWithSpaces(t *testing.T) {
 		if !it.Installed {
 			t.Errorf("target %s not detected with spaced binary: %s", it.Target, it.Detail)
 		}
-		if strings.Contains(it.Detail, "binary not found") {
+		if it.BinaryMissing {
 			t.Errorf("target %s false missing binary warning: %s", it.Target, it.Detail)
 		}
 	}
@@ -661,6 +664,16 @@ func TestIsUnstableBinaryPathAndExtractDetail(t *testing.T) {
 	p2 := ExtractBinaryPathsFromDetail(d2)
 	if !reflect.DeepEqual(p2, []string{"/Applications/AgentFlow 2.app/Contents/MacOS/agent-flow"}) {
 		t.Fatalf("ExtractBinaryPathsFromDetail(d2) = %v", p2)
+	}
+	d3 := "已配置全部 2 个 hooks（警告：未找到可执行文件：/Applications/AgentFlow 2.app/Contents/MacOS/agent-flow）"
+	p3 := ExtractBinaryPathsFromDetail(d3)
+	if !reflect.DeepEqual(p3, []string{"/Applications/AgentFlow 2.app/Contents/MacOS/agent-flow"}) {
+		t.Fatalf("ExtractBinaryPathsFromDetail(d3) = %v", p3)
+	}
+	d4 := "已配置全部 2 个 hooks（可执行文件：/Users/a/.local/bin/agent-flow, /Users/a/.model-reporter/bin/agent-flow）"
+	p4 := ExtractBinaryPathsFromDetail(d4)
+	if !reflect.DeepEqual(p4, []string{"/Users/a/.local/bin/agent-flow", "/Users/a/.model-reporter/bin/agent-flow"}) {
+		t.Fatalf("ExtractBinaryPathsFromDetail(d4) = %v", p4)
 	}
 }
 
@@ -960,6 +973,8 @@ func TestWorkBuddyInternationalEditionAndDualSync(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	t.Cleanup(i18n.WithLang(i18n.LangZH))
+
 	docs, err := Doctor(Options{HomeDir: home, Targets: []Target{TargetWorkBuddy}})
 	if err != nil || len(docs) != 1 {
 		t.Fatalf("Doctor failed: docs=%+v err=%v", docs, err)
@@ -1003,6 +1018,12 @@ func TestWorkBuddyInternationalEditionAndDualSync(t *testing.T) {
 	if !docs2[0].Installed || docs2[0].Variant != "国际版 + 国内版" || len(docs2[0].ConfigPaths) != 3 {
 		t.Fatalf("unexpected dual WorkBuddy doctor: %+v", docs2[0])
 	}
+	restoreEN := i18n.WithLang(i18n.LangEN)
+	docsEN, err := Doctor(Options{HomeDir: home, Targets: []Target{TargetWorkBuddy}})
+	restoreEN()
+	if err != nil || len(docsEN) != 1 || docsEN[0].Variant != "International + Domestic" {
+		t.Fatalf("unexpected English WorkBuddy doctor: %+v err=%v", docsEN, err)
+	}
 	for _, cfg := range []string{
 		filepath.Join(home, ".workbuddy-ai", "settings.json"),
 		filepath.Join(home, ".workbuddy", "settings.json"),
@@ -1040,6 +1061,8 @@ func TestFreshWorkBuddyIntlAppDetectionBeforeConfigExists(t *testing.T) {
 	if err := os.MkdirAll(appBundle, 0o755); err != nil {
 		t.Fatal(err)
 	}
+
+	t.Cleanup(i18n.WithLang(i18n.LangZH))
 
 	items, err := Doctor(Options{
 		HomeDir:       home,
@@ -1233,5 +1256,33 @@ func TestDoctorSkipAppDiscoveryPreservesHookAndEnvDetection(t *testing.T) {
 	}
 	if items[0].AppPath != "" || items[1].AppPath != "" {
 		t.Fatalf("expected no app discovery when SkipAppDiscovery=true, got %+v", items)
+	}
+}
+
+func TestErrTargetNotDetectedBilingual(t *testing.T) {
+	home := t.TempDir()
+	bin := createDummyBinary(t, t.TempDir(), "agent-flow")
+
+	t.Cleanup(i18n.WithLang(i18n.LangZH))
+	_, errZH := Install(Options{
+		BinaryPath:      bin,
+		HomeDir:         home,
+		Targets:         []Target{TargetCursor},
+		RequireDetected: true,
+	})
+	if !errors.Is(errZH, ErrTargetNotDetected) || !strings.Contains(errZH.Error(), "未检测到") {
+		t.Fatalf("expected zh ErrTargetNotDetected, got %v", errZH)
+	}
+
+	restoreEN := i18n.WithLang(i18n.LangEN)
+	defer restoreEN()
+	_, errEN := Install(Options{
+		BinaryPath:      bin,
+		HomeDir:         home,
+		Targets:         []Target{TargetCursor},
+		RequireDetected: true,
+	})
+	if !errors.Is(errEN, ErrTargetNotDetected) || !strings.Contains(errEN.Error(), "No application or config directory detected") {
+		t.Fatalf("expected en ErrTargetNotDetected, got %v", errEN)
 	}
 }

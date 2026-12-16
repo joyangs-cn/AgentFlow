@@ -10,6 +10,7 @@ import (
 
 	"modelreporter/agent-flow/internal/authcli"
 	"modelreporter/agent-flow/internal/config"
+	"modelreporter/agent-flow/internal/i18n"
 	"modelreporter/agent-flow/internal/updater"
 )
 
@@ -188,7 +189,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	s.updater.progress = updater.UpdateProgress{
 		Status:  "checking",
 		Percent: 0,
-		Message: "正在准备更新...",
+		Message: i18n.Pick("正在准备更新...", "Preparing update..."),
 	}
 	httpClient := s.updater.httpClient
 	s.updater.mu.Unlock()

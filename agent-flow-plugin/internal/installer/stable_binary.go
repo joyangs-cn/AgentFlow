@@ -113,12 +113,20 @@ func IsUnstableBinaryPath(p string) bool {
 }
 
 // ExtractBinaryPathsFromDetail parses comma-separated binary paths from DoctorItem.Detail
-// suffixes like "(binary: ...)" and "(warning: binary not found: ...)".
+// suffixes like "(binary: ...)", "(warning: binary not found: ...)", and their Chinese equivalents.
 func ExtractBinaryPathsFromDetail(detail string) []string {
 	var out []string
 	seen := make(map[string]bool)
 
-	for _, marker := range []string{"(warning: binary not found:", "(binary:"} {
+	markers := []string{
+		"(warning: binary not found:",
+		"(binary:",
+		"（警告：未找到可执行文件：",
+		"（可执行文件：",
+		"(警告：未找到可执行文件：",
+		"(可执行文件：",
+	}
+	for _, marker := range markers {
 		rest := detail
 		for {
 			idx := strings.Index(rest, marker)
@@ -126,7 +134,7 @@ func ExtractBinaryPathsFromDetail(detail string) []string {
 				break
 			}
 			after := rest[idx+len(marker):]
-			end := strings.IndexByte(after, ')')
+			end := strings.IndexAny(after, ")）")
 			var inner string
 			if end < 0 {
 				inner = after

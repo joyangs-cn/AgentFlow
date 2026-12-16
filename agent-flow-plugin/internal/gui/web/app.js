@@ -1,6 +1,8 @@
 (() => {
   'use strict';
 
+  const I18N = window.AgentFlowI18n;
+
   const AGENTS = [
     { id: 'claude-code', label: 'Claude Code' },
     { id: 'codex', label: 'Codex' },
@@ -31,59 +33,101 @@
     return VALID_TABS.has(t) ? t : 'relay';
   }
 
-  const MODE_HINTS = {
-    ask: '未配置规则的项目将弹出确认卡片，避免隐私会话误上传。',
-    auto: '除明确设为“忽略”的项目外，捕获的会话将自动脱敏并加入上传队列。',
-    manual: '已关闭实时连接自动/弹窗上报，仅通过“本地历史扫描同步”手动上传。',
-  };
+  function getModeHint(mode) {
+    return I18N.translateModeHint(mode);
+  }
 
-  const STAGE_LABELS = {
-    general: '通用协作',
-    product: '产品规划',
-    design: '设计出图',
-    dev: '开发实现',
-    qa: '测试验收',
-    ops: '发布运维',
-  };
+  function getStageLabel(stage, explicitLabel = '') {
+    return I18N.translateStageLabel(stage, explicitLabel);
+  }
 
-  const STAGE_HANDOFF_TEMPLATES = {
-    product: [
-      '本轮已完成需求梳理与方案定稿，现移交进入下一阶段。',
-      '- 已完成：业务目标、核心流程及边界条件已明确',
-      '- 待接力：请结合附带 PRD 与会话上下文推进设计 / 技术评审',
-      '- 重点关注：核心异常流程与权限范围请优先确认',
-    ].join('\n'),
-    design: [
-      '本轮已完成交互流程与视觉设计方案。',
-      '- 已完成：核心页面布局、交互状态与规范说明已输出',
-      '- 待接力：请对照设计稿与附带产物进入开发实现',
-      '- 重点关注：空态/报错态及关键交互细节',
-    ].join('\n'),
-    dev: [
-      '本轮已完成核心功能开发与本地自测。',
-      '- 已完成：主要模块/接口改动与自测验证已收敛',
-      '- 待接力：请重点开展联调、测试回归与边界验收',
-      '- 重点关注：配置变更、数据结构变动及已知限制',
-    ].join('\n'),
-    qa: [
-      '本轮已完成功能验证与缺陷整理。',
-      '- 已完成：主流程与异常场景回归、问题清单已汇总',
-      '- 待接力：请开发排查修复阻塞问题，或推进发布准备',
-      '- 重点关注：高优问题的复现路径与验收标准',
-    ].join('\n'),
-    ops: [
-      '本轮已完成上线部署 / 运维排查与核验。',
-      '- 已完成：变更记录、环境配置与验证结论已整理',
-      '- 待接力：请继续跟进线上监控观察或后续优化项',
-      '- 重点关注：回滚预案、关键环境变量与告警指标',
-    ].join('\n'),
-    general: [
-      '本轮已完成阶段性调研与处理，现将完整上下文移交继续推进。',
-      '- 已完成：当前进展与排查结论见会话记录及附带产物',
-      '- 待接力：请基于本轮上下文继续执行下一步工作',
-      '- 重点关注：未决事项与阻塞点请优先核对',
-    ].join('\n'),
-  };
+  function isKnownStage(stage) {
+    return ['general', 'product', 'design', 'dev', 'qa', 'ops', 'planning', 'implementing', 'reviewing'].includes(
+      String(stage || '').trim().toLowerCase()
+    );
+  }
+
+  function getStageHandoffTemplate(stage) {
+    const isEn = I18N.getLang() === 'en';
+    const templates = isEn
+      ? {
+          product: [
+            'Requirements analysis and scope alignment are complete; handing off to the next stage.',
+            '- Done: Business goals, core user flows, and edge cases finalized',
+            '- Next: Please proceed with design / technical review using the attached PRD & session context',
+            '- Watchouts: Please verify error states and permission boundaries first',
+          ].join('\n'),
+          design: [
+            'Interaction flows and visual design specifications are ready.',
+            '- Done: Core layouts, interaction states, and UI specs exported',
+            '- Next: Please implement based on the design specs and attached deliverables',
+            '- Watchouts: Pay attention to empty/error states and key transitions',
+          ].join('\n'),
+          dev: [
+            'Core implementation and local verification are complete.',
+            '- Done: Key module/API changes and local self-tests converged',
+            '- Next: Please run integration testing, regression checks, and edge-case QA',
+            '- Watchouts: Note config updates, schema changes, and known caveats',
+          ].join('\n'),
+          qa: [
+            'Functional verification and defect triage are complete.',
+            '- Done: Main flow and edge-case regression completed; issue list compiled',
+            '- Next: Please address blocking defects or proceed with release readiness',
+            '- Watchouts: Check repro steps and acceptance criteria on high-priority issues',
+          ].join('\n'),
+          ops: [
+            'Deployment, ops troubleshooting, and verification are complete.',
+            '- Done: Change log, environment config, and verification notes compiled',
+            '- Next: Continue monitoring production metrics or follow-up optimizations',
+            '- Watchouts: Review rollback plan, key env vars, and alert thresholds',
+          ].join('\n'),
+          general: [
+            'Phase investigation and work are complete; handing off full context to continue.',
+            '- Done: Progress and findings are captured in the session trace and attached artifacts',
+            '- Next: Please continue the next step based on this context',
+            '- Watchouts: Review open questions and blockers first',
+          ].join('\n'),
+        }
+      : {
+          product: [
+            '本轮已完成需求梳理与方案定稿，现移交进入下一阶段。',
+            '- 已完成：业务目标、核心流程及边界条件已明确',
+            '- 待接力：请结合附带 PRD 与会话上下文推进设计 / 技术评审',
+            '- 重点关注：核心异常流程与权限范围请优先确认',
+          ].join('\n'),
+          design: [
+            '本轮已完成交互流程与视觉设计方案。',
+            '- 已完成：核心页面布局、交互状态与规范说明已输出',
+            '- 待接力：请对照设计稿与附带产物进入开发实现',
+            '- 重点关注：空态/报错态及关键交互细节',
+          ].join('\n'),
+          dev: [
+            '本轮已完成核心功能开发与本地自测。',
+            '- 已完成：主要模块/接口改动与自测验证已收敛',
+            '- 待接力：请重点开展联调、测试回归与边界验收',
+            '- 重点关注：配置变更、数据结构变动及已知限制',
+          ].join('\n'),
+          qa: [
+            '本轮已完成功能验证与缺陷整理。',
+            '- 已完成：主流程与异常场景回归、问题清单已汇总',
+            '- 待接力：请开发排查修复阻塞问题，或推进发布准备',
+            '- 重点关注：高优问题的复现路径与验收标准',
+          ].join('\n'),
+          ops: [
+            '本轮已完成上线部署 / 运维排查与核验。',
+            '- 已完成：变更记录、环境配置与验证结论已整理',
+            '- 待接力：请继续跟进线上监控观察或后续优化项',
+            '- 重点关注：回滚预案、关键环境变量与告警指标',
+          ].join('\n'),
+          general: [
+            '本轮已完成阶段性调研与处理，现将完整上下文移交继续推进。',
+            '- 已完成：当前进展与排查结论见会话记录及附带产物',
+            '- 待接力：请基于本轮上下文继续执行下一步工作',
+            '- 重点关注：未决事项与阻塞点请优先核对',
+          ].join('\n'),
+        };
+    return templates[stage] || templates.general;
+  }
 
   const RECENT_RELAY_USERS_KEY = 'agentflow_recent_relay_users';
 
@@ -121,6 +165,7 @@
     activeTab: 'relay',
     consentSessionKey: '',
     consentSession: null,
+    consentTotalPending: 0,
     status: null,
     policy: null,
     pending: [],
@@ -330,7 +375,7 @@
   }
 
   function formatNumber(n) {
-    return Number(n || 0).toLocaleString('zh-CN');
+    return Number(n || 0).toLocaleString(I18N.getLocale());
   }
 
   function formatCompactTokens(v) {
@@ -359,7 +404,7 @@
     if (!iso) return '-';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString('zh-CN', {
+    return d.toLocaleString(I18N.getLocale(), {
       month: '2-digit',
       day: '2-digit',
       hour: '2-digit',
@@ -371,11 +416,11 @@
     if (!iso) return '-';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString('zh-CN', { hour12: false });
+    return d.toLocaleString(I18N.getLocale(), { hour12: false });
   }
 
   function agentLabel(agentType) {
-    return AGENT_LABEL_MAP[agentType] || agentType || 'Unknown';
+    return AGENT_LABEL_MAP[agentType] || agentType || I18N.tr('未知', 'Unknown');
   }
 
   function agentBadgeHtml(agentType) {
@@ -385,27 +430,31 @@
 
   function syncStatusBadgeHtml(status, policyDecision = '') {
     if (status === 'synced') {
-      return '<span class="badge badge-success">已同步</span>';
+      return `<span class="badge badge-success">${escapeHtml(I18N.tr('已同步', 'Synced'))}</span>`;
     }
     if (status === 'partial') {
-      return '<span class="badge badge-warn">有更新</span>';
+      return `<span class="badge badge-warn">${escapeHtml(I18N.tr('有更新', 'Updated'))}</span>`;
     }
     if (policyDecision === 'deny') {
-      return '<span class="badge badge-danger" title="该会话已被忽略或受目录忽略规则保护，不会自动上传；仍可手动同步">已忽略</span>';
+      const tip = escapeHtml(
+        I18N.tr(
+          '该会话已被忽略或受目录忽略规则保护，不会自动上传；仍可手动同步',
+          'Ignored by session or folder rule. Excluded from auto-sync; manual sync still works.'
+        )
+      );
+      return `<span class="badge badge-danger" title="${tip}">${escapeHtml(I18N.tr('已忽略', 'Ignored'))}</span>`;
     }
-    return '<span class="badge badge-muted">未同步</span>';
+    return `<span class="badge badge-muted">${escapeHtml(I18N.tr('未同步', 'Unsynced'))}</span>`;
   }
 
   function decisionLabel(decision) {
-    if (decision === 'allow') return '允许自动同步';
-    if (decision === 'deny') return '一律忽略';
-    return '每次询问';
+    return I18N.translateDecision(decision);
   }
 
   function decisionBadgeHtml(decision) {
-    if (decision === 'allow') return '<span class="badge badge-success">允许自动同步</span>';
-    if (decision === 'deny') return '<span class="badge badge-danger">一律忽略</span>';
-    return '<span class="badge badge-warn">每次询问</span>';
+    if (decision === 'allow') return `<span class="badge badge-success">${escapeHtml(decisionLabel('allow'))}</span>`;
+    if (decision === 'deny') return `<span class="badge badge-danger">${escapeHtml(decisionLabel('deny'))}</span>`;
+    return `<span class="badge badge-warn">${escapeHtml(decisionLabel('ask'))}</span>`;
   }
 
   function showToast(message, type = 'info') {
@@ -420,7 +469,7 @@
     }, 3400);
   }
 
-  async function copyToClipboard(text, successMsg = '已复制到剪贴板') {
+  async function copyToClipboard(text, successMsg = I18N.tr('已复制到剪贴板', 'Copied to clipboard')) {
     if (!text) return;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -437,7 +486,7 @@
       }
       showToast(successMsg, 'success');
     } catch (err) {
-      showToast(`复制失败: ${err.message}`, 'error');
+      showToast(I18N.tf('复制失败: {err}', 'Copy failed: {err}', { err: err.message }), 'error');
     }
   }
 
@@ -464,6 +513,9 @@
     const headers = new Headers(options.headers || {});
     if (state.token) {
       headers.set('X-Local-Token', state.token);
+    }
+    if (!headers.has('X-AgentFlow-Lang')) {
+      headers.set('X-AgentFlow-Lang', I18N.getLang());
     }
     if (options.body && typeof options.body === 'object' && !(options.body instanceof FormData)) {
       headers.set('Content-Type', 'application/json');
@@ -492,7 +544,9 @@
       }
     }
     if (!res.ok) {
-      const msg = (data && (data.error || data.message)) || `请求失败 (${res.status})`;
+      const msg =
+        (data && (data.error || data.message)) ||
+        I18N.tf('请求失败 ({status})', 'Request failed ({status})', { status: res.status });
       const err = new Error(msg);
       err.status = res.status;
       err.data = data;
@@ -575,7 +629,12 @@
       } else {
         refreshStatusAndPending();
         if (payload.project_name || payload.title) {
-          showToast(`待确认会话：${payload.project_name || payload.title}`, 'info');
+          showToast(
+            I18N.tf('待确认会话：{name}', 'Pending session: {name}', {
+              name: I18N.translateProjectName(payload.project_name) || payload.title,
+            }),
+            'info'
+          );
         }
       }
     });
@@ -608,7 +667,7 @@
       const obHint = qs('ob-login-pending-hint');
       if (obHint) obHint.classList.add('is-hidden');
       if (payload.success === false) {
-        showToast(payload.error || '浏览器授权登录失败', 'error');
+        showToast(payload.error || I18N.tr('浏览器授权登录失败', 'Browser sign-in failed'), 'error');
         refreshStatusAndPending({ refresh: true });
       } else {
         handleAuthCompleted(payload.connected_agents);
@@ -622,7 +681,12 @@
       } catch {
         payload = {};
       }
-      showToast(`正在自动扫描并同步近 ${payload.days || 30} 天本地会话...`, 'info');
+      showToast(
+        I18N.tf('正在自动扫描并同步近 {days} 天本地会话...', 'Scanning and syncing local sessions ({days}d)...', {
+          days: payload.days || 30,
+        }),
+        'info'
+      );
     });
 
     es.addEventListener('initial_sync_done', (ev) => {
@@ -633,9 +697,25 @@
         payload = {};
       }
       if (payload.error) {
-        showToast(`首次自动同步部分未完成：${payload.error}`, 'error');
+        showToast(
+          I18N.tf('首次自动同步部分未完成：{err}', 'Initial auto-sync partially incomplete: {err}', {
+            err: payload.error,
+          }),
+          'error'
+        );
       } else if (Number(payload.sessions_synced || 0) > 0) {
-        showToast(`已自动同步近 ${payload.days || 30} 天 ${payload.sessions_synced} 个本地会话（${payload.events_uploaded || payload.events_queued || 0} 轮）`, 'success');
+        showToast(
+          I18N.tf(
+            '已自动同步近 {days} 天 {sessions} 个本地会话（{events} 轮）',
+            'Auto-synced {sessions} local sessions ({events} turns) from the last {days} days',
+            {
+              days: payload.days || 30,
+              sessions: payload.sessions_synced,
+              events: payload.events_uploaded || payload.events_queued || 0,
+            }
+          ),
+          'success'
+        );
       }
       refreshStatusAndPending({ refresh: true });
       loadOverview7dStats();
@@ -694,7 +774,7 @@
         loadAssistantReports();
       }
       if (payload.title) {
-        showToast(`正在生成：${payload.title}`, 'info');
+        showToast(I18N.tf('正在生成：{title}', 'Generating: {title}', { title: payload.title }), 'info');
       }
     });
 
@@ -706,13 +786,21 @@
         payload = {};
       }
       if (payload.status === 'done') {
-        showToast(`报告已生成：${payload.title || ''}`, 'success');
+        showToast(
+          I18N.tf('报告已生成：{title}', 'Report generated: {title}', { title: payload.title || '' }),
+          'success'
+        );
         if (state.activeTab !== 'assistant' || state.assistant.subTab !== 'reports') {
           state.assistant.unreadReports += 1;
           updateAssistantNavBadge();
         }
       } else {
-        showToast(`报告生成失败：${payload.error || payload.title || ''}`, 'error');
+        showToast(
+          I18N.tf('报告生成失败：{err}', 'Report generation failed: {err}', {
+            err: payload.error || payload.title || '',
+          }),
+          'error'
+        );
       }
       if (state.assistant.initialized) {
         loadAssistantStatus(false);
@@ -796,9 +884,17 @@
       } else {
         refreshRelayUnreadBadge();
       }
-      const from = payload.latest_from ? `${payload.latest_from} 发来` : '收到';
-      const title = payload.latest_title ? `：${payload.latest_title}` : '新的团队接力';
-      showToast(`${from}接力${title}`, 'info');
+      const msg = payload.latest_from
+        ? payload.latest_title
+          ? I18N.tf('{from} 发来接力：{title}', 'Relay from {from}: {title}', {
+              from: payload.latest_from,
+              title: payload.latest_title,
+            })
+          : I18N.tf('{from} 发来新的团队接力', 'New relay from {from}', { from: payload.latest_from })
+        : payload.latest_title
+          ? I18N.tf('收到接力：{title}', 'Relay received: {title}', { title: payload.latest_title })
+          : I18N.tr('收到新的团队接力', 'New team relay received');
+      showToast(msg, 'info');
       if (state.activeTab === 'relay' && isAccountLoggedIn()) {
         loadRelayReceivedShares(true);
       }
@@ -809,6 +905,7 @@
   // Consent Popup Mode (?view=consent&session_key=...)
   // =========================================================
   async function loadConsentSession(sessionKey) {
+    const seqBefore = I18N.getMutationSeq();
     try {
       const [statusData, pendingData] = await Promise.all([
         apiFetch('/api/local/status').catch(() => null),
@@ -820,6 +917,16 @@
       if (statusData) {
         state.status = statusData;
         state.policy = statusData.policy || state.policy;
+      }
+
+      const langPayload =
+        pendingData &&
+        (Object.prototype.hasOwnProperty.call(pendingData, 'resolved_language') ||
+          Object.prototype.hasOwnProperty.call(pendingData, 'language'))
+          ? pendingData
+          : statusData;
+      if (langPayload) {
+        I18N.syncFromBackend(langPayload, { mutationSeq: seqBefore });
       }
 
       let session = null;
@@ -849,13 +956,17 @@
 
       renderConsentCard(session, totalPending);
     } catch (err) {
-      showToast(`加载待确认会话失败: ${err.message}`, 'error');
+      showToast(
+        I18N.tf('加载待确认会话失败: {err}', 'Failed to load pending session: {err}', { err: err.message }),
+        'error'
+      );
       renderConsentCard(null, 0);
     }
   }
 
   function renderConsentCard(session, totalPending) {
     state.consentSession = session;
+    state.consentTotalPending = Number(totalPending || 0);
     const bodyEl = document.querySelector('.consent-body');
     const actionsEl = document.querySelector('.consent-actions');
     const emptyEl = qs('consent-empty-state');
@@ -879,16 +990,18 @@
 
     const moreBadge = qs('consent-more-badge');
     if (totalPending > 1) {
-      moreBadge.textContent = `队列中还有 ${totalPending - 1} 个`;
+      moreBadge.textContent = I18N.tf('队列中还有 {n} 个', '+{n} in queue', { n: totalPending - 1 });
       moreBadge.classList.remove('is-hidden');
     } else {
       moreBadge.classList.add('is-hidden');
     }
 
-    const sessionTitle = session.title || session.session_id || '新 AI 会话';
+    const sessionTitle = session.title || session.session_id || I18N.tr('新 AI 会话', 'New AI Session');
     qs('consent-session-title').textContent = sessionTitle;
     qs('consent-session-title').title = sessionTitle;
-    qs('consent-event-badge').textContent = `第 ${Number(session.event_count || 1)} 条提示词`;
+    qs('consent-event-badge').textContent = I18N.tf('第 {n} 条提示词', 'Prompt #{n}', {
+      n: Number(session.event_count || 1),
+    });
 
     const { isBoundProject } = classifyProjectBinding(session);
 
@@ -897,28 +1010,28 @@
     const denyBtn = qs('consent-btn-deny');
 
     if (isBoundProject) {
-      const folderName = readableProjectLabel(session, '未命名项目');
+      const folderName = readableProjectLabel(session, I18N.tr('未命名项目', 'Untitled Project'));
       qs('consent-project-name').textContent = folderName;
       const pathEl = qs('consent-workspace-path');
       pathEl.textContent = session.workspace_path || session.project_key;
       pathEl.title = session.workspace_path || session.project_key || '';
       if (checkboxLabel) {
-        checkboxLabel.textContent = '允许此项目后续会话自动同步';
+        checkboxLabel.textContent = I18N.t('consent.allowProject');
       }
       if (denyBtn) {
-        denyBtn.textContent = '忽略项目';
+        denyBtn.textContent = I18N.t('consent.btnDenyProject');
       }
       checkbox.checked = state.policy ? state.policy.default_allow_project_box !== false : true;
     } else {
-      qs('consent-project-name').textContent = readableProjectLabel(session, '临时会话');
+      qs('consent-project-name').textContent = readableProjectLabel(session, I18N.tr('临时会话', 'Temp Session'));
       const pathEl = qs('consent-workspace-path');
-      pathEl.textContent = '当前会话未关联本地项目文件夹';
+      pathEl.textContent = I18N.tr('当前会话未关联本地项目文件夹', 'Not linked to a local project folder');
       pathEl.title = '';
       if (checkboxLabel) {
-        checkboxLabel.textContent = '允许所有临时会话自动同步';
+        checkboxLabel.textContent = I18N.tr('允许所有临时会话自动同步', 'Auto-sync all temporary sessions');
       }
       if (denyBtn) {
-        denyBtn.textContent = '忽略会话';
+        denyBtn.textContent = I18N.t('consent.btnDenySession');
       }
       checkbox.checked = false;
     }
@@ -959,7 +1072,7 @@
       });
       await handleConsentFinished();
     } catch (err) {
-      showToast(`提交确认失败: ${err.message}`, 'error');
+      showToast(I18N.tf('提交确认失败: {err}', 'Failed to submit choice: {err}', { err: err.message }), 'error');
     } finally {
       setConsentButtonsDisabled(false);
     }
@@ -1002,7 +1115,10 @@
     });
     qs('consent-btn-later')?.addEventListener('click', async () => {
       await dismissConsentPopup();
-      showToast('已保留在待确认列表，您可随时在控制中心处理', 'info');
+      showToast(
+        I18N.tr('已保留在待确认列表，您可随时在控制中心处理', 'Kept in pending list — manage anytime in Control Center'),
+        'info'
+      );
     });
     qs('consent-open-main-btn')?.addEventListener('click', async () => {
       const handler = window.webkit?.messageHandlers?.agentFlow;
@@ -1085,6 +1201,7 @@
   }
 
   async function refreshStatusAndPending(opts = {}) {
+    const seqBefore = I18N.getMutationSeq();
     try {
       const statusUrl = opts.refresh ? '/api/local/status?refresh=1' : '/api/local/status';
       const [statusData, pendingData] = await Promise.all([
@@ -1094,9 +1211,10 @@
       state.status = statusData;
       state.policy = statusData.policy || {};
       state.pending = Array.isArray(pendingData.pending) ? pendingData.pending : [];
+      I18N.syncFromBackend(statusData, { mutationSeq: seqBefore });
       applyStatusPayload(statusData);
     } catch (err) {
-      showToast(`刷新状态失败: ${err.message}`, 'error');
+      showToast(I18N.tf('刷新状态失败: {err}', 'Failed to refresh status: {err}', { err: err.message }), 'error');
     }
   }
 
@@ -1167,9 +1285,8 @@
     banner.classList.toggle('is-hidden', !needsSetup);
     if (!needsSetup) return;
 
-    qs('ov-setup-banner-title').textContent = '尚未完成团队账号登录';
-    qs('ov-setup-banner-desc').textContent =
-      '登录后将自动扫描连接本机已安装的 AI 工具，并默认开启本地脱敏自动同步。';
+    qs('ov-setup-banner-title').textContent = I18N.t('overview.setup.title');
+    qs('ov-setup-banner-desc').textContent = I18N.t('overview.setup.desc');
   }
 
   function getHookTargetInfo(target) {
@@ -1180,17 +1297,35 @@
   function agentDefaultPathHint(target) {
     switch (target) {
       case 'workbuddy':
-        return '自动识别国内版 ~/.workbuddy/settings.json、WorkBuddy AI 国际版 ~/.workbuddy-ai/settings.json、~/.codebuddy/settings.json，以及环境变量 WORKBUDDY_CONFIG_DIR / CODEBUDDY_CONFIG_DIR。若安装或配置在其他目录，可在下方手动指定。';
+        return I18N.tr(
+          '自动识别国内版 ~/.workbuddy/settings.json、WorkBuddy AI 国际版 ~/.workbuddy-ai/settings.json、~/.codebuddy/settings.json，以及环境变量 WORKBUDDY_CONFIG_DIR / CODEBUDDY_CONFIG_DIR。若安装或配置在其他目录，可在下方手动指定。',
+          'Auto-detects ~/.workbuddy/settings.json, ~/.workbuddy-ai/settings.json, ~/.codebuddy/settings.json, and WORKBUDDY_CONFIG_DIR / CODEBUDDY_CONFIG_DIR. Specify custom paths below if needed.'
+        );
       case 'claude-code':
-        return '默认配置为 ~/.claude/settings.json（支持环境变量 CLAUDE_CONFIG_DIR）；也可指定 Claude CLI / 扩展所在位置或自定义配置目录。';
+        return I18N.tr(
+          '默认配置为 ~/.claude/settings.json（支持环境变量 CLAUDE_CONFIG_DIR）；也可指定 Claude CLI / 扩展所在位置或自定义配置目录。',
+          'Defaults to ~/.claude/settings.json (supports CLAUDE_CONFIG_DIR). You can also specify the Claude CLI binary or custom config directory.'
+        );
       case 'codex':
-        return '默认配置为 ~/.codex/hooks.json（支持环境变量 CODEX_HOME）；可指定 Codex 应用或自定义数据目录。';
+        return I18N.tr(
+          '默认配置为 ~/.codex/hooks.json（支持环境变量 CODEX_HOME）；可指定 Codex 应用或自定义数据目录。',
+          'Defaults to ~/.codex/hooks.json (supports CODEX_HOME). You can also specify the Codex app or custom data directory.'
+        );
       case 'antigravity':
-        return '默认配置为 ~/.gemini/config/hooks.json（支持环境变量 ANTIGRAVITY_CONFIG_DIR / GEMINI_CONFIG_DIR）。';
+        return I18N.tr(
+          '默认配置为 ~/.gemini/config/hooks.json（支持环境变量 ANTIGRAVITY_CONFIG_DIR / GEMINI_CONFIG_DIR）。',
+          'Defaults to ~/.gemini/config/hooks.json (supports ANTIGRAVITY_CONFIG_DIR / GEMINI_CONFIG_DIR).'
+        );
       case 'cursor':
-        return '默认配置为 ~/.cursor/hooks.json（支持环境变量 CURSOR_CONFIG_DIR）；也可指定 Cursor 安装位置或自定义配置目录。';
+        return I18N.tr(
+          '默认配置为 ~/.cursor/hooks.json（支持环境变量 CURSOR_CONFIG_DIR）；也可指定 Cursor 安装位置或自定义配置目录。',
+          'Defaults to ~/.cursor/hooks.json (supports CURSOR_CONFIG_DIR). You can also specify the Cursor app or custom config directory.'
+        );
       default:
-        return '可指定 AI 应用的可执行文件/安装目录，或直接指定配置目录 / JSON 配置文件。';
+        return I18N.tr(
+          '可指定 AI 应用的可执行文件/安装目录，或直接指定配置目录 / JSON 配置文件。',
+          'Specify the AI app executable/install folder, or a config folder / JSON config file.'
+        );
     }
   }
 
@@ -1206,11 +1341,14 @@
     qs('set-login-pending-banner')?.classList.add('is-hidden');
 
     if (alreadyAuthenticated) {
-      showToast('已确认授权并完成登录', 'success');
+      showToast(I18N.tr('已确认授权并完成登录', 'Authorization verified and signed in'), 'success');
     } else if (list.length > 0) {
-      showToast(`授权成功，已自动连接 ${list.length} 个 AI 工具`, 'success');
+      showToast(
+        I18N.tf('授权成功，已自动连接 {n} 个 AI 工具', 'Signed in and auto-connected {n} AI tools', { n: list.length }),
+        'success'
+      );
     } else {
-      showToast('团队账号授权成功', 'success');
+      showToast(I18N.tr('团队账号授权成功', 'Team account signed in'), 'success');
     }
 
     refreshStatusAndPending({ refresh: true }).then(() => {
@@ -1238,12 +1376,14 @@
     const s1Badge = qs('ob-step1-badge');
     if (s1Badge) {
       s1Badge.className = `badge ${loggedIn ? 'badge-success' : 'badge-warn'}`;
-      s1Badge.textContent = loggedIn ? '✓ 已授权' : '待授权';
+      s1Badge.textContent = loggedIn ? I18N.tr('✓ 已授权', '✓ Authorized') : I18N.tr('待授权', 'Pending');
     }
 
     const loginBtn = qs('ob-browser-login-btn');
     if (loginBtn) {
-      loginBtn.textContent = loggedIn ? '重新通过浏览器授权 / 切换账号' : '打开浏览器一键授权登录';
+      loginBtn.textContent = loggedIn
+        ? I18N.tr('重新通过浏览器授权 / 切换账号', 'Re-authorize / Switch Account in Browser')
+        : I18N.t('ob.browserLoginBtn');
     }
 
     const summaryEl = qs('ob-login-account-summary');
@@ -1252,7 +1392,10 @@
         qs('ob-login-pending-hint')?.classList.add('is-hidden');
         const empName = st.employee?.name || st.auth_me?.user?.display_name || '';
         const orgName = st.org || st.auth_me?.user?.enterprise_id || '';
-        summaryEl.textContent = `当前已授权：${empName || '团队账号'}${orgName ? ` (${orgName})` : ''}`;
+        summaryEl.textContent = I18N.tf('当前已授权：{emp}{org}', 'Authorized as: {emp}{org}', {
+          emp: empName || I18N.tr('团队账号', 'Team Account'),
+          org: orgName ? ` (${orgName})` : '',
+        });
         summaryEl.classList.remove('is-hidden');
       } else {
         summaryEl.textContent = '';
@@ -1300,17 +1443,17 @@
     const btnEl = qs('ob-exchange-code-btn');
     const rawCode = String(inputEl?.value || '').trim();
     if (!rawCode) {
-      setServerUrlHint(errEl, '请输入网页授权成功后显示的授权码', 'error');
+      setServerUrlHint(errEl, I18N.tr('请输入网页授权成功后显示的授权码', 'Enter the authorization code from your browser'), 'error');
       inputEl?.focus();
       return;
     }
 
     state.onboarding.exchanging = true;
     setServerUrlHint(errEl, '', '');
-    const origText = btnEl ? btnEl.textContent : '确认授权';
+    const origText = btnEl ? btnEl.textContent : I18N.t('ob.exchangeConfirmBtn');
     if (btnEl) {
       btnEl.disabled = true;
-      btnEl.textContent = '验证中...';
+      btnEl.textContent = I18N.tr('验证中...', 'Verifying...');
     }
     try {
       const serverUrl = qs('ob-server-url-input')?.value?.trim() || '';
@@ -1325,7 +1468,11 @@
         alreadyAuthenticated: Boolean(res?.already_authenticated),
       });
     } catch (err) {
-      setServerUrlHint(errEl, err.message || '授权码验证失败，请核对后重试', 'error');
+      setServerUrlHint(
+        errEl,
+        err.message || I18N.tr('授权码验证失败，请核对后重试', 'Code verification failed. Check and try again.'),
+        'error'
+      );
     } finally {
       state.onboarding.exchanging = false;
       if (btnEl) {
@@ -1365,8 +1512,13 @@
       if (force || (!focused && !state.serverConfig[dirtyKey])) {
         el.value = serverUrl;
       }
-      if (st.server_url_env_override && hintEl && hintEl.classList.contains('is-hidden')) {
-        setServerUrlHint(hintEl, '当前检测到环境变量 MODEL_REPORTER_SERVER_URL 覆盖', 'warn');
+      if (st.server_url_env_override && hintEl && (hintEl.classList.contains('is-hidden') || hintEl.dataset.hintType === 'env_override')) {
+        hintEl.dataset.hintType = 'env_override';
+        setServerUrlHint(
+          hintEl,
+          I18N.tr('当前检测到环境变量 MODEL_REPORTER_SERVER_URL 覆盖', 'Overridden by MODEL_REPORTER_SERVER_URL environment variable'),
+          'warn'
+        );
       }
     });
   }
@@ -1399,13 +1551,15 @@
     const raw = String(inputEl?.value || '').trim();
     if (!resetDefault) {
       if (!raw) {
-        setServerUrlHint(hintEl, '请输入远端服务地址（例如 http://10.226.20.229:8787）', 'error');
-        showToast('请输入远端服务地址', 'error');
+        const msg = I18N.tr('请输入远端服务地址（例如 http://10.226.20.229:8787）', 'Enter a remote server URL (e.g. http://10.226.20.229:8787)');
+        setServerUrlHint(hintEl, msg, 'error');
+        showToast(I18N.tr('请输入远端服务地址', 'Please enter a server URL'), 'error');
         return;
       }
       if (!/^https?:\/\/\S+$/i.test(raw)) {
-        setServerUrlHint(hintEl, '服务地址须以 http:// 或 https:// 开头', 'error');
-        showToast('服务地址须以 http:// 或 https:// 开头', 'error');
+        const msg = I18N.tr('服务地址须以 http:// 或 https:// 开头', 'Server URL must start with http:// or https://');
+        setServerUrlHint(hintEl, msg, 'error');
+        showToast(msg, 'error');
         return;
       }
     }
@@ -1414,7 +1568,7 @@
     const origText = saveBtn ? saveBtn.textContent : '';
     if (saveBtn) {
       saveBtn.disabled = true;
-      saveBtn.textContent = '保存中...';
+      saveBtn.textContent = I18N.tr('保存中...', 'Saving...');
     }
     try {
       const res = await apiFetch('/api/local/auth/config', {
@@ -1435,14 +1589,14 @@
       const verSuffix = res?.server_version ? ` (v${res.server_version})` : '';
       if (res?.server_reachable) {
         const msg = res.server_changed
-          ? `已切换并连通服务端${verSuffix}，请重新授权登录`
-          : `已保存并连通服务端${verSuffix}`;
+          ? I18N.tf('已切换并连通服务端{ver}，请重新授权登录', 'Switched & connected to server{ver}; please sign in again', { ver: verSuffix })
+          : I18N.tf('已保存并连通服务端{ver}', 'Saved & connected to server{ver}', { ver: verSuffix });
         setServerUrlHint(qs('set-server-url-hint'), msg, 'ok');
         setServerUrlHint(qs('ob-server-url-hint'), msg, 'ok');
         showToast(msg, 'success');
       } else {
-        const reason = res?.health_error || '请检查地址与网络';
-        const msg = `已保存地址，但暂无法连通：${reason}`;
+        const reason = res?.health_error || I18N.tr('请检查地址与网络', 'Check URL and network');
+        const msg = I18N.tf('已保存地址，但暂无法连通：{reason}', 'URL saved, but server unreachable: {reason}', { reason });
         setServerUrlHint(qs('set-server-url-hint'), msg, 'warn');
         setServerUrlHint(qs('ob-server-url-hint'), msg, 'warn');
         showToast(msg, 'info');
@@ -1459,7 +1613,7 @@
       }
     } catch (err) {
       setServerUrlHint(hintEl, err.message, 'error');
-      showToast(`保存服务地址失败: ${err.message}`, 'error');
+      showToast(I18N.tf('保存服务地址失败: {err}', 'Failed to save server URL: {err}', { err: err.message }), 'error');
     } finally {
       state.serverConfig.saving = false;
       if (saveBtn) {
@@ -1472,7 +1626,7 @@
   async function triggerBrowserLogin(pendingHintEl, serverUrlOverride = '') {
     const trimmedUrl = String(serverUrlOverride || '').trim();
     if (trimmedUrl && !/^https?:\/\/\S+$/i.test(trimmedUrl)) {
-      showToast('服务地址须以 http:// 或 https:// 开头', 'error');
+      showToast(I18N.tr('服务地址须以 http:// 或 https:// 开头', 'Server URL must start with http:// or https://'), 'error');
       return;
     }
     try {
@@ -1483,9 +1637,9 @@
       state.serverConfig.setDirty = false;
       state.serverConfig.obDirty = false;
       if (pendingHintEl) pendingHintEl.classList.remove('is-hidden');
-      showToast('已在默认浏览器中打开授权页面', 'info');
+      showToast(I18N.tr('已在默认浏览器中打开授权页面', 'Opened authorization page in browser'), 'info');
     } catch (err) {
-      showToast(`启动登录失败: ${err.message}`, 'error');
+      showToast(I18N.tf('启动登录失败: {err}', 'Failed to start sign-in: {err}', { err: err.message }), 'error');
     }
   }
 
@@ -1502,7 +1656,14 @@
     const info = getHookTargetInfo(target);
     if (enabled && (!info || (!info.detected && !info.installed))) {
       if (checkboxEl) checkboxEl.checked = false;
-      showToast(`未检测到 ${agentLabel(target)}，请先全盘扫描或手动指定应用/配置位置`, 'info');
+      showToast(
+        I18N.tf(
+          '未检测到 {name}，请先全盘扫描或手动指定应用/配置位置',
+          '{name} not detected. Scan machine or specify its app/config path.',
+          { name: agentLabel(target) }
+        ),
+        'info'
+      );
       openAgentPathDrawer(target, { connectOnSave: true });
       return;
     }
@@ -1516,15 +1677,28 @@
       });
       showToast(
         enabled
-          ? `${agentLabel(target)} 已连接（新开终端/IDE 会话后生效）`
-          : `已断开 ${agentLabel(target)} 连接`,
+          ? I18N.tf('{name} 已连接（新开终端/IDE 会话后生效）', '{name} connected (active in new terminal/IDE sessions)', {
+              name: agentLabel(target),
+            })
+          : I18N.tf('已断开 {name} 连接', 'Disconnected {name}', { name: agentLabel(target) }),
         'success'
       );
       await refreshStatusAndPending();
       onAgentConnectionsChanged();
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled;
-      showToast(`${enabled ? '连接' : '断开'} ${agentLabel(target)} 失败: ${err.message}`, 'error');
+      showToast(
+        enabled
+          ? I18N.tf('连接 {name} 失败: {err}', 'Failed to connect {name}: {err}', {
+              name: agentLabel(target),
+              err: err.message,
+            })
+          : I18N.tf('断开 {name} 失败: {err}', 'Failed to disconnect {name}: {err}', {
+              name: agentLabel(target),
+              err: err.message,
+            }),
+        'error'
+      );
     } finally {
       if (checkboxEl) checkboxEl.disabled = false;
     }
@@ -1534,7 +1708,7 @@
     const origText = btnEl ? btnEl.textContent : '';
     if (btnEl) {
       btnEl.disabled = true;
-      btnEl.textContent = deep ? '正在全盘扫描...' : '正在检测...';
+      btnEl.textContent = deep ? I18N.tr('正在全盘扫描...', 'Scanning...') : I18N.tr('正在检测...', 'Detecting...');
     }
     try {
       const res = await apiFetch('/api/local/agents/detect', {
@@ -1548,9 +1722,12 @@
         await refreshStatusAndPending();
       }
       const count = Number(res?.detected_count || 0);
-      showToast(`扫描完成：已检测到 ${count} 款本地 AI 工具`, count > 0 ? 'success' : 'info');
+      showToast(
+        I18N.tf('扫描完成：已检测到 {n} 款本地 AI 工具', 'Scan complete: detected {n} local AI tools', { n: count }),
+        count > 0 ? 'success' : 'info'
+      );
     } catch (err) {
-      showToast(`扫描检测失败: ${err.message}`, 'error');
+      showToast(I18N.tf('扫描检测失败: {err}', 'Scan failed: {err}', { err: err.message }), 'error');
     } finally {
       if (btnEl) {
         btnEl.disabled = false;
@@ -1566,11 +1743,14 @@
         method: 'POST',
         body: { target, reset: true },
       });
-      showToast(`已恢复 ${agentLabel(target)} 默认自动检测`, 'success');
+      showToast(
+        I18N.tf('已恢复 {name} 默认自动检测', 'Restored auto-detection for {name}', { name: agentLabel(target) }),
+        'success'
+      );
       await refreshStatusAndPending();
       onAgentConnectionsChanged();
     } catch (err) {
-      showToast(`恢复默认位置失败: ${err.message}`, 'error');
+      showToast(I18N.tf('恢复默认位置失败: {err}', 'Failed to reset path: {err}', { err: err.message }), 'error');
     }
   }
 
@@ -1583,24 +1763,24 @@
     const bodyHtml = `
       <div class="info-banner" style="margin-bottom:12px;">
         <div style="flex:1;">${escapeHtml(agentDefaultPathHint(target))}</div>
-        <button type="button" id="agent-path-autoscan-btn" class="btn btn-secondary btn-xs" style="flex-shrink:0;">全盘扫描</button>
+        <button type="button" id="agent-path-autoscan-btn" class="btn btn-secondary btn-xs" style="flex-shrink:0;">${escapeHtml(I18N.tr('全盘扫描', 'Scan Machine'))}</button>
       </div>
 
       <div class="form-field" style="margin-bottom:14px;">
-        <label for="agent-path-app-input">应用安装位置（可执行文件 / .app / 安装目录）</label>
-        <input type="text" id="agent-path-app-input" class="input mono" placeholder="例如: D:\\Software\\WorkBuddy AI\\WorkBuddy AI.exe 或 /Applications/WorkBuddy AI.app" value="${escapeHtml(curApp)}" />
+        <label for="agent-path-app-input">${escapeHtml(I18N.tr('应用安装位置（可执行文件 / .app / 安装目录）', 'Application Path (executable / .app / install folder)'))}</label>
+        <input type="text" id="agent-path-app-input" class="input mono" placeholder="${escapeHtml(I18N.tr('例如: D:\\Software\\WorkBuddy AI\\WorkBuddy AI.exe 或 /Applications/WorkBuddy AI.app', 'e.g. /Applications/WorkBuddy AI.app or C:\\Program Files\\...'))}" value="${escapeHtml(curApp)}" />
         <div class="row-gap" style="margin-top:6px;">
-          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="app" data-pick-target-input="agent-path-app-input">选择应用文件...</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="dir" data-pick-target-input="agent-path-app-input">选择安装目录...</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="app" data-pick-target-input="agent-path-app-input">${escapeHtml(I18N.tr('选择应用文件...', 'Choose App...'))}</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="dir" data-pick-target-input="agent-path-app-input">${escapeHtml(I18N.tr('选择安装目录...', 'Choose Install Folder...'))}</button>
         </div>
       </div>
 
       <div class="form-field" style="margin-bottom:10px;">
-        <label for="agent-path-cfg-input">配置目录或配置文件（.json）</label>
-        <input type="text" id="agent-path-cfg-input" class="input mono" placeholder="例如: ${escapeHtml(info.config_path || '~/.workbuddy-ai/settings.json')}" value="${escapeHtml(curCfg)}" />
+        <label for="agent-path-cfg-input">${escapeHtml(I18N.tr('配置目录或配置文件（.json）', 'Config Folder or File (.json)'))}</label>
+        <input type="text" id="agent-path-cfg-input" class="input mono" placeholder="${escapeHtml(I18N.tr('例如: ', 'e.g. '))}${escapeHtml(info.config_path || '~/.workbuddy-ai/settings.json')}" value="${escapeHtml(curCfg)}" />
         <div class="row-gap" style="margin-top:6px;">
-          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="dir" data-pick-target-input="agent-path-cfg-input">选择配置目录...</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="file" data-pick-target-input="agent-path-cfg-input">选择配置文件...</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="dir" data-pick-target-input="agent-path-cfg-input">${escapeHtml(I18N.tr('选择配置目录...', 'Choose Config Folder...'))}</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-pick-kind="file" data-pick-target-input="agent-path-cfg-input">${escapeHtml(I18N.tr('选择配置文件...', 'Choose Config File...'))}</button>
         </div>
       </div>
 
@@ -1610,17 +1790,22 @@
     const footerHtml = `
       <div class="row-between" style="width:100%; gap:8px; flex-wrap:wrap;">
         <div>
-          ${info.is_custom ? '<button type="button" id="agent-path-reset-btn" class="btn btn-ghost btn-sm">恢复自动检测</button>' : ''}
+          ${info.is_custom ? `<button type="button" id="agent-path-reset-btn" class="btn btn-ghost btn-sm">${escapeHtml(I18N.tr('恢复自动检测', 'Restore Auto-Detect'))}</button>` : ''}
         </div>
         <div class="row-gap">
-          <button type="button" id="agent-path-cancel-btn" class="btn btn-secondary btn-sm">取消</button>
-          <button type="button" id="agent-path-save-btn" class="btn btn-secondary btn-sm">仅保存位置</button>
-          <button type="button" id="agent-path-connect-btn" class="btn btn-primary btn-sm">保存并立即连接</button>
+          <button type="button" id="agent-path-cancel-btn" class="btn btn-secondary btn-sm">${escapeHtml(I18N.t('common.cancel'))}</button>
+          <button type="button" id="agent-path-save-btn" class="btn btn-secondary btn-sm">${escapeHtml(I18N.tr('仅保存位置', 'Save Paths Only'))}</button>
+          <button type="button" id="agent-path-connect-btn" class="btn btn-primary btn-sm">${escapeHtml(I18N.tr('保存并立即连接', 'Save & Connect'))}</button>
         </div>
       </div>
     `;
 
-    openDrawer('工具位置与连接配置', `${label} · 位置检测与连接`, bodyHtml, footerHtml);
+    openDrawer(
+      I18N.tr('工具位置与连接配置', 'Tool Path & Hook Configuration'),
+      I18N.tf('{name} · 位置检测与连接', '{name} · Path & Connection', { name: label }),
+      bodyHtml,
+      footerHtml
+    );
 
     const errBox = qs('agent-path-error');
     const showErr = (msg) => {
@@ -1651,18 +1836,22 @@
         const inputId = btn.dataset.pickTargetInput;
         const orig = btn.textContent;
         btn.disabled = true;
-        btn.textContent = '选择中...';
+        btn.textContent = I18N.tr('选择中...', 'Choosing...');
         showErr('');
         try {
           const res = await apiFetch('/api/local/agents/pick-path', {
             method: 'POST',
-            body: { kind, title: `${label} · ${orig.replace(/\.\.\.$/, '')}` },
+            body: { kind, title: `${label} · ${orig.replace(/\.{3}$/, '')}` },
           });
           if (!res.cancelled && res.path && qs(inputId)) {
             qs(inputId).value = res.path;
           }
         } catch (err) {
-          showErr(`打开系统选择器失败，可直接手动粘贴路径: ${err.message}`);
+          showErr(
+            I18N.tf('打开系统选择器失败，可直接手动粘贴路径: {err}', 'System picker failed; paste path directly: {err}', {
+              err: err.message,
+            })
+          );
         } finally {
           btn.disabled = false;
           btn.textContent = orig;
@@ -1674,14 +1863,14 @@
       const appPath = (qs('agent-path-app-input')?.value || '').trim();
       const cfgPath = (qs('agent-path-cfg-input')?.value || '').trim();
       if (!appPath && !cfgPath) {
-        showErr('请至少填写或选择一个应用位置或配置位置');
+        showErr(I18N.tr('请至少填写或选择一个应用位置或配置位置', 'Please enter or select at least an app or config path'));
         return;
       }
       showErr('');
       const orig = triggerBtn ? triggerBtn.textContent : '';
       if (triggerBtn) {
         triggerBtn.disabled = true;
-        triggerBtn.textContent = connect ? '连接中...' : '保存中...';
+        triggerBtn.textContent = connect ? I18N.tr('连接中...', 'Connecting...') : I18N.tr('保存中...', 'Saving...');
       }
       try {
         await apiFetch('/api/local/agents/config', {
@@ -1695,7 +1884,11 @@
         });
         closeDrawer();
         showToast(
-          connect ? `${label} 位置已保存并完成连接（新开会话后生效）` : `${label} 自定义位置已保存`,
+          connect
+            ? I18N.tf('{name} 位置已保存并完成连接（新开会话后生效）', '{name} path saved & connected (active in new sessions)', {
+                name: label,
+              })
+            : I18N.tf('{name} 自定义位置已保存', 'Custom path saved for {name}', { name: label }),
           'success'
         );
         await refreshStatusAndPending();
@@ -1717,11 +1910,17 @@
     });
 
     if (opts.connectOnSave) {
-      showErr(`未在默认路径发现 ${label}，请先「全盘扫描」或选择应用/配置位置后点击「保存并立即连接」。`);
+      showErr(
+        I18N.tf(
+          '未在默认路径发现 {name}，请先「全盘扫描」或选择应用/配置位置后点击「保存并立即连接」。',
+          '{name} was not found at default paths. Scan machine or pick paths below, then click Save & Connect.',
+          { name: label }
+        )
+      );
     }
   }
 
-  async function savePolicyPatch(patch, toastText = '同步策略已更新') {
+  async function savePolicyPatch(patch, toastText = I18N.tr('同步策略已更新', 'Sync policy updated')) {
     try {
       const res = await apiFetch('/api/local/policy', {
         method: 'PUT',
@@ -1736,7 +1935,7 @@
       if (toastText) showToast(toastText, 'success');
       refreshStatusAndPending();
     } catch (err) {
-      showToast(`保存策略失败: ${err.message}`, 'error');
+      showToast(I18N.tf('保存策略失败: {err}', 'Failed to save policy: {err}', { err: err.message }), 'error');
     }
   }
 
@@ -1746,11 +1945,14 @@
         method: 'POST',
         body: { enabled },
       });
-      showToast(enabled ? '已开启开机自启动' : '已关闭开机自启动', 'success');
+      showToast(
+        enabled ? I18N.tr('已开启开机自启动', 'Launch at login enabled') : I18N.tr('已关闭开机自启动', 'Launch at login disabled'),
+        'success'
+      );
       refreshStatusAndPending();
     } catch (err) {
       if (checkboxEl) checkboxEl.checked = !enabled;
-      showToast(`设置自启动失败: ${err.message}`, 'error');
+      showToast(I18N.tf('设置自启动失败: {err}', 'Failed to update launch at login: {err}', { err: err.message }), 'error');
     }
   }
 
@@ -1773,7 +1975,9 @@
     }
     const settingsNavLabel = qs('nav-settings-label');
     if (settingsNavLabel) {
-      settingsNavLabel.textContent = st.version ? `设置(${st.version})` : '设置';
+      settingsNavLabel.textContent = st.version
+        ? I18N.tf('设置({v})', 'Settings ({v})', { v: st.version })
+        : I18N.t('nav.settings');
     }
     if (!state.update.checkedOnce && st.version) {
       state.update.checkedOnce = true;
@@ -1786,14 +1990,21 @@
     if (acctBtn && acctDot && acctLabel) {
       const loggedIn = isAccountLoggedIn(st);
       const authErr = !loggedIn && st.auth_error ? String(st.auth_error) : '';
-      const displayName = st.employee?.name || st.org || '已登录';
+      const displayName = st.employee?.name || st.org || I18N.tr('已登录', 'Signed In');
       acctDot.className = `sidebar-account-dot ${loggedIn ? 'is-online' : authErr ? 'is-error' : 'is-offline'}`;
-      acctLabel.textContent = loggedIn ? displayName : authErr ? '连接异常' : '点击登录';
-      acctBtn.title = loggedIn
-        ? `${displayName}${st.org && st.employee?.name ? ` · ${st.org}` : ''}（点击查看账号设置）`
+      acctLabel.textContent = loggedIn
+        ? displayName
         : authErr
-          ? `连接异常：${authErr}`
-          : '点击登录团队账号';
+          ? I18N.tr('连接异常', 'Connection Error')
+          : I18N.t('nav.account.login');
+      acctBtn.title = loggedIn
+        ? I18N.tf('{name}{org}（点击查看账号设置）', '{name}{org} (Click to view account settings)', {
+            name: displayName,
+            org: st.org && st.employee?.name ? ` · ${st.org}` : '',
+          })
+        : authErr
+          ? I18N.tf('连接异常：{err}', 'Connection error: {err}', { err: authErr })
+          : I18N.t('nav.account.loginTitle');
     }
 
     // Sidebar badges on Overview item
@@ -1811,7 +2022,7 @@
     if (navQueue) {
       if (queueCount > 0) {
         navQueue.textContent = String(queueCount);
-        navQueue.title = `待发送队列: ${queueCount}`;
+        navQueue.title = I18N.tf('待发送队列: {n}', 'Pending queue: {n}', { n: queueCount });
         navQueue.classList.remove('is-hidden');
       } else {
         navQueue.classList.add('is-hidden');
@@ -1822,7 +2033,9 @@
     const pausedBanner = qs('paused-banner');
     if (pausedBanner) {
       if (paused) {
-        qs('paused-until-text').textContent = `已暂停至 ${formatTime(policy.paused_until)}`;
+        qs('paused-until-text').textContent = I18N.tf('已暂停至 {t}', 'Paused until {t}', {
+          t: formatTime(policy.paused_until),
+        });
         pausedBanner.classList.remove('is-hidden');
       } else {
         pausedBanner.classList.add('is-hidden');
@@ -1844,14 +2057,18 @@
     const connBadge = qs('ov-conn-badge');
     if (connBadge) {
       connBadge.className = `badge ${connected ? 'badge-success' : authErr ? 'badge-danger' : 'badge-warn'}`;
-      connBadge.textContent = connected ? '在线已连接' : authErr ? '连接异常' : '待认证/离线';
+      connBadge.textContent = connected
+        ? I18N.tr('在线已连接', 'Connected')
+        : authErr
+          ? I18N.tr('连接异常', 'Connection Error')
+          : I18N.tr('待认证/离线', 'Offline / Sign In');
       connBadge.title = authErr;
     }
 
     const authErrBox = qs('ov-auth-error');
     if (authErrBox) {
       if (authErr) {
-        authErrBox.textContent = `连接失败：${authErr}`;
+        authErrBox.textContent = I18N.tf('连接失败：{err}', 'Connection failed: {err}', { err: authErr });
         authErrBox.classList.remove('is-hidden');
       } else {
         authErrBox.textContent = '';
@@ -1864,7 +2081,7 @@
     if (qs('ov-employee')) {
       qs('ov-employee').textContent = st.employee?.name
         ? `${st.employee.name}${st.employee.department ? ` (${st.employee.department})` : ''}`
-        : '未配置';
+        : I18N.tr('未配置', 'Not configured');
     }
 
     const hooks = Array.isArray(st.hook_targets) ? st.hook_targets : [];
@@ -1872,9 +2089,8 @@
     if (qs('ov-hooks-summary')) qs('ov-hooks-summary').textContent = `${installedHooks} / ${hooks.length || 5}`;
 
     // Upload Mode
-    const modeLabelMap = { ask: '询问模式', auto: '自动模式', manual: '仅手动' };
-    if (qs('ov-mode-badge')) qs('ov-mode-badge').textContent = modeLabelMap[uploadMode] || uploadMode;
-    if (qs('ov-mode-hint')) qs('ov-mode-hint').textContent = MODE_HINTS[uploadMode] || '';
+    if (qs('ov-mode-badge')) qs('ov-mode-badge').textContent = I18N.translateModeLabel(uploadMode);
+    if (qs('ov-mode-hint')) qs('ov-mode-hint').textContent = getModeHint(uploadMode);
     document.querySelectorAll('#ov-mode-switch .seg-btn').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.mode === uploadMode);
     });
@@ -1903,10 +2119,12 @@
           const safeKey = escapeHtml(item.session_key);
           const { isBoundProject: isBound } = classifyProjectBinding(item);
           const folder = escapeHtml(
-            readableProjectLabel(item, isBound ? '未命名项目' : '临时会话')
+            readableProjectLabel(item, isBound ? I18N.tr('未命名项目', 'Untitled Project') : I18N.tr('临时会话', 'Temp Session'))
           );
-          const path = escapeHtml(isBound ? item.workspace_path || '-' : '临时会话');
-          const prompt = escapeHtml(item.latest_prompt || item.first_prompt || item.title || '（无提示词预览）');
+          const path = escapeHtml(isBound ? item.workspace_path || '-' : I18N.tr('临时会话', 'Temp Session'));
+          const prompt = escapeHtml(
+            item.latest_prompt || item.first_prompt || item.title || I18N.tr('（无提示词预览）', '(No prompt preview)')
+          );
           const itemChecked = isBound && defaultChecked;
           return `
             <div class="pending-item" data-pending-key="${safeKey}" data-bound="${isBound ? '1' : '0'}">
@@ -1915,7 +2133,7 @@
                   ${agentBadgeHtml(item.agent_type)}
                   <strong>${folder}</strong>
                   ${item.model ? `<span class="model-chip">${escapeHtml(item.model)}</span>` : ''}
-                  <span class="muted-meta">${Number(item.event_count || 1)} 条事件 · ${formatTime(item.updated_at || item.created_at)}</span>
+                  <span class="muted-meta">${escapeHtml(I18N.tf('{n} 条事件 · {t}', '{n} events · {t}', { n: Number(item.event_count || 1), t: formatTime(item.updated_at || item.created_at) }))}</span>
                 </div>
                 <span class="mono muted-meta" title="${path}">${path}</span>
               </div>
@@ -1923,12 +2141,12 @@
               <div class="row-between">
                 <label class="inline-check">
                   <input type="checkbox" class="ov-pending-trust-cb" ${itemChecked ? 'checked' : ''} />
-                  <span>${isBound ? '默认允许此项目自动同步' : '默认允许临时会话自动同步'}</span>
+                  <span>${escapeHtml(isBound ? I18N.tr('默认允许此项目自动同步', 'Auto-sync this project by default') : I18N.tr('默认允许临时会话自动同步', 'Auto-sync temporary sessions by default'))}</span>
                 </label>
                 <div class="row-gap">
-                  <button type="button" class="btn btn-primary btn-xs" data-ov-resolve="allow" data-key="${safeKey}">同步此会话</button>
-                  <button type="button" class="btn btn-secondary btn-xs" data-ov-resolve="skip" data-key="${safeKey}">本次不同步</button>
-                  <button type="button" class="btn btn-danger-outline btn-xs" data-ov-resolve="deny" data-key="${safeKey}">${isBound ? '忽略此项目' : '忽略此会话'}</button>
+                  <button type="button" class="btn btn-primary btn-xs" data-ov-resolve="allow" data-key="${safeKey}">${escapeHtml(I18N.tr('同步此会话', 'Sync'))}</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-ov-resolve="skip" data-key="${safeKey}">${escapeHtml(I18N.tr('本次不同步', 'Skip'))}</button>
+                  <button type="button" class="btn btn-danger-outline btn-xs" data-ov-resolve="deny" data-key="${safeKey}">${escapeHtml(isBound ? I18N.tr('忽略此项目', 'Ignore Project') : I18N.tr('忽略此会话', 'Ignore Session'))}</button>
                 </div>
               </div>
             </div>
@@ -1956,7 +2174,7 @@
       renderOverviewKpis();
     } catch (err) {
       const subEl = qs('ov-kpi-local-sub');
-      if (subEl) subEl.textContent = `本地扫描失败：${err.message}`;
+      if (subEl) subEl.textContent = I18N.tf('本地扫描失败：{err}', 'Local scan failed: {err}', { err: err.message });
     }
   }
 
@@ -1986,7 +2204,7 @@
       }
       renderOverviewAnalytics();
     } catch (err) {
-      state.analytics.error = err.message || '加载看板数据失败';
+      state.analytics.error = err.message || I18N.tr('加载看板数据失败', 'Failed to load analytics');
       renderOverviewAnalytics();
     } finally {
       state.analytics.loading = false;
@@ -2011,21 +2229,30 @@
     const loggedIn = isAccountLoggedIn();
     qs('ov-analytics-offline')?.classList.toggle('is-hidden', loggedIn);
 
-    const daysLabel = state.analytics.days === 1 ? '今天' : `近 ${state.analytics.days} 天`;
-    const scopeLabel = state.analytics.scope === 'team' && isAdminViewer() ? '团队全局' : '个人消耗';
+    const daysLabel =
+      state.analytics.days === 1
+        ? I18N.tr('今天', 'Today')
+        : I18N.tf('近 {n} 天', 'Last {n} days', { n: state.analytics.days });
+    const scopeLabel =
+      state.analytics.scope === 'team' && isAdminViewer()
+        ? I18N.tr('团队全局', 'Team')
+        : I18N.tr('个人消耗', 'Personal');
     const subtitleEl = qs('ov-analytics-subtitle');
     if (subtitleEl) {
-      subtitleEl.textContent = `${daysLabel} · ${scopeLabel}统计与多端占比分析`;
+      subtitleEl.textContent = I18N.tf('{days} · {scope}统计与多端占比分析', '{days} · {scope} usage & multi-agent breakdown', {
+        days: daysLabel,
+        scope: scopeLabel,
+      });
     }
 
     renderOverviewKpis();
     const data = state.analytics.data;
     if (!loggedIn || !data) {
       const emptyMsg = !loggedIn
-        ? '登录后展示云端消耗与占比分析'
+        ? I18N.tr('登录后展示云端消耗与占比分析', 'Sign in to view cloud usage & breakdown')
         : state.analytics.error
-          ? `加载失败：${state.analytics.error}`
-          : '正在加载消耗统计...';
+          ? I18N.tf('加载失败：{err}', 'Load failed: {err}', { err: state.analytics.error })
+          : I18N.tr('正在加载消耗统计...', 'Loading usage analytics...');
       if (qs('ov-trend-chart')) qs('ov-trend-chart').innerHTML = `<div class="chart-empty">${escapeHtml(emptyMsg)}</div>`;
       if (qs('ov-agent-chart')) qs('ov-agent-chart').innerHTML = `<div class="chart-empty">${escapeHtml(emptyMsg)}</div>`;
       if (qs('ov-model-chart')) qs('ov-model-chart').innerHTML = `<div class="chart-empty">${escapeHtml(emptyMsg)}</div>`;
@@ -2052,23 +2279,39 @@
     if (loggedIn && state.analytics.data) {
       const tokEl = qs('ov-kpi-tokens');
       tokEl.textContent = formatCompactTokens(totalTokens);
-      tokEl.title = `精确总计: ${formatNumber(totalTokens)} tokens`;
-      qs('ov-kpi-tokens-sub').textContent =
-        `输入 ${formatCompactTokens(inputTokens)} · 输出 ${formatCompactTokens(outputTokens)} · 缓存 ${formatCompactTokens(cacheTokens)}`;
+      tokEl.title = I18N.tf('精确总计: {n} tokens', 'Exact total: {n} tokens', { n: formatNumber(totalTokens) });
+      qs('ov-kpi-tokens-sub').textContent = I18N.tf(
+        '输入 {inTok} · 输出 {outTok} · 缓存 {cacheTok}',
+        'In {inTok} · Out {outTok} · Cache {cacheTok}',
+        {
+          inTok: formatCompactTokens(inputTokens),
+          outTok: formatCompactTokens(outputTokens),
+          cacheTok: formatCompactTokens(cacheTokens),
+        }
+      );
 
       qs('ov-kpi-cost').textContent = formatUsd(cost);
       qs('ov-kpi-cost-sub').textContent =
-        totalEvents > 0 ? `平均每次交互 ${formatUsd(cost / totalEvents)}` : '按模型官方单价实时估算';
+        totalEvents > 0
+          ? I18N.tf('平均每次交互 {avg}', 'Avg {avg} per turn', { avg: formatUsd(cost / totalEvents) })
+          : I18N.t('overview.kpi.costSub');
 
-      qs('ov-kpi-projects').textContent = `${formatNumber(activeProjects)} 个项目`;
-      qs('ov-kpi-projects-sub').textContent = `${formatNumber(totalSessions)} 个云端会话 · ${formatNumber(totalEvents)} 次交互`;
+      qs('ov-kpi-projects').textContent = I18N.tf('{n} 个项目', '{n} projects', { n: formatNumber(activeProjects) });
+      qs('ov-kpi-projects-sub').textContent = I18N.tf('{sess} 个云端会话 · {ev} 次交互', '{sess} cloud sessions · {ev} turns', {
+        sess: formatNumber(totalSessions),
+        ev: formatNumber(totalEvents),
+      });
     } else {
       qs('ov-kpi-tokens').textContent = '-';
-      qs('ov-kpi-tokens-sub').textContent = loggedIn ? '加载中...' : '未连接团队账号';
+      qs('ov-kpi-tokens-sub').textContent = loggedIn
+        ? I18N.t('common.loading')
+        : I18N.tr('未连接团队账号', 'Not signed in');
       qs('ov-kpi-cost').textContent = '-';
-      qs('ov-kpi-cost-sub').textContent = '按模型官方单价实时估算';
+      qs('ov-kpi-cost-sub').textContent = I18N.t('overview.kpi.costSub');
       qs('ov-kpi-projects').textContent = '-';
-      qs('ov-kpi-projects-sub').textContent = loggedIn ? '加载中...' : '登录后查看活跃项目';
+      qs('ov-kpi-projects-sub').textContent = loggedIn
+        ? I18N.t('common.loading')
+        : I18N.tr('登录后查看活跃项目', 'Sign in to view active projects');
     }
 
     // KPI #4: 7-day local sessions (always works offline)
@@ -2076,12 +2319,12 @@
     if (localSessions) {
       const localCount = localSessions.length;
       const unsyncedCount = localSessions.filter((item) => item.sync_status !== 'synced').length;
-      qs('ov-kpi-local').textContent = `${formatNumber(localCount)} 个会话`;
+      qs('ov-kpi-local').textContent = I18N.tf('{n} 个会话', '{n} sessions', { n: formatNumber(localCount) });
       const subEl = qs('ov-kpi-local-sub');
       if (unsyncedCount > 0) {
-        subEl.innerHTML = `<span>待同步 ${formatNumber(unsyncedCount)} 个</span> <button type="button" class="ov-kpi-link" data-kpi-goto-sync="1">前往同步 →</button>`;
+        subEl.innerHTML = `<span>${escapeHtml(I18N.tf('待同步 {n} 个', '{n} pending sync', { n: formatNumber(unsyncedCount) }))}</span> <button type="button" class="ov-kpi-link" data-kpi-goto-sync="1">${escapeHtml(I18N.tr('前往同步 →', 'Sync Now →'))}</button>`;
       } else {
-        subEl.textContent = '近 7 天会话已全部同步';
+        subEl.textContent = I18N.tr('近 7 天会话已全部同步', 'All 7-day sessions synced');
       }
     }
   }
@@ -2103,7 +2346,7 @@
     if (!container) return;
     const list = Array.isArray(dailyTrend) ? dailyTrend : [];
     if (list.length === 0) {
-      container.innerHTML = '<div class="chart-empty">当前时间窗口内暂无每日趋势数据</div>';
+      container.innerHTML = `<div class="chart-empty">${escapeHtml(I18N.tr('当前时间窗口内暂无每日趋势数据', 'No daily trend data in this time window'))}</div>`;
       return;
     }
 
@@ -2170,7 +2413,7 @@
         : '';
 
     container.innerHTML = `
-      <svg class="svg-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="每日消耗趋势图">
+      <svg class="svg-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(I18N.tr('每日消耗趋势图', 'Daily usage trend chart'))}">
         <defs>
           <linearGradient id="ov-trend-bar-grad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#3b82f6" />
@@ -2198,9 +2441,9 @@
 
         tooltip.innerHTML = `
           <div class="chart-tooltip-title">${escapeHtml(dateStr)}</div>
-          <div>Token：<strong>${escapeHtml(formatNumber(tokens))}</strong></div>
-          <div>交互：<strong>${escapeHtml(formatNumber(events))}</strong> 次</div>
-          <div>费用：<strong>${escapeHtml(formatUsd(cost))}</strong></div>
+          <div>${escapeHtml(I18N.tr('Token：', 'Tokens: '))}<strong>${escapeHtml(formatNumber(tokens))}</strong></div>
+          <div>${escapeHtml(I18N.tr('交互：', 'Turns: '))}<strong>${escapeHtml(formatNumber(events))}</strong>${escapeHtml(I18N.tr(' 次', ''))}</div>
+          <div>${escapeHtml(I18N.tr('费用：', 'Cost: '))}<strong>${escapeHtml(formatUsd(cost))}</strong></div>
         `;
 
         const rect = svgEl.getBoundingClientRect();
@@ -2221,7 +2464,7 @@
     if (!container) return;
     const list = Array.isArray(byAgent) ? byAgent : [];
     if (list.length === 0) {
-      container.innerHTML = '<div class="chart-empty">暂无 AI 工具消耗占比数据</div>';
+      container.innerHTML = `<div class="chart-empty">${escapeHtml(I18N.tr('暂无 AI 工具消耗占比数据', 'No AI tool breakdown data'))}</div>`;
       return;
     }
 
@@ -2267,7 +2510,7 @@
           </div>
           <div class="legend-right">
             <span>${escapeHtml(formatCompactTokens(tokens))}</span>
-            <span>${escapeHtml(formatNumber(events))} 次</span>
+            <span>${escapeHtml(I18N.tf('{n} 次', '{n} turns', { n: formatNumber(events) }))}</span>
             <strong>${pct}%</strong>
           </div>
         </div>
@@ -2277,14 +2520,14 @@
     container.innerHTML = `
       <div class="donut-layout">
         <div class="donut-wrap">
-          <svg width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="AI 工具消耗占比环形图">
+          <svg width="160" height="160" viewBox="0 0 160 160" role="img" aria-label="${escapeHtml(I18N.tr('AI 工具消耗占比环形图', 'AI tool usage share donut chart'))}">
             <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#f1f5f9" stroke-width="20" />
             ${slices.join('')}
             <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#0f172a" font-size="15" font-weight="700">
               ${escapeHtml(useEvents ? formatNumber(totalEvents) : formatCompactTokens(totalTokens))}
             </text>
             <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="#64748b" font-size="11">
-              ${useEvents ? '总交互' : '总 Token'}
+              ${escapeHtml(useEvents ? I18N.tr('总交互', 'Total Turns') : I18N.tr('总 Token', 'Total Tokens'))}
             </text>
           </svg>
         </div>
@@ -2298,7 +2541,7 @@
     if (!container) return;
     const list = Array.isArray(byModel) ? byModel.slice(0, 6) : [];
     if (list.length === 0) {
-      container.innerHTML = '<div class="chart-empty">暂无模型消耗占比数据</div>';
+      container.innerHTML = `<div class="chart-empty">${escapeHtml(I18N.tr('暂无模型消耗占比数据', 'No model usage breakdown data'))}</div>`;
       return;
     }
 
@@ -2528,8 +2771,8 @@
     if (!hintEl) return;
     if (!isAccountLoggedIn()) {
       hintEl.innerHTML = `
-        <span>未登录团队账号，当前仅展示本地会话；登录后可自动合并云端会话并发起接力。</span>
-        <button type="button" id="sessions-hint-login-btn" class="btn btn-primary btn-xs">通过浏览器一键授权</button>
+        <span>${escapeHtml(I18N.tr('未登录团队账号，当前仅展示本地会话；登录后可自动合并云端会话并发起接力。', 'Not signed in — showing local sessions only. Sign in to merge cloud sessions and start relays.'))}</span>
+        <button type="button" id="sessions-hint-login-btn" class="btn btn-primary btn-xs">${escapeHtml(I18N.t('auth.browserLoginBtn'))}</button>
       `;
       hintEl.classList.remove('is-hidden');
       qs('sessions-hint-login-btn')?.addEventListener('click', () => {
@@ -2538,7 +2781,7 @@
       return;
     }
     if (state.sessions.remoteError) {
-      hintEl.innerHTML = `<span>云端会话加载失败（${escapeHtml(state.sessions.remoteError)}），当前仅展示本地会话。</span>`;
+      hintEl.innerHTML = `<span>${escapeHtml(I18N.tf('云端会话加载失败（{err}），当前仅展示本地会话。', 'Failed to load cloud sessions ({err}); showing local sessions only.', { err: state.sessions.remoteError }))}</span>`;
       hintEl.classList.remove('is-hidden');
       return;
     }
@@ -2555,7 +2798,7 @@
 
     const listEl = qs('sessions-tree-list');
     if (listEl) {
-      listEl.innerHTML = '<div class="empty-state">正在并行扫描本地与云端会话，请稍候...</div>';
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('正在并行扫描本地与云端会话，请稍候...', 'Scanning local and cloud sessions...'))}</div>`;
     }
 
     try {
@@ -2584,7 +2827,7 @@
         params.set('mine_only', state.sessions.ownerScope === 'mine' ? '1' : '0');
         params.set('limit', state.sessions.ownerScope === 'team' ? '500' : '200');
         remotePromise = apiFetch(`/api/local/remote/sessions?${params.toString()}`).catch((err) => {
-          state.sessions.remoteError = err.message || '请求失败';
+          state.sessions.remoteError = err.message || I18N.tr('请求失败', 'Request failed');
           return { sessions: [] };
         });
       }
@@ -2622,10 +2865,10 @@
       renderUnifiedSessionList();
     } catch (err) {
       if (listEl) {
-        listEl.innerHTML = `<div class="empty-state">加载会话失败：${escapeHtml(err.message)}</div>`;
+        listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tf('加载会话失败：{err}', 'Failed to load sessions: {err}', { err: err.message }))}</div>`;
       }
       if (!quiet) {
-        showToast(`加载会话失败: ${err.message}`, 'error');
+        showToast(I18N.tf('加载会话失败: {err}', 'Failed to load sessions: {err}', { err: err.message }), 'error');
       }
     } finally {
       state.sessions.loading = false;
@@ -2644,7 +2887,7 @@
         counts.set(s.agent_type, (counts.get(s.agent_type) || 0) + 1);
       });
       const options = [
-        `<option value="">全部 AI 工具 (${merged.length})</option>`,
+        `<option value="">${escapeHtml(I18N.tf('全部 AI 工具 ({n})', 'All AI Tools ({n})', { n: merged.length }))}</option>`,
         ...AGENTS.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)} (${counts.get(a.id) || 0})</option>`),
       ];
       agentSel.innerHTML = options.join('');
@@ -2664,10 +2907,10 @@
         }
       }
       if (prev && !seen.has(prev)) items.unshift(prev);
-      items.sort((a, b) => a.localeCompare(b));
+      items.sort((a, b) => a.localeCompare(b, I18N.getLocale()));
       projSel.innerHTML =
-        '<option value="">全部项目</option>' +
-        items.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
+        `<option value="">${escapeHtml(I18N.t('sessions.allProjects'))}</option>` +
+        items.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(I18N.translateProjectName(p))}</option>`).join('');
       projSel.value = prev;
     }
   }
@@ -2706,8 +2949,11 @@
     const snippet = escapeHtml(s.latest_summary || s.first_prompt || '');
     const tokens = formatNumber(s.total_tokens || 0);
     const turnInfo = s.hasLocal
-      ? `${Number(s.synced_turns || 0)}/${Number(s.turn_count || 0)} 轮`
-      : `${Number(s.turn_count || 0)} 事件`;
+      ? I18N.tf('{synced}/{total} 轮', '{synced}/{total} turns', {
+          synced: Number(s.synced_turns || 0),
+          total: Number(s.turn_count || 0),
+        })
+      : I18N.tf('{n} 事件', '{n} events', { n: Number(s.turn_count || 0) });
     const shareCount = Number(s.active_share_count || 0);
     const linkCount = Number(s.active_link_count || 0);
     const showSyncBtn = s.hasLocal && s.sync_status !== 'synced';
@@ -2720,23 +2966,23 @@
           <div class="session-top">
             ${syncStatusBadgeHtml(s.sync_status, s.policy_decision)}
             <span class="session-title" title="${title}">${title}</span>
-            ${shareCount > 0 ? `<span class="badge badge-primary">已接力 ${shareCount}</span>` : ''}
-            ${linkCount > 0 ? `<span class="badge badge-info">外链 ${linkCount}</span>` : ''}
+            ${shareCount > 0 ? `<span class="badge badge-primary">${escapeHtml(I18N.tf('已接力 {n}', 'Relayed {n}', { n: shareCount }))}</span>` : ''}
+            ${linkCount > 0 ? `<span class="badge badge-info">${escapeHtml(I18N.tf('外链 {n}', 'Links {n}', { n: linkCount }))}</span>` : ''}
           </div>
           ${snippet ? `<p class="session-snippet">${snippet}</p>` : ''}
           <div class="session-meta-line">
-            ${s.employee_name && state.sessions.ownerScope === 'team' ? `<span>成员：${escapeHtml(s.employee_name)}</span>` : ''}
+            ${s.employee_name && state.sessions.ownerScope === 'team' ? `<span>${escapeHtml(I18N.tf('成员：{name}', 'Member: {name}', { name: s.employee_name }))}</span>` : ''}
             ${s.model ? `<span class="model-chip">${escapeHtml(s.model)}</span>` : ''}
-            ${Number(s.subagent_count || 0) > 0 ? `<span class="model-chip">含 ${Number(s.subagent_count)} 个子代理</span>` : ''}
-            <span class="tabular">${turnInfo}</span>
+            ${Number(s.subagent_count || 0) > 0 ? `<span class="model-chip">${escapeHtml(I18N.tf('含 {n} 个子代理', '{n} subagents', { n: Number(s.subagent_count) }))}</span>` : ''}
+            <span class="tabular">${escapeHtml(turnInfo)}</span>
             <span class="tabular">${tokens} tokens</span>
-            <span>最近活动：${formatTime(s.last_activity_at)}</span>
+            <span>${escapeHtml(I18N.tf('最近活动：{t}', 'Last active: {t}', { t: formatTime(s.last_activity_at) }))}</span>
           </div>
         </div>
         <div class="session-actions">
-          <button type="button" class="btn btn-secondary btn-xs" data-session-detail="${safeUid}">详情</button>
-          ${showSyncBtn ? `<button type="button" class="btn btn-secondary btn-xs" data-session-sync="${safeUid}">同步</button>` : ''}
-          ${showDelBtn ? `<button type="button" class="btn btn-danger-outline btn-xs" data-session-delete="${safeUid}">删除</button>` : ''}
+          <button type="button" class="btn btn-secondary btn-xs" data-session-detail="${safeUid}">${escapeHtml(I18N.tr('详情', 'Details'))}</button>
+          ${showSyncBtn ? `<button type="button" class="btn btn-secondary btn-xs" data-session-sync="${safeUid}">${escapeHtml(I18N.tr('同步', 'Sync'))}</button>` : ''}
+          ${showDelBtn ? `<button type="button" class="btn btn-danger-outline btn-xs" data-session-delete="${safeUid}">${escapeHtml(I18N.t('common.delete'))}</button>` : ''}
         </div>
       </div>
     `;
@@ -2757,7 +3003,7 @@
         const viewer = state.sessions.viewer || state.remote.viewer;
         const displayName =
           (own ? viewer?.display_name || state.status?.employee?.name || s.employee_name : s.employee_name) ||
-          (own ? '我' : memberKey);
+          (own ? I18N.tr('我', 'Me') : memberKey);
         mg = {
           memberKey,
           isMine: own,
@@ -2810,7 +3056,10 @@
     const syncedCount = filtered.filter((s) => s.sync_status === 'synced').length;
     const summaryEl = qs('sessions-list-summary');
     if (summaryEl) {
-      summaryEl.textContent = `共 ${filtered.length} 个会话 · ${syncedCount} 已同步`;
+      summaryEl.textContent = I18N.tf('共 {total} 个会话 · {synced} 已同步', '{total} sessions · {synced} synced', {
+        total: filtered.length,
+        synced: syncedCount,
+      });
     }
 
     state.sessions.projectNodes.clear();
@@ -2819,9 +3068,15 @@
     if (filtered.length === 0) {
       const hasRaw = (state.sessions.merged || []).length > 0;
       if (hasRaw && hasActiveSessionFilters()) {
-        listEl.innerHTML = `<div class="empty-state"><div>当前筛选条件下没有匹配的${isTeamScope ? '团队' : ''}会话记录。</div><div style="margin-top:10px;"><button type="button" class="btn btn-secondary btn-xs" data-reset-session-filters>一键重置筛选条件</button></div></div>`;
+        const msg = isTeamScope
+          ? I18N.tr('当前筛选条件下没有匹配的团队会话记录。', 'No matching team sessions for the current filters.')
+          : I18N.tr('当前筛选条件下没有匹配的会话记录。', 'No matching sessions for the current filters.');
+        listEl.innerHTML = `<div class="empty-state"><div>${escapeHtml(msg)}</div><div style="margin-top:10px;"><button type="button" class="btn btn-secondary btn-xs" data-reset-session-filters>${escapeHtml(I18N.tr('一键重置筛选条件', 'Reset Filters'))}</button></div></div>`;
       } else {
-        listEl.innerHTML = `<div class="empty-state">${isTeamScope ? '当前条件下没有匹配到团队会话记录。' : '当前条件下没有匹配到本地或云端会话记录。'}</div>`;
+        const msg = isTeamScope
+          ? I18N.tr('当前条件下没有匹配到团队会话记录。', 'No team sessions found for this range.')
+          : I18N.tr('当前条件下没有匹配到本地或云端会话记录。', 'No local or cloud sessions found for this range.');
+        listEl.innerHTML = `<div class="empty-state">${escapeHtml(msg)}</div>`;
       }
       updateSessionsStickyBar();
       return;
@@ -2857,11 +3112,11 @@
                   <input type="checkbox" class="tree-cb tree-member-cb" data-member-key="${safeMemberKey}" />
                   <span class="member-avatar" aria-hidden="true">${avatarChar}</span>
                   <span class="member-name">${escapeHtml(mg.name)}</span>
-                  ${mg.isMine ? '<span class="badge badge-primary">我的</span>' : ''}
+                  ${mg.isMine ? `<span class="badge badge-primary">${escapeHtml(I18N.tr('我的', 'Mine'))}</span>` : ''}
                   ${mg.department ? `<span class="badge badge-muted">${escapeHtml(mg.department)}</span>` : ''}
                 </div>
                 <div class="tree-header-right tabular">
-                  <span>${mg.sessions.length} 个会话</span>
+                  <span>${escapeHtml(I18N.tf('{n} 个会话', '{n} sessions', { n: mg.sessions.length }))}</span>
                   <span>${formatNumber(mg.totalTokens)} tokens</span>
                   <span>${formatTime(mg.latestActivityAt)}</span>
                 </div>
@@ -2887,7 +3142,7 @@
       selectedSet: state.sessions.selectedUids,
       collapsedNodes: state.sessions.collapsedNodes,
       expandedProjectLeaves: state.sessions.expandedProjectLeaves,
-      emptyMessage: '当前条件下没有匹配到本地或云端会话记录。',
+      emptyMessage: I18N.tr('当前条件下没有匹配到本地或云端会话记录。', 'No local or cloud sessions found for this range.'),
       isSyncMode: true,
       projectNodesMap: state.sessions.projectNodes,
       projectActionType: 'relay',
@@ -2910,21 +3165,24 @@
     const m = selectedList.filter((s) => s.hasRemote && s.session_id).length;
 
     const countEl = qs('sessions-selected-count');
-    if (countEl) countEl.textContent = `已选 ${n} 个会话`;
+    if (countEl) countEl.textContent = I18N.tf('已选 {n} 个会话', '{n} sessions selected', { n });
     const detailEl = qs('sessions-selected-detail');
     if (detailEl) {
-      detailEl.textContent = k > 0 ? `其中 ${k} 个待同步` : '已同步至云端，可通过项目头部「接力勾选」发起接力';
+      detailEl.textContent =
+        k > 0
+          ? I18N.tf('其中 {k} 个待同步', '{k} pending sync', { k })
+          : I18N.tr('已同步至云端，可通过项目头部「接力勾选」发起接力', 'Synced to cloud — click "Relay Selected" on a project header to hand off');
     }
 
     const syncBtn = qs('sessions-batch-sync-btn');
     if (syncBtn) {
       syncBtn.disabled = k === 0;
-      syncBtn.textContent = `同步到云端 (${k})`;
+      syncBtn.textContent = I18N.tf('同步到云端 ({k})', 'Sync to Cloud ({k})', { k });
     }
     const delBtn = qs('sessions-batch-delete-btn');
     if (delBtn) {
       delBtn.disabled = m === 0;
-      delBtn.textContent = `删除云端 (${m})`;
+      delBtn.textContent = I18N.tf('删除云端 ({m})', 'Delete Cloud ({m})', { m });
     }
   }
 
@@ -3032,9 +3290,9 @@
     return parts.length > 0 ? parts[parts.length - 1] : '';
   }
 
-  function readableProjectLabel(item, emptyFallback = '未命名项目') {
+  function readableProjectLabel(item, emptyFallback = I18N.tr('未命名项目', 'Untitled Project')) {
     const rawName = String(item?.project_name || '').trim();
-    if (rawName && !isGenericProjectName(rawName)) return rawName;
+    if (rawName && !isGenericProjectName(rawName)) return I18N.translateProjectName(rawName);
     const pk = String(item?.project_key || '').trim();
     const isTempKey = pk === 'general' || pk.startsWith('general:');
     return (
@@ -3072,12 +3330,15 @@
       const projKey = isTemp
         ? '__temp__'
         : (hasSpecificKey ? rawKey : '') || rawWs || rawKey || explicitProjName || rawProjName || 'unknown';
+      const rawProjLabel = isTemp
+        ? '临时会话'
+        : explicitProjName || basenameOfPath(rawWs) || basenameOfPath(rawKey) || rawKey || '';
       const projName = isTemp
-        ? '临时会话（未绑定目录）'
-        : explicitProjName || basenameOfPath(rawWs) || basenameOfPath(rawKey) || rawKey || '未命名项目';
+        ? I18N.tr('临时会话（未绑定目录）', 'Temp Session (Unbound)')
+        : I18N.translateProjectName(rawProjLabel) || I18N.tr('未命名项目', 'Untitled Project');
       const projPath = isTemp
         ? ''
-        : rawWs || (rawKey && rawKey !== projName ? rawKey : '');
+        : rawWs || (rawKey && rawKey !== rawProjLabel ? rawKey : '');
 
       const isWorktreeWs = (p) =>
         /[\\/]\.gemini[\\/]antigravity[\\/]worktrees[\\/]/i.test(p) ||
@@ -3096,6 +3357,7 @@
         projGroup = {
           projKey,
           projName,
+          rawProjectName: rawProjLabel,
           hasExplicitProjName: Boolean(!isTemp && explicitProjName),
           projPath,
           workspacePath: rawWs,
@@ -3109,7 +3371,8 @@
         agentGroup.projectsMap.set(projKey, projGroup);
       } else {
         if (!isTemp && !projGroup.hasExplicitProjName && explicitProjName) {
-          projGroup.projName = explicitProjName;
+          projGroup.rawProjectName = explicitProjName;
+          projGroup.projName = I18N.translateProjectName(explicitProjName);
           projGroup.hasExplicitProjName = true;
           if (!projGroup.workspacePath && rawKey && rawKey !== explicitProjName) {
             projGroup.projPath = rawKey;
@@ -3206,9 +3469,9 @@
             let policyBadge = '';
             if (isSyncMode) {
               if (pg.policyDecision === 'allow') {
-                policyBadge = '<span class="badge badge-success" title="项目目录规则：允许自动同步">允许自动同步</span>';
+                policyBadge = `<span class="badge badge-success" title="${escapeHtml(I18N.tr('项目目录规则：允许自动同步', 'Folder rule: Allow Auto-Sync'))}">${escapeHtml(decisionLabel('allow'))}</span>`;
               } else if (pg.policyDecision === 'deny') {
-                policyBadge = '<span class="badge badge-danger" title="项目目录规则：一律忽略">一律忽略</span>';
+                policyBadge = `<span class="badge badge-danger" title="${escapeHtml(I18N.tr('项目目录规则：一律忽略', 'Folder rule: Always Ignore'))}">${escapeHtml(decisionLabel('deny'))}</span>`;
               }
             }
 
@@ -3219,11 +3482,16 @@
               .map((s) => renderLeafRow(s, selectedSet.has(s[idField])))
               .join('');
             const moreBtnHtml = hasMore
-              ? `<button type="button" class="tree-fold-more-btn" data-toggle-more-sessions="${safeProjNode}">${
+              ? `<button type="button" class="tree-fold-more-btn" data-toggle-more-sessions="${safeProjNode}">${escapeHtml(
                   isExpanded
-                    ? `收起其余 ${pg.sessions.length - SESSION_FOLD_LIMIT} 个会话`
-                    : `展开其余 ${pg.sessions.length - SESSION_FOLD_LIMIT} 个会话（共 ${pg.sessions.length} 个）`
-                }</button>`
+                    ? I18N.tf('收起其余 {n} 个会话', 'Collapse {n} more sessions', {
+                        n: pg.sessions.length - SESSION_FOLD_LIMIT,
+                      })
+                    : I18N.tf('展开其余 {n} 个会话（共 {total} 个）', 'Show {n} more ({total} total)', {
+                        n: pg.sessions.length - SESSION_FOLD_LIMIT,
+                        total: pg.sessions.length,
+                      })
+                )}</button>`
               : '';
             const checkedInProj = pg.sessions.filter((s) => selectedSet.has(s[idField])).length;
 
@@ -3233,6 +3501,7 @@
                 agentId: ag.agentId,
                 projectKey: resolvedProjKey,
                 projectName: pg.projName,
+                rawProjectName: pg.rawProjectName || pg.projName,
                 workspacePath: pg.workspacePath || '',
                 sessions: pg.sessions,
               });
@@ -3256,15 +3525,15 @@
                     </div>
                   </div>
                   <div class="tree-header-right tabular">
-                    <span>${pg.sessions.length} 个会话</span>
-                    ${isSyncMode && pg.unsyncedCount > 0 ? `<span class="badge badge-warn">${pg.unsyncedCount} 待同步</span>` : ''}
+                    <span>${escapeHtml(I18N.tf('{n} 个会话', '{n} sessions', { n: pg.sessions.length }))}</span>
+                    ${isSyncMode && pg.unsyncedCount > 0 ? `<span class="badge badge-warn">${escapeHtml(I18N.tf('{n} 待同步', '{n} pending', { n: pg.unsyncedCount }))}</span>` : ''}
                     <span>${formatNumber(pg.totalTokens)} tokens</span>
                     <span>${formatTime(pg.latestActivityAt)}</span>
                     ${
                       projectActionType === 'relay'
                         ? `<div class="tree-project-actions">
-                            <button type="button" class="btn btn-secondary btn-xs" data-sessions-relay-selected="${safeProjNode}" ${checkedInProj === 0 ? 'disabled' : ''}>接力勾选（${checkedInProj}个会话）</button>
-                            <button type="button" class="btn btn-primary btn-xs" data-sessions-relay-project="${safeProjNode}">接力整个项目</button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-sessions-relay-selected="${safeProjNode}" ${checkedInProj === 0 ? 'disabled' : ''}>${escapeHtml(I18N.tf('接力勾选（{n}个会话）', 'Relay Selected ({n})', { n: checkedInProj }))}</button>
+                            <button type="button" class="btn btn-primary btn-xs" data-sessions-relay-project="${safeProjNode}">${escapeHtml(I18N.tr('接力整个项目', 'Relay Project'))}</button>
                           </div>`
                         : ''
                     }
@@ -3283,10 +3552,10 @@
                 <span class="tree-chevron" aria-hidden="true">▾</span>
                 <input type="checkbox" class="tree-cb tree-agent-cb" data-node-id="${escapeHtml(agentNodeId)}" data-agent="${safeAgentId}" />
                 ${agentBadgeHtml(ag.agentId)}
-                <span class="muted-meta tabular">${ag.totalProjects} 个项目 · ${ag.totalSessions} 个会话</span>
+                <span class="muted-meta tabular">${escapeHtml(I18N.tf('{p} 个项目 · {s} 个会话', '{p} projects · {s} sessions', { p: ag.totalProjects, s: ag.totalSessions }))}</span>
               </div>
               <div class="tree-header-right tabular">
-                ${isSyncMode && ag.unsyncedCount > 0 ? `<span class="badge badge-warn">${ag.unsyncedCount} 待同步</span>` : ''}
+                ${isSyncMode && ag.unsyncedCount > 0 ? `<span class="badge badge-warn">${escapeHtml(I18N.tf('{n} 待同步', '{n} pending', { n: ag.unsyncedCount }))}</span>` : ''}
                 <span>${formatNumber(ag.totalTokens)} tokens</span>
               </div>
             </div>
@@ -3372,7 +3641,7 @@
       const relaySelBtn = projEl.querySelector(':scope > .tree-project-header [data-sessions-relay-selected]');
       if (relaySelBtn) {
         relaySelBtn.disabled = checkedCount === 0;
-        relaySelBtn.textContent = `接力勾选（${checkedCount}个会话）`;
+        relaySelBtn.textContent = I18N.tf('接力勾选（{n}个会话）', 'Relay Selected ({n})', { n: checkedCount });
       }
     });
 
@@ -3546,14 +3815,22 @@
     }
 
     const singleProject = projNames.length === 1;
-    const agentText = agentTypes.map((ag) => agentLabel(ag)).join(' / ') || 'AI 工具';
+    const agentText = agentTypes.map((ag) => agentLabel(ag)).join(' / ') || I18N.tr('AI 工具', 'AI Tool');
     const projectKey = baseOpts.projectKey || projKeys[0] || '';
-    const projectName = baseOpts.projectName || (singleProject ? projNames[0] : '多项目合集');
+    const projectName = baseOpts.projectName || (singleProject ? projNames[0] : I18N.tr('多项目合集', 'Multi-Project Bundle'));
+    const displayProjName = I18N.translateProjectName(projectName);
     const defaultTitle =
       baseOpts.title ||
       (singleProject
-        ? `${projectName}（${agentText} · ${list.length} 个会话）`
-        : `多项目会话合集（${agentText} · ${list.length} 个会话）`);
+        ? I18N.tf('{proj}（{agents} · {n} 个会话）', '{proj} ({agents} · {n} sessions)', {
+            proj: displayProjName,
+            agents: agentText,
+            n: list.length,
+          })
+        : I18N.tf('多项目会话合集（{agents} · {n} 个会话）', 'Multi-Project Bundle ({agents} · {n} sessions)', {
+            agents: agentText,
+            n: list.length,
+          }));
 
     return {
       shareScope: 'project',
@@ -3579,14 +3856,14 @@
     const origBtnText = triggerBtn ? triggerBtn.textContent : '';
     if (toSync.length > 0) {
       if (!isAccountLoggedIn()) {
-        showToast('请先登录团队账号后再同步并发起接力', 'error');
+        showToast(I18N.tr('请先登录团队账号后再同步并发起接力', 'Please sign in before syncing and starting a relay'), 'error');
         return false;
       }
       if (triggerBtn) {
         triggerBtn.disabled = true;
-        triggerBtn.textContent = '同步中...';
+        triggerBtn.textContent = I18N.tr('同步中...', 'Syncing...');
       }
-      showToast('正在自动同步到云端...', 'info');
+      showToast(I18N.tr('正在自动同步到云端...', 'Auto-syncing to cloud...'), 'info');
       try {
         const res = await apiFetch('/api/local/sync/run', {
           method: 'POST',
@@ -3596,7 +3873,7 @@
           },
         });
         if (res.flush_error) {
-          showToast(`自动同步失败: ${res.flush_error}`, 'error');
+          showToast(I18N.tf('自动同步失败: {err}', 'Auto-sync failed: {err}', { err: res.flush_error }), 'error');
           return false;
         }
         toSync.forEach((s) => {
@@ -3610,7 +3887,7 @@
         // Refresh state in background without blocking modal
         Promise.all([loadUnifiedSessions(), refreshStatusAndPending()]).catch(() => {});
       } catch (err) {
-        showToast(`自动同步失败: ${err.message}`, 'error');
+        showToast(I18N.tf('自动同步失败: {err}', 'Auto-sync failed: {err}', { err: err.message }), 'error');
         return false;
       } finally {
         if (triggerBtn) {
@@ -3629,13 +3906,13 @@
     const keys = (Array.isArray(sessionKeys) ? sessionKeys : []).filter(Boolean);
     if (keys.length === 0) return;
     if (!isAccountLoggedIn()) {
-      showToast('请先登录团队账号后再同步到云端', 'error');
+      showToast(I18N.tr('请先登录团队账号后再同步到云端', 'Please sign in before syncing to cloud'), 'error');
       return;
     }
     const origText = triggerBtn ? triggerBtn.textContent : '';
     if (triggerBtn) {
       triggerBtn.disabled = true;
-      triggerBtn.textContent = '同步中...';
+      triggerBtn.textContent = I18N.tr('同步中...', 'Syncing...');
     }
     try {
       const res = await apiFetch('/api/local/sync/run', {
@@ -3643,15 +3920,22 @@
         body: { session_keys: keys, flush: true },
       });
       if (res.flush_error) {
-        showToast(`同步失败: ${res.flush_error}`, 'error');
+        showToast(I18N.tf('同步失败: {err}', 'Sync failed: {err}', { err: res.flush_error }), 'error');
         return;
       }
       const enq = Number(res.enqueued_events ?? res.parsed_events ?? 0);
       const flushed = Number(res.flushed_events ?? 0);
-      showToast(`已同步 ${keys.length} 个会话（入队 ${enq} 条，已上传 ${flushed} 条）`, 'success');
+      showToast(
+        I18N.tf('已同步 {n} 个会话（入队 {enq} 条，已上传 {flushed} 条）', 'Synced {n} sessions ({enq} queued, {flushed} uploaded)', {
+          n: keys.length,
+          enq,
+          flushed,
+        }),
+        'success'
+      );
       await Promise.all([loadUnifiedSessions(), refreshStatusAndPending()]);
     } catch (err) {
-      showToast(`同步失败: ${err.message}`, 'error');
+      showToast(I18N.tf('同步失败: {err}', 'Sync failed: {err}', { err: err.message }), 'error');
     } finally {
       if (triggerBtn) {
         triggerBtn.disabled = false;
@@ -3708,7 +3992,7 @@
   }
 
   function renderCleanTurnCards(turns, opts = {}) {
-    const emptyText = opts.emptyText || '该会话暂无可展示的对话事件。';
+    const emptyText = opts.emptyText || I18N.tr('该会话暂无可展示的对话事件。', 'No displayable conversation events in this session.');
     const rawList = Array.isArray(turns) ? turns : [];
     const cleaned = [];
 
@@ -3716,7 +4000,8 @@
       const prompt = String(item?.prompt || '').trim();
       const respSummary = String(item?.response_summary || '').trim();
       const workSummary = String(item?.work_summary || '').trim();
-      const assistant = respSummary || (!isPlaceholderSummaryText(workSummary, prompt) ? workSummary : '');
+      const assistant =
+        respSummary || (!isPlaceholderSummaryText(workSummary, prompt) ? I18N.translateWorkSummary(workSummary) : '');
       if (!prompt && !assistant) continue;
       cleaned.push({ item, prompt, assistant });
     }
@@ -3737,14 +4022,14 @@
               <div class="turn-badges">
                 <span>#${idx + 1}</span>
                 ${model ? `<span class="model-chip">${escapeHtml(model)}</span>` : ''}
-                ${subagentName ? `<span class="badge badge-primary">子代理 ${escapeHtml(subagentName)}</span>` : ''}
+                ${subagentName ? `<span class="badge badge-primary">${escapeHtml(I18N.tf('子代理 {name}', 'Subagent {name}', { name: subagentName }))}</span>` : ''}
                 ${totalTokens > 0 ? `<span class="badge badge-muted tabular">${escapeHtml(formatCompactTokens(totalTokens))} tokens</span>` : ''}
-                ${tools.length > 0 ? `<span class="badge badge-muted" title="${escapeHtml(tools.join(', '))}">调用 ${tools.length} 个工具</span>` : ''}
+                ${tools.length > 0 ? `<span class="badge badge-muted" title="${escapeHtml(tools.join(', '))}">${escapeHtml(I18N.tf('调用 {n} 个工具', '{n} tools', { n: tools.length }))}</span>` : ''}
               </div>
               <span>${formatFullTime(item.timestamp)}</span>
             </div>
-            ${prompt ? `<div class="turn-block-label">用户提示词</div><pre class="turn-text">${escapeHtml(prompt)}</pre>` : ''}
-            ${assistant ? `<div class="turn-block-label">助手回复</div><pre class="turn-text">${escapeHtml(assistant)}</pre>` : ''}
+            ${prompt ? `<div class="turn-block-label">${escapeHtml(I18N.tr('用户提示词', 'User Prompt'))}</div><pre class="turn-text">${escapeHtml(prompt)}</pre>` : ''}
+            ${assistant ? `<div class="turn-block-label">${escapeHtml(I18N.tr('助手回复', 'Assistant Reply'))}</div><pre class="turn-text">${escapeHtml(assistant)}</pre>` : ''}
           </div>
         `;
       })
@@ -3757,7 +4042,7 @@
 
     const itemsHtml = list
       .map((sa) => {
-        const name = sa.subagent_name || sa.subagent_key || sa.session_id || '子代理';
+        const name = sa.subagent_name || sa.subagent_key || sa.session_id || I18N.tr('子代理', 'Subagent');
         const turnsOrEvents = Number(sa.turn_count || sa.event_count || 0);
         const tokens = Number(sa.total_tokens || 0);
         const tools = Array.isArray(sa.tools_used) ? sa.tools_used.filter(Boolean) : [];
@@ -3770,9 +4055,9 @@
                 ${sa.model ? `<span class="model-chip">${escapeHtml(sa.model)}</span>` : ''}
               </div>
               <div class="row-gap muted-meta tabular">
-                ${turnsOrEvents > 0 ? `<span>${turnsOrEvents} 轮</span>` : ''}
+                ${turnsOrEvents > 0 ? `<span>${escapeHtml(I18N.tf('{n} 轮', '{n} turns', { n: turnsOrEvents }))}</span>` : ''}
                 ${tokens > 0 ? `<span>${escapeHtml(formatCompactTokens(tokens))} tokens</span>` : ''}
-                ${tools.length > 0 ? `<span title="${escapeHtml(tools.join(', '))}">工具 ${tools.length}</span>` : ''}
+                ${tools.length > 0 ? `<span title="${escapeHtml(tools.join(', '))}">${escapeHtml(I18N.tf('工具 {n}', '{n} tools', { n: tools.length }))}</span>` : ''}
               </div>
             </div>
             ${summary ? `<p class="subagent-item-summary">${escapeHtml(summary)}</p>` : ''}
@@ -3783,7 +4068,7 @@
 
     return `
       <details class="subagent-fold-card">
-        <summary class="subagent-fold-summary">子代理协作记录（共 ${list.length} 个子代理）</summary>
+        <summary class="subagent-fold-summary">${escapeHtml(I18N.tf('子代理协作记录（共 {n} 个子代理）', 'Subagent Activity ({n})', { n: list.length }))}</summary>
         <div class="subagent-fold-list">${itemsHtml}</div>
       </details>
     `;
@@ -3794,7 +4079,11 @@
     if (!s) return;
 
     if (s.hasLocal) {
-      openDrawer('会话详情（本地 + 云端）', s.title || s.session_key, '<div class="empty-state">加载并执行实时脱敏预览中...</div>');
+      openDrawer(
+        I18N.tr('会话详情（本地 + 云端）', 'Session Detail (Local + Cloud)'),
+        s.title || s.session_key,
+        `<div class="empty-state">${escapeHtml(I18N.tr('加载并执行实时脱敏预览中...', 'Loading and redacting preview...'))}</div>`
+      );
       try {
         const terms = getDraftCustomTerms();
         const res = await apiFetch('/api/local/sync/preview', {
@@ -3815,25 +4104,25 @@
               ${agentBadgeHtml(sess.agent_type || s.agent_type)}
               ${syncStatusBadgeHtml(resolvedStatus, s.policy_decision)}
               ${sess.model || s.model ? `<span class="model-chip">${escapeHtml(sess.model || s.model)}</span>` : ''}
-              ${s.active_share_count > 0 ? `<span class="badge badge-primary">已接力 ${s.active_share_count}</span>` : ''}
-              ${s.active_link_count > 0 ? `<span class="badge badge-info">外链 ${s.active_link_count}</span>` : ''}
+              ${s.active_share_count > 0 ? `<span class="badge badge-primary">${escapeHtml(I18N.tf('已接力 {n}', 'Relayed {n}', { n: s.active_share_count }))}</span>` : ''}
+              ${s.active_link_count > 0 ? `<span class="badge badge-info">${escapeHtml(I18N.tf('外链 {n}', 'Links {n}', { n: s.active_link_count }))}</span>` : ''}
             </div>
-            <div class="muted-meta">项目：<strong>${escapeHtml(sess.project_name || s.project_name || '-')}</strong> · <span class="mono">${escapeHtml(sess.workspace_path || s.workspace_path || '-')}</span></div>
-            <div class="muted-meta" style="margin-top:4px;">共 ${turns.length} 条脱敏对话 · ${formatNumber(sess.tokens?.total_tokens || s.total_tokens || 0)} tokens</div>
+            <div class="muted-meta">${escapeHtml(I18N.tr('项目：', 'Project: '))}<strong>${escapeHtml(I18N.translateProjectName(sess.project_name || s.project_name) || '-')}</strong> · <span class="mono">${escapeHtml(sess.workspace_path || s.workspace_path || '-')}</span></div>
+            <div class="muted-meta" style="margin-top:4px;">${escapeHtml(I18N.tf('共 {n} 条脱敏对话 · {tok} tokens', '{n} redacted turns · {tok} tokens', { n: turns.length, tok: formatNumber(sess.tokens?.total_tokens || s.total_tokens || 0) }))}</div>
           </div>
         `;
 
-        const turnsHtml = renderCleanTurnCards(turns, { emptyText: '该会话暂无可展示的对话事件。' });
+        const turnsHtml = renderCleanTurnCards(turns, { emptyText: I18N.tr('该会话暂无可展示的对话事件。', 'No displayable conversation events in this session.') });
         const subagentHtml = renderSubagentSummarySection(subagents);
 
         const footerParts = [];
         if (s.sync_status !== 'synced') {
-          footerParts.push(`<button type="button" class="btn btn-secondary btn-sm" id="drawer-unified-sync-btn">仅同步</button>`);
+          footerParts.push(`<button type="button" class="btn btn-secondary btn-sm" id="drawer-unified-sync-btn">${escapeHtml(I18N.tr('仅同步', 'Sync Only'))}</button>`);
         }
         if (s.hasRemote && s.session_id) {
-          footerParts.push(`<button type="button" class="btn btn-danger-outline btn-sm" id="drawer-unified-del-btn">删除云端</button>`);
+          footerParts.push(`<button type="button" class="btn btn-danger-outline btn-sm" id="drawer-unified-del-btn">${escapeHtml(I18N.tr('删除云端', 'Delete Cloud'))}</button>`);
         }
-        openDrawer('会话详情', sess.title || s.title || s.session_key, metaHtml + turnsHtml + subagentHtml, footerParts.join(''));
+        openDrawer(I18N.t('drawer.kickerDefault'), sess.title || s.title || s.session_key, metaHtml + turnsHtml + subagentHtml, footerParts.join(''));
 
         qs('drawer-unified-sync-btn')?.addEventListener('click', async (ev) => {
           await runUnifiedSync([s.session_key], ev.currentTarget);
@@ -3844,14 +4133,22 @@
           openDeleteModal([s.session_id]);
         });
       } catch (err) {
-        openDrawer('会话详情', s.title || s.session_key, `<div class="empty-state">加载预览失败：${escapeHtml(err.message)}</div>`);
+        openDrawer(
+          I18N.t('drawer.kickerDefault'),
+          s.title || s.session_key,
+          `<div class="empty-state">${escapeHtml(I18N.tf('加载预览失败：{err}', 'Failed to load preview: {err}', { err: err.message }))}</div>`
+        );
       }
       return;
     }
 
     // Cloud-only session
     const sessionId = s.session_id;
-    openDrawer('云端会话详情', s.title || sessionId, '<div class="empty-state">加载云端事件记录中...</div>');
+    openDrawer(
+      I18N.tr('云端会话详情', 'Cloud Session Detail'),
+      s.title || sessionId,
+      `<div class="empty-state">${escapeHtml(I18N.tr('加载云端事件记录中...', 'Loading cloud events...'))}</div>`
+    );
     try {
       const res = await apiFetch(`/api/local/remote/sessions/detail?session_id=${encodeURIComponent(sessionId)}`);
       const sess = res.session || {};
@@ -3865,27 +4162,31 @@
             ${agentBadgeHtml(sess.agent_type || s.agent_type)}
             ${syncStatusBadgeHtml('synced')}
             ${sess.model ? `<span class="model-chip">${escapeHtml(sess.model)}</span>` : ''}
-            <span class="badge badge-muted">${Number(res.total_events || events.length)} 事件</span>
+            <span class="badge badge-muted">${escapeHtml(I18N.tf('{n} 事件', '{n} events', { n: Number(res.total_events || events.length) }))}</span>
           </div>
-          <div class="muted-meta">项目：<strong>${escapeHtml(sess.project_name || sess.project_key || '-')}</strong> · 成员：${escapeHtml(sess.employee_name || '-')}</div>
-          ${files.length > 0 ? `<div class="muted-meta" style="margin-top:4px;">涉及文件：${files.slice(0, 8).map((f) => `<code>${escapeHtml(f)}</code>`).join(' ')}</div>` : ''}
+          <div class="muted-meta">${escapeHtml(I18N.tr('项目：', 'Project: '))}<strong>${escapeHtml(I18N.translateProjectName(sess.project_name || sess.project_key) || '-')}</strong> · ${escapeHtml(I18N.tf('成员：{name}', 'Member: {name}', { name: sess.employee_name || '-' }))}</div>
+          ${files.length > 0 ? `<div class="muted-meta" style="margin-top:4px;">${escapeHtml(I18N.tr('涉及文件：', 'Files touched: '))}${files.slice(0, 8).map((f) => `<code>${escapeHtml(f)}</code>`).join(' ')}</div>` : ''}
         </div>
       `;
 
-      const eventsHtml = renderCleanTurnCards(events, { emptyText: '暂无有效对话事件明细。' });
+      const eventsHtml = renderCleanTurnCards(events, { emptyText: I18N.tr('暂无有效对话事件明细。', 'No conversation events available.') });
       const subagentHtml = renderSubagentSummarySection(subagents);
 
       const footer = `
-        <button type="button" class="btn btn-danger-outline btn-sm" id="drawer-unified-del-btn">删除云端</button>
+        <button type="button" class="btn btn-danger-outline btn-sm" id="drawer-unified-del-btn">${escapeHtml(I18N.tr('删除云端', 'Delete Cloud'))}</button>
       `;
-      openDrawer('云端会话详情', sess.title || sessionId, headerHtml + eventsHtml + subagentHtml, footer);
+      openDrawer(I18N.tr('云端会话详情', 'Cloud Session Detail'), sess.title || sessionId, headerHtml + eventsHtml + subagentHtml, footer);
 
       qs('drawer-unified-del-btn')?.addEventListener('click', () => {
         closeDrawer();
         openDeleteModal([sessionId]);
       });
     } catch (err) {
-      openDrawer('云端会话详情', sessionId, `<div class="empty-state">加载详情失败：${escapeHtml(err.message)}</div>`);
+      openDrawer(
+        I18N.tr('云端会话详情', 'Cloud Session Detail'),
+        sessionId,
+        `<div class="empty-state">${escapeHtml(I18N.tf('加载详情失败：{err}', 'Failed to load detail: {err}', { err: err.message }))}</div>`
+      );
     }
   }
 
@@ -3904,7 +4205,7 @@
   }
 
   function stageLabel(stage, explicitLabel) {
-    return explicitLabel || STAGE_LABELS[stage] || stage || '协作';
+    return getStageLabel(stage, explicitLabel);
   }
 
   function formatBytes(bytes) {
@@ -3951,7 +4252,13 @@
       data = { error: text };
     }
     if (!resp.ok) {
-      throw new Error(data.error || `上传 ${file.name} 失败 (HTTP ${resp.status})`);
+      throw new Error(
+        data.error ||
+          I18N.tf('上传 {name} 失败 (HTTP {status})', 'Upload failed for {name} (HTTP {status})', {
+            name: file.name,
+            status: resp.status,
+          })
+      );
     }
     return {
       artifact: data.artifact || data,
@@ -4045,13 +4352,15 @@
       if (!selectAllBtn) return;
       selectAllBtn.disabled = selectable.length === 0;
       const allSelected = selectable.length > 0 && selectable.every((it) => selectedMap.has(it.path));
-      selectAllBtn.textContent = allSelected ? '取消全选' : '全选可用';
+      selectAllBtn.textContent = allSelected
+        ? I18N.tr('取消全选', 'Deselect All')
+        : I18N.tr('全选可用', 'Select All');
     };
     syncSelectAllLabel();
 
     if (!listEl) return;
     if (list.length === 0) {
-      listEl.innerHTML = '<div class="muted-meta">未在本机发现该会话的本地产物文件，可在下方手动拖拽或选择文件上传。</div>';
+      listEl.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tr('未在本机发现该会话的本地产物文件，可在下方手动拖拽或选择文件上传。', 'No local deliverable files detected. You can drag & drop or browse files below.'))}</div>`;
       return;
     }
 
@@ -4060,8 +4369,8 @@
         const checked = !item.too_large && selectedMap.has(item.path);
         const noteVal = checked ? selectedMap.get(item.path)?.note || item.ai_note || '' : '';
         const srcCls = item.source === 'session_artifact' ? 'badge-source-artifact' : 'badge-source-touched';
-        const srcLabel = item.source_label || (item.source === 'session_artifact' ? '会话产物' : '变更文件');
-        const aiBadgeHtml = item.ai_recommended ? '<span class="badge badge-ai-rec">AI 推荐</span>' : '';
+        const srcLabel = I18N.translateArtifactSource(item);
+        const aiBadgeHtml = item.ai_recommended ? `<span class="badge badge-ai-rec">${escapeHtml(I18N.tr('AI 推荐', 'AI Pick'))}</span>` : '';
         return `
           <div class="local-artifact-row ${checked ? 'is-selected' : ''}" data-local-art-idx="${idx}">
             <label class="local-artifact-main">
@@ -4078,12 +4387,12 @@
               </div>
               <div class="local-artifact-side">
                 <span class="staged-artifact-size">${formatBytes(item.size)}</span>
-                ${item.too_large ? '<span class="badge badge-danger">超过 50MB</span>' : ''}
+                ${item.too_large ? `<span class="badge badge-danger">${escapeHtml(I18N.tr('超过 50MB', 'Over 50MB'))}</span>` : ''}
               </div>
             </label>
             ${
               checked
-                ? `<input type="text" class="input input-sm local-artifact-note-input" data-local-art-note="${idx}" value="${escapeHtml(noteVal)}" placeholder="产物备注（可选）" />`
+                ? `<input type="text" class="input input-sm local-artifact-note-input" data-local-art-note="${idx}" value="${escapeHtml(noteVal)}" placeholder="${escapeHtml(I18N.tr('产物备注（可选）', 'Artifact note (optional)'))}" />`
                 : ''
             }
           </div>
@@ -4133,8 +4442,8 @@
           <span class="staged-artifact-name" title="${escapeHtml(item.file.name)}">${escapeHtml(item.file.name)}</span>
           <span class="staged-artifact-size">${formatBytes(item.file.size)}</span>
         </div>
-        <input type="text" class="input input-sm" data-staged-note="${idx}" value="${escapeHtml(item.note || '')}" placeholder="产物备注（可选）" />
-        <button type="button" class="btn btn-ghost btn-xs" data-staged-remove="${idx}">移除</button>
+        <input type="text" class="input input-sm" data-staged-note="${idx}" value="${escapeHtml(item.note || '')}" placeholder="${escapeHtml(I18N.tr('产物备注（可选）', 'Artifact note (optional)'))}" />
+        <button type="button" class="btn btn-ghost btn-xs" data-staged-remove="${idx}">${escapeHtml(I18N.tr('移除', 'Remove'))}</button>
       </div>
     `
       )
@@ -4169,7 +4478,12 @@
       for (const file of Array.from(fileList || [])) {
         if (!file) continue;
         if (file.size > MAX_ARTIFACT_BYTES) {
-          showToast(`${file.name} 超过 50MB 单文件限制，已跳过`, 'error');
+          showToast(
+            I18N.tf('{name} 超过 50MB 单文件限制，已跳过', '{name} exceeds the 50MB limit and was skipped', {
+              name: file.name,
+            }),
+            'error'
+          );
           continue;
         }
         items.push({ file, note: '' });
@@ -4235,12 +4549,12 @@
           <div class="relay-chain-step ${step.is_current ? 'is-current' : ''}">
             <div class="relay-chain-step-head">
               <div class="row-gap">
-                <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">第 ${roundNum} 轮 · ${escapeHtml(label)}</span>
+                <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">${escapeHtml(I18N.tf('第 {r} 轮 · {stage}', 'Round {r} · {stage}', { r: roundNum, stage: label }))}</span>
                 <strong>${escapeHtml(step.title || step.id || '')}</strong>
-                ${step.is_current ? '<span class="badge badge-info">当前节点</span>' : ''}
+                ${step.is_current ? `<span class="badge badge-info">${escapeHtml(I18N.tr('当前节点', 'Current'))}</span>` : ''}
               </div>
               <div class="row-gap">
-                ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
+                ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', '{n} artifacts', { n: artCount }))}</span>` : ''}
                 <span class="muted-meta">${escapeHtml(step.shared_by_name || '-')} · ${formatTime(step.created_at)}</span>
               </div>
             </div>
@@ -4251,7 +4565,7 @@
       .join('');
     return `
       <div class="card" style="padding:12px;">
-        <div class="turn-block-label" style="margin-top:0;margin-bottom:8px;">协作接力链（共 ${chain.length} 轮）</div>
+        <div class="turn-block-label" style="margin-top:0;margin-bottom:8px;">${escapeHtml(I18N.tf('协作接力链（共 {n} 轮）', 'Relay Chain ({n} rounds)', { n: chain.length }))}</div>
         <div class="relay-chain-timeline">${stepsHtml}</div>
       </div>
     `;
@@ -4261,7 +4575,7 @@
     const list = Array.isArray(artifacts) ? artifacts : [];
     const itemsHtml =
       list.length === 0
-        ? '<div class="muted-meta">暂无本轮或上游交付产物，可在下方追加上传。</div>'
+        ? `<div class="muted-meta">${escapeHtml(I18N.tr('暂无本轮或上游交付产物，可在下方追加上传。', 'No deliverables yet. Upload additional artifacts below.'))}</div>`
         : `<div class="artifact-cards-list">${list
             .map((art) => {
               const targetShareId = art.share_id || shareId;
@@ -4278,29 +4592,29 @@
                   <div class="artifact-card-head">
                     <div>
                       <div class="row-gap" style="margin-bottom:4px;">
-                        <span class="badge badge-primary">第 ${roundNum} 轮 · ${escapeHtml(sLabel)}</span>
-                        <span class="artifact-card-title">${escapeHtml(art.file_name || '未命名产物')}</span>
+                        <span class="badge badge-primary">${escapeHtml(I18N.tf('第 {r} 轮 · {stage}', 'Round {r} · {stage}', { r: roundNum, stage: sLabel }))}</span>
+                        <span class="artifact-card-title">${escapeHtml(art.file_name || I18N.tr('未命名产物', 'Untitled Artifact'))}</span>
                       </div>
                       <div class="muted-meta">
                         ${formatBytes(art.file_size)}
-                        ${art.uploaded_by_name ? ` · 上传者：${escapeHtml(art.uploaded_by_name)}` : ''}
+                        ${art.uploaded_by_name ? ` · ${escapeHtml(I18N.tf('上传者：{name}', 'By: {name}', { name: art.uploaded_by_name }))}` : ''}
                         ${art.created_at ? ` · ${formatTime(art.created_at)}` : ''}
                       </div>
                     </div>
                     <div class="artifact-card-actions">
-                      <a href="${escapeHtml(dlUrl)}" download="${escapeHtml(art.file_name || 'artifact')}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">下载</a>
+                      <a href="${escapeHtml(dlUrl)}" download="${escapeHtml(art.file_name || 'artifact')}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">${escapeHtml(I18N.tr('下载', 'Download'))}</a>
                       ${
                         art.can_delete
-                          ? `<button type="button" class="btn btn-danger-outline btn-xs" data-delete-artifact="${safeArtId}" data-artifact-share-id="${safeTargetShareId}">删除</button>`
+                          ? `<button type="button" class="btn btn-danger-outline btn-xs" data-delete-artifact="${safeArtId}" data-artifact-share-id="${safeTargetShareId}">${escapeHtml(I18N.t('common.delete'))}</button>`
                           : ''
                       }
                     </div>
                   </div>
-                  ${art.note ? `<div class="muted-meta">说明：${escapeHtml(art.note)}</div>` : ''}
+                  ${art.note ? `<div class="muted-meta">${escapeHtml(I18N.tr('说明：', 'Note: '))}${escapeHtml(art.note)}</div>` : ''}
                   ${isImg ? `<img class="artifact-thumb" src="${escapeHtml(inlineUrl)}" alt="${escapeHtml(art.file_name || '')}" loading="lazy" />` : ''}
                   ${
                     art.text_preview
-                      ? `<details class="artifact-text-preview"><summary>预览文本内容</summary><pre>${escapeHtml(art.text_preview)}</pre></details>`
+                      ? `<details class="artifact-text-preview"><summary>${escapeHtml(I18N.tr('预览文本内容', 'Preview text content'))}</summary><pre>${escapeHtml(art.text_preview)}</pre></details>`
                       : ''
                   }
                 </div>
@@ -4309,43 +4623,43 @@
             .join('')}</div>`;
     return `
       <div class="card" style="padding:12px;">
-        <div class="turn-block-label" style="margin-top:0;margin-bottom:8px;">各轮交付产物（${list.length}）</div>
+        <div class="turn-block-label" style="margin-top:0;margin-bottom:8px;">${escapeHtml(I18N.tf('各轮交付产物（{n}）', 'Deliverables ({n})', { n: list.length }))}</div>
         ${itemsHtml}
         <div class="drawer-upload-panel" style="margin-top:10px;">
-          <div class="turn-block-label" style="margin-top:0;">+ 追加上传本轮/接力产物</div>
+          <div class="turn-block-label" style="margin-top:0;">${escapeHtml(I18N.tr('+ 追加上传本轮/接力产物', '+ Upload Additional Deliverables'))}</div>
           <div class="drawer-upload-controls">
             <div>
-              <label class="field-label" for="drawer-artifact-stage">阶段</label>
+              <label class="field-label" for="drawer-artifact-stage">${escapeHtml(I18N.tr('阶段', 'Stage'))}</label>
               <select id="drawer-artifact-stage" class="input input-sm">
-                <option value="general">通用协作 (general)</option>
-                <option value="product">产品规划 (product)</option>
-                <option value="design">设计出图 (design)</option>
-                <option value="dev">开发实现 (dev)</option>
-                <option value="qa">测试验收 (qa)</option>
-                <option value="ops">发布运维 (ops)</option>
+                <option value="general">${escapeHtml(I18N.t('stage.opt.general'))}</option>
+                <option value="product">${escapeHtml(I18N.t('stage.opt.product'))}</option>
+                <option value="design">${escapeHtml(I18N.t('stage.opt.design'))}</option>
+                <option value="dev">${escapeHtml(I18N.t('stage.opt.dev'))}</option>
+                <option value="qa">${escapeHtml(I18N.t('stage.opt.qa'))}</option>
+                <option value="ops">${escapeHtml(I18N.t('stage.opt.ops'))}</option>
               </select>
             </div>
             <div>
-              <label class="field-label" for="drawer-artifact-note">默认产物说明（可选）</label>
-              <input type="text" id="drawer-artifact-note" class="input input-sm" placeholder="如：PRD v2 定稿 / 联调报错截图" />
+              <label class="field-label" for="drawer-artifact-note">${escapeHtml(I18N.tr('默认产物说明（可选）', 'Default Artifact Note (optional)'))}</label>
+              <input type="text" id="drawer-artifact-note" class="input input-sm" placeholder="${escapeHtml(I18N.tr('如：PRD v2 定稿 / 联调报错截图', 'e.g. PRD v2 final / API error screenshot'))}" />
             </div>
           </div>
-          <div id="drawer-artifact-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="选择或拖拽追加产物">
-            <div class="artifact-dropzone-text">拖拽文件到此处，或 <span class="link-like">点击选择文件</span>（单个 ≤ 50MB）</div>
+          <div id="drawer-artifact-dropzone" class="artifact-dropzone" tabindex="0" role="button" aria-label="${escapeHtml(I18N.tr('选择或拖拽追加产物', 'Drop or choose artifact files'))}">
+            <div class="artifact-dropzone-text">${I18N.tr('拖拽文件到此处，或 <span class="link-like">点击选择文件</span>（单个 ≤ 50MB）', 'Drag & drop files here, or <span class="link-like">browse files</span> (≤ 50MB each)')}</div>
             <input type="file" id="drawer-artifact-files-input" multiple class="is-hidden" />
           </div>
           <div id="drawer-artifact-staged-list" class="staged-artifact-list"></div>
           <div class="row-between" style="margin-top:2px;">
-            <button type="button" id="drawer-scan-local-artifacts-btn" class="btn btn-secondary btn-xs">扫描当前会话本地产物</button>
-            <button type="button" id="drawer-artifact-upload-btn" class="btn btn-primary btn-xs" disabled>上传已选产物</button>
+            <button type="button" id="drawer-scan-local-artifacts-btn" class="btn btn-secondary btn-xs">${escapeHtml(I18N.tr('扫描当前会话本地产物', 'Scan Local Artifacts'))}</button>
+            <button type="button" id="drawer-artifact-upload-btn" class="btn btn-primary btn-xs" disabled>${escapeHtml(I18N.tr('上传已选产物', 'Upload Selected'))}</button>
           </div>
           <div id="drawer-local-artifacts-box" class="local-artifacts-box is-hidden" style="margin-bottom:0;">
             <div class="local-artifacts-head">
               <div class="row-gap">
-                <span class="local-artifacts-title">识别到的本地产物</span>
+                <span class="local-artifacts-title">${escapeHtml(I18N.tr('识别到的本地产物', 'Detected Local Artifacts'))}</span>
                 <span id="drawer-local-count" class="badge badge-muted">0</span>
               </div>
-              <button type="button" id="drawer-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>全选可用</button>
+              <button type="button" id="drawer-local-select-all-btn" class="btn btn-ghost btn-xs" disabled>${escapeHtml(I18N.tr('全选可用', 'Select All'))}</button>
             </div>
             <div id="drawer-local-artifacts-list" class="local-artifacts-list"></div>
           </div>
@@ -4565,7 +4879,7 @@
   async function loadRelayReceivedShares(shouldRender = true) {
     const listEl = qs('relay-list');
     if (shouldRender && listEl && state.relay.receivedShares.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">正在加载待接力列表...</div>';
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('正在加载待接力列表...', 'Loading incoming relays...'))}</div>`;
     }
     try {
       const res = await apiFetch('/api/local/remote/shares?box=received');
@@ -4577,7 +4891,7 @@
       }
     } catch (err) {
       if (shouldRender && state.relay.subTab === 'received' && listEl) {
-        listEl.innerHTML = `<div class="empty-state">加载待接力失败：${escapeHtml(err.message)}</div>`;
+        listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tf('加载待接力失败：{msg}', 'Failed to load incoming relays: {msg}', { msg: err.message }))}</div>`;
       }
     }
   }
@@ -4585,7 +4899,7 @@
   async function loadRelaySentShares(shouldRender = true) {
     const listEl = qs('relay-list');
     if (shouldRender && listEl && state.relay.sentShares.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">正在加载我发起的接力...</div>';
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('正在加载我发起的接力...', 'Loading sent relays...'))}</div>`;
     }
     try {
       const res = await apiFetch('/api/local/remote/shares?box=sent');
@@ -4596,7 +4910,7 @@
       }
     } catch (err) {
       if (shouldRender && state.relay.subTab === 'sent' && listEl) {
-        listEl.innerHTML = `<div class="empty-state">加载我发起的接力失败：${escapeHtml(err.message)}</div>`;
+        listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tf('加载我发起的接力失败：{msg}', 'Failed to load sent relays: {msg}', { msg: err.message }))}</div>`;
       }
     }
   }
@@ -4604,7 +4918,7 @@
   async function loadRelayShareLinks(shouldRender = true) {
     const listEl = qs('relay-list');
     if (shouldRender && listEl && state.relay.shareLinks.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">正在加载只读外链...</div>';
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('正在加载只读外链...', 'Loading read-only links...'))}</div>`;
     }
     try {
       const res = await apiFetch('/api/local/remote/share-links');
@@ -4620,7 +4934,7 @@
       }
     } catch (err) {
       if (shouldRender && state.relay.subTab === 'links' && listEl) {
-        listEl.innerHTML = `<div class="empty-state">加载只读外链失败：${escapeHtml(err.message)}</div>`;
+        listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tf('加载只读外链失败：{msg}', 'Failed to load read-only links: {msg}', { msg: err.message }))}</div>`;
       }
     }
   }
@@ -4628,9 +4942,9 @@
   function relayLoggedOutEmptyHtml() {
     return `
       <div class="empty-state">
-        <div>请先登录团队账号，即可查看待接力任务、我发起的接力及只读外链。</div>
+        <div>${escapeHtml(I18N.tr('请先登录团队账号，即可查看待接力任务、我发起的接力及只读外链。', 'Sign in to your team account to view incoming relays, sent relays, and read-only links.'))}</div>
         <div class="empty-state-actions">
-          <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="login">立即登录账号</button>
+          <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="login">${escapeHtml(I18N.tr('立即登录账号', 'Sign In Now'))}</button>
         </div>
       </div>
     `;
@@ -4664,20 +4978,20 @@
       }
       if (shares.length === 0) {
         const emptyHints = {
-          pending: '暂无待接力的协作任务，你可以从本地会话发起新接力。',
-          acknowledged: '暂无已接力的协作任务。',
-          handed_off: '暂无已向下游移交的协作任务。',
-          ignored: '暂无已忽略的协作任务。',
+          pending: I18N.tr('暂无待接力的协作任务，你可以从本地会话发起新接力。', 'No pending relay tasks. You can start a new relay from a local session.'),
+          acknowledged: I18N.tr('暂无已接力的协作任务。', 'No acknowledged relay tasks.'),
+          handed_off: I18N.tr('暂无已向下游移交的协作任务。', 'No handed-off relay tasks.'),
+          ignored: I18N.tr('暂无已忽略的协作任务。', 'No ignored relay tasks.'),
         };
         const showCta = !stageFilter && !needle && statusTab === 'pending';
         listEl.innerHTML = `
           <div class="empty-state">
-            <div>${emptyHints[statusTab] || emptyHints.pending}</div>
+            <div>${escapeHtml(emptyHints[statusTab] || emptyHints.pending)}</div>
             ${
               showCta
                 ? `<div class="empty-state-actions">
-                     <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">查看我的会话</button>
-                     <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">+ 发起首次接力</button>
+                     <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">${escapeHtml(I18N.tr('查看我的会话', 'View My Sessions'))}</button>
+                     <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">${escapeHtml(I18N.tr('+ 发起首次接力', '+ Start First Relay'))}</button>
                    </div>`
                 : ''
             }
@@ -4687,10 +5001,10 @@
       }
 
       const statusBadgeMap = {
-        pending: '<span class="badge badge-warn">待接力</span>',
-        acknowledged: '<span class="badge badge-success">已接力</span>',
-        handed_off: '<span class="badge badge-primary">已移交</span>',
-        ignored: '<span class="badge badge-muted">已忽略</span>',
+        pending: `<span class="badge badge-warn">${escapeHtml(I18N.tr('待接力', 'Pending'))}</span>`,
+        acknowledged: `<span class="badge badge-success">${escapeHtml(I18N.tr('已接力', 'Accepted'))}</span>`,
+        handed_off: `<span class="badge badge-primary">${escapeHtml(I18N.tr('已移交', 'Handed Off'))}</span>`,
+        ignored: `<span class="badge badge-muted">${escapeHtml(I18N.tr('已忽略', 'Ignored'))}</span>`,
       };
 
       listEl.innerHTML = shares
@@ -4702,32 +5016,33 @@
           const agentBadges = Array.isArray(sh.agent_types)
             ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
             : '';
-          const title = escapeHtml(sh.title || sh.session_id || '协作接力');
+          const title = escapeHtml(sh.title || sh.session_id || I18N.tr('协作接力', 'Team Relay'));
+          const projDisplay = I18N.translateProjectName(sh.project_name || sh.project_key) || I18N.tr('未绑定项目', 'Unbound project');
 
           let actionsHtml = '';
           if (myStatus === 'pending') {
             actionsHtml = `
-              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">复制提示词</button>` : ''}
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-ack="${safeId}">确认接力</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">继续移交</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">忽略</button>
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-ack="${safeId}">${escapeHtml(I18N.tr('确认接力', 'Accept'))}</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">${escapeHtml(I18N.tr('继续移交', 'Hand Off'))}</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">${escapeHtml(I18N.tr('忽略', 'Ignore'))}</button>
             `;
           } else if (myStatus === 'acknowledged') {
             actionsHtml = `
-              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">复制提示词</button>` : ''}
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">继续移交</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">忽略</button>
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">${escapeHtml(I18N.tr('继续移交', 'Hand Off'))}</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">${escapeHtml(I18N.tr('忽略', 'Ignore'))}</button>
             `;
           } else if (myStatus === 'handed_off') {
             actionsHtml = `
-              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">复制提示词</button>` : ''}
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">再次移交</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">详情</button>
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">${escapeHtml(I18N.tr('再次移交', 'Hand Off Again'))}</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">${escapeHtml(I18N.tr('详情', 'Details'))}</button>
             `;
           } else {
             actionsHtml = `
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-restore="${safeId}">恢复待接力</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">详情</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-restore="${safeId}">${escapeHtml(I18N.tr('恢复待接力', 'Restore'))}</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">${escapeHtml(I18N.tr('详情', 'Details'))}</button>
             `;
           }
 
@@ -4735,18 +5050,18 @@
             <div class="relay-card is-clickable ${myStatus === 'pending' ? 'is-unacked' : ''}" data-share-card="${safeId}">
               <div class="relay-card-main">
                 <div class="relay-card-top">
-                  <span class="badge badge-primary">${escapeHtml(sh.stage_label || STAGE_LABELS[sh.stage] || sh.stage || '协作')}</span>
+                  <span class="badge badge-primary">${escapeHtml(getStageLabel(sh.stage, sh.stage_label))}</span>
                   ${statusBadgeMap[myStatus] || statusBadgeMap.pending}
                   <span class="relay-card-title" title="${title}">${title}</span>
                   <span class="relay-card-time tabular">${formatTime(sh.created_at)}</span>
                 </div>
                 ${sh.handoff_note ? `<p class="relay-card-note">${escapeHtml(sh.handoff_note)}</p>` : ''}
                 <div class="relay-card-meta">
-                  <span>来自 <strong>${escapeHtml(sh.shared_by_name || '-')}</strong></span>
-                  <span>· ${escapeHtml(sh.project_name || sh.project_key || '未绑定项目')}</span>
+                  <span>${escapeHtml(I18N.tr('来自', 'From'))} <strong>${escapeHtml(sh.shared_by_name || '-')}</strong></span>
+                  <span>· ${escapeHtml(projDisplay)}</span>
                   ${agentBadges ? `<span>·</span> ${agentBadges}` : ''}
-                  ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
-                  ${sessCount > 1 ? `<span class="badge badge-muted">${sessCount} 会话</span>` : ''}
+                  ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', 'Artifacts {n}', { n: artCount }))}</span>` : ''}
+                  ${sessCount > 1 ? `<span class="badge badge-muted">${escapeHtml(I18N.tf('{n} 会话', '{n} sessions', { n: sessCount }))}</span>` : ''}
                 </div>
               </div>
               <div class="relay-card-actions">${actionsHtml}</div>
@@ -4773,12 +5088,14 @@
         const showCta = !stageFilter && !needle;
         listEl.innerHTML = `
           <div class="empty-state">
-            <div>${showCta ? '暂无我发起的团队接力，从会话或右上角即可快速创建。' : '当前筛选条件下没有我发起的团队接力。'}</div>
+            <div>${escapeHtml(showCta
+              ? I18N.tr('暂无我发起的团队接力，从会话或右上角即可快速创建。', 'No sent relays yet. Start one from a session or the top-right button.')
+              : I18N.tr('当前筛选条件下没有我发起的团队接力。', 'No sent relays match the current filters.'))}</div>
             ${
               showCta
                 ? `<div class="empty-state-actions">
-                     <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">查看我的会话</button>
-                     <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">+ 发起首次接力</button>
+                     <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">${escapeHtml(I18N.tr('查看我的会话', 'View My Sessions'))}</button>
+                     <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">${escapeHtml(I18N.tr('+ 发起首次接力', '+ Start First Relay'))}</button>
                    </div>`
                 : ''
             }
@@ -4789,51 +5106,51 @@
 
       const renderSentCard = (sh, groupBadgeHtml) => {
         const safeId = escapeHtml(sh.id);
-        const targetNames = (sh.targets || []).map((t) => t.target_name).filter(Boolean).join(', ') || '全团队';
+        const targetNames = (sh.targets || []).map((t) => t.target_name).filter(Boolean).join(', ') || I18N.tr('全团队', 'Whole Team');
         const sessCount = Number(sh.session_count || (Array.isArray(sh.session_ids) ? sh.session_ids.length : 1) || 1);
         const artCount = Number(sh.chain_artifact_count || sh.artifact_count || 0);
         const downstreamCount = Number(sh.downstream_count || 0);
         const agentBadges = Array.isArray(sh.agent_types)
           ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
           : '';
-        const title = escapeHtml(sh.title || sh.session_id || '团队接力');
+        const title = escapeHtml(sh.title || sh.session_id || I18N.tr('团队接力', 'Team Relay'));
         const justCreatedCls = state.relay.highlightShareId && sh.id === state.relay.highlightShareId ? ' is-just-created' : '';
         const autoArtJob = state.relay.autoArtifactJobs?.get(sh.id);
         const autoArtBadgeHtml = autoArtJob
-          ? `<span class="relay-card-agent-badge" title="${escapeHtml(autoArtJob.message || '本地 Agent 分析上传产物中')}"><span class="relay-card-agent-dot"></span>${escapeHtml(autoArtJob.shortLabel || 'Agent 分析产物中...')}</span>`
+          ? `<span class="relay-card-agent-badge" title="${escapeHtml(autoArtJob.message || I18N.tr('本地 Agent 分析上传产物中', 'Local agent analyzing & uploading artifacts'))}"><span class="relay-card-agent-dot"></span>${escapeHtml(autoArtJob.shortLabel || I18N.tr('Agent 分析产物中...', 'Analyzing artifacts...'))}</span>`
           : '';
         return `
           <div class="relay-card is-clickable${justCreatedCls}" data-share-card="${safeId}">
             <div class="relay-card-main">
               <div class="relay-card-top">
-                <span class="badge badge-primary">${escapeHtml(sh.stage_label || STAGE_LABELS[sh.stage] || sh.stage || '协作')}</span>
+                <span class="badge badge-primary">${escapeHtml(getStageLabel(sh.stage, sh.stage_label))}</span>
                 ${groupBadgeHtml}
                 <span class="relay-card-title" title="${title}">${title}</span>
                 <span class="relay-card-time tabular">${formatTime(sh.created_at)}</span>
               </div>
               ${sh.handoff_note ? `<p class="relay-card-note">${escapeHtml(sh.handoff_note)}</p>` : ''}
               <div class="relay-card-meta">
-                <span>接收方：${escapeHtml(targetNames)}</span>
-                <span class="tabular">· 已读 ${Number(sh.viewed_count || 0)} · 已确认 ${Number(sh.acknowledged_count || 0)}${downstreamCount > 0 ? ` · 下游移交 ${downstreamCount}` : ''}</span>
+                <span>${escapeHtml(I18N.tr('接收方：', 'To: '))}${escapeHtml(targetNames)}</span>
+                <span class="tabular">· ${escapeHtml(I18N.tf('已读 {v} · 已确认 {a}', 'Viewed {v} · Accepted {a}', { v: Number(sh.viewed_count || 0), a: Number(sh.acknowledged_count || 0) }))}${downstreamCount > 0 ? escapeHtml(I18N.tf(' · 下游移交 {d}', ' · Handed Off {d}', { d: downstreamCount })) : ''}</span>
                 ${agentBadges ? `<span>·</span> ${agentBadges}` : ''}
-                ${artCount > 0 ? `<span class="badge badge-amber">产物 ${artCount}</span>` : ''}
+                ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', 'Artifacts {n}', { n: artCount }))}</span>` : ''}
                 ${autoArtBadgeHtml}
-                ${sessCount > 1 ? `<span class="badge badge-muted">${sessCount} 会话</span>` : ''}
+                ${sessCount > 1 ? `<span class="badge badge-muted">${escapeHtml(I18N.tf('{n} 会话', '{n} sessions', { n: sessCount }))}</span>` : ''}
               </div>
             </div>
             <div class="relay-card-actions">
-              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-sent-mcp="${safeId}">复制提示词</button>` : ''}
-              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">详情</button>
-              <button type="button" class="btn btn-danger-outline btn-xs" data-relay-revoke-share="${safeId}">撤销</button>
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-sent-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">${escapeHtml(I18N.tr('详情', 'Details'))}</button>
+              <button type="button" class="btn btn-danger-outline btn-xs" data-relay-revoke-share="${safeId}">${escapeHtml(I18N.tr('撤销', 'Revoke'))}</button>
             </div>
           </div>
         `;
       };
 
       const sentGroups = [
-        { key: 'pending', label: '待对方接力', badge: '<span class="badge badge-warn">待对方接力</span>', items: [] },
-        { key: 'acked', label: '对方已接力', badge: '<span class="badge badge-success">对方已接力</span>', items: [] },
-        { key: 'handed_off', label: '已继续移交', badge: '<span class="badge badge-primary">已继续移交</span>', items: [] },
+        { key: 'pending', label: I18N.tr('待对方接力', 'Awaiting Acceptance'), badge: `<span class="badge badge-warn">${escapeHtml(I18N.tr('待对方接力', 'Pending'))}</span>`, items: [] },
+        { key: 'acked', label: I18N.tr('对方已接力', 'Accepted'), badge: `<span class="badge badge-success">${escapeHtml(I18N.tr('对方已接力', 'Accepted'))}</span>`, items: [] },
+        { key: 'handed_off', label: I18N.tr('已继续移交', 'Handed Off'), badge: `<span class="badge badge-primary">${escapeHtml(I18N.tr('已继续移交', 'Handed Off'))}</span>`, items: [] },
       ];
       for (const sh of sent) {
         const downstream = Number(sh.downstream_count || 0);
@@ -4879,12 +5196,14 @@
       const showCta = !needle;
       listEl.innerHTML = `
         <div class="empty-state">
-          <div>${showCta ? '暂无只读分享外链，可通过「+ 发起接力 → 只读外链」生成。' : '当前筛选条件下没有匹配的分享外链。'}</div>
+          <div>${escapeHtml(showCta
+            ? I18N.tr('暂无只读分享外链，可通过「+ 发起接力 → 只读外链」生成。', 'No read-only share links yet. Create one via "+ New Relay → Read-Only Link".')
+            : I18N.tr('当前筛选条件下没有匹配的分享外链。', 'No share links match the current filter.'))}</div>
           ${
             showCta
               ? `<div class="empty-state-actions">
-                   <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">查看我的会话</button>
-                   <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">+ 发起接力</button>
+                   <button type="button" class="btn btn-secondary btn-sm" data-relay-empty-action="sessions">${escapeHtml(I18N.tr('查看我的会话', 'View My Sessions'))}</button>
+                   <button type="button" class="btn btn-primary btn-sm" data-relay-empty-action="share">${escapeHtml(I18N.tr('+ 发起接力', '+ New Relay'))}</button>
                  </div>`
               : ''
           }
@@ -4902,28 +5221,28 @@
         const agentBadges = Array.isArray(lnk.agent_types)
           ? lnk.agent_types.map((ag) => agentBadgeHtml(ag)).join('')
           : '';
-        const title = escapeHtml(lnk.title || lnk.session_id || '只读外链');
-        const expiryText = lnk.expires_at ? `过期：${formatTime(lnk.expires_at)}` : '永久有效';
+        const title = escapeHtml(lnk.title || lnk.session_id || I18N.tr('只读外链', 'Read-Only Link'));
+        const expiryText = lnk.expires_at ? I18N.tf('过期：{t}', 'Expires: {t}', { t: formatTime(lnk.expires_at) }) : I18N.tr('永久有效', 'Never expires');
         const justCreatedCls = state.relay.highlightLinkId && lnk.id === state.relay.highlightLinkId ? ' is-just-created' : '';
         return `
           <div class="relay-card${justCreatedCls}">
             <div class="relay-card-main">
               <div class="relay-card-top">
-                <span class="badge ${lnk.status === 'active' ? 'badge-success' : 'badge-muted'}">${lnk.status === 'active' ? '有效' : escapeHtml(lnk.status || '已失效')}</span>
+                <span class="badge ${lnk.status === 'active' ? 'badge-success' : 'badge-muted'}">${escapeHtml(lnk.status === 'active' ? I18N.tr('有效', 'Active') : (lnk.status || I18N.tr('已失效', 'Expired')))}</span>
                 <span class="relay-card-title" title="${title}">${title}</span>
-                <span class="relay-card-time tabular">${expiryText}</span>
+                <span class="relay-card-time tabular">${escapeHtml(expiryText)}</span>
               </div>
               <div class="relay-card-meta">
                 ${url ? `<span class="relay-card-url" title="${url}">${url}</span>` : ''}
-                <span class="tabular">· 浏览 ${Number(lnk.view_count || 0)} 次</span>
+                <span class="tabular">· ${escapeHtml(I18N.tf('浏览 {n} 次', '{n} views', { n: Number(lnk.view_count || 0) }))}</span>
                 ${agentBadges ? `<span>·</span> ${agentBadges}` : ''}
-                ${linkArtCount > 0 ? `<span class="badge badge-amber">产物 ${linkArtCount}</span>` : ''}
-                ${sessCount > 1 ? `<span class="badge badge-muted">${sessCount} 会话</span>` : ''}
+                ${linkArtCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', 'Artifacts {n}', { n: linkArtCount }))}</span>` : ''}
+                ${sessCount > 1 ? `<span class="badge badge-muted">${escapeHtml(I18N.tf('{n} 会话', '{n} sessions', { n: sessCount }))}</span>` : ''}
               </div>
             </div>
             <div class="relay-card-actions">
-              ${url ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-copy-link="${url}">复制链接</button>` : ''}
-              ${lnk.status === 'active' ? `<button type="button" class="btn btn-danger-outline btn-xs" data-relay-revoke-link="${safeId}">撤销</button>` : ''}
+              ${url ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-copy-link="${url}">${escapeHtml(I18N.tr('复制链接', 'Copy Link'))}</button>` : ''}
+              ${lnk.status === 'active' ? `<button type="button" class="btn btn-danger-outline btn-xs" data-relay-revoke-link="${safeId}">${escapeHtml(I18N.tr('撤销', 'Revoke'))}</button>` : ''}
             </div>
           </div>
         `;
@@ -4932,7 +5251,8 @@
   }
 
   async function openShareDetailDrawer(shareId) {
-    openDrawer('团队协作分享详情', shareId, '<div class="empty-state">加载中...</div>');
+    const drawerTitle = I18N.tr('团队协作分享详情', 'Team Relay Details');
+    openDrawer(drawerTitle, shareId, `<div class="empty-state">${escapeHtml(I18N.tr('加载中...', 'Loading...'))}</div>`);
     try {
       const res = await apiFetch(`/api/local/remote/shares/detail?share_id=${encodeURIComponent(shareId)}`);
       const sh = res.share || res;
@@ -4956,16 +5276,16 @@
       const headerCard = `
         <div class="card" style="padding:12px;">
           <div class="row-gap" style="margin-bottom:6px;">
-            <span class="badge badge-primary">${escapeHtml(sh.stage_label || sh.stage || '协作')}</span>
-            ${isBundle ? `<span class="badge badge-info">项目分享 · ${sessCount} 会话</span>` : ''}
-            ${sh.parent_share_id ? `<span class="badge badge-muted">接力自 #${escapeHtml(String(sh.parent_share_id).slice(0, 8))}</span>` : ''}
+            <span class="badge badge-primary">${escapeHtml(getStageLabel(sh.stage, sh.stage_label))}</span>
+            ${isBundle ? `<span class="badge badge-info">${escapeHtml(I18N.tf('项目分享 · {n} 会话', 'Project Bundle · {n} sessions', { n: sessCount }))}</span>` : ''}
+            ${sh.parent_share_id ? `<span class="badge badge-muted">${escapeHtml(I18N.tf('接力自 #{id}', 'Relayed from #{id}', { id: String(sh.parent_share_id).slice(0, 8) }))}</span>` : ''}
             ${agentBadges}
-            <span class="muted-meta">来自 ${escapeHtml(sh.shared_by_name || '-')}</span>
+            <span class="muted-meta">${escapeHtml(I18N.tr('来自', 'From'))} ${escapeHtml(sh.shared_by_name || '-')}</span>
           </div>
           ${sh.handoff_note ? `<pre class="turn-text">${escapeHtml(sh.handoff_note)}</pre>` : ''}
           ${
             sh.mcp_prompt
-              ? `<div class="turn-block-label">MCP 接力提示词</div><pre class="code-box">${escapeHtml(sh.mcp_prompt)}</pre>`
+              ? `<div class="turn-block-label">${escapeHtml(I18N.tr('MCP 接力提示词', 'MCP Relay Prompt'))}</div><pre class="code-box">${escapeHtml(sh.mcp_prompt)}</pre>`
               : ''
           }
         </div>
@@ -4981,7 +5301,7 @@
             const s = item.session || {};
             const sEvents = Array.isArray(item.events) ? item.events : [];
             const sSubagents = Array.isArray(item.subagent_summaries) ? item.subagent_summaries : [];
-            const sTitle = s.title || s.session_id || `会话 #${idx + 1}`;
+            const sTitle = s.title || s.session_id || I18N.tf('会话 #{idx}', 'Session #{idx}', { idx: idx + 1 });
             return `
               <details class="public-session-card" ${idx === 0 ? 'open' : ''}>
                 <summary class="public-session-summary">
@@ -4990,10 +5310,10 @@
                     <span>${escapeHtml(sTitle)}</span>
                     ${s.model ? `<span class="model-chip">${escapeHtml(s.model)}</span>` : ''}
                   </div>
-                  <span class="muted-meta tabular">${Number(item.total_events || sEvents.length)} 轮 · ${formatNumber(s.total_tokens || 0)} tokens</span>
+                  <span class="muted-meta tabular">${escapeHtml(I18N.tf('{n} 轮 · {tok} tokens', '{n} turns · {tok} tokens', { n: Number(item.total_events || sEvents.length), tok: formatNumber(s.total_tokens || 0) }))}</span>
                 </summary>
                 <div class="public-session-body">
-                  ${renderCleanTurnCards(sEvents, { emptyText: '该会话暂无对话事件明细。' })}
+                  ${renderCleanTurnCards(sEvents, { emptyText: I18N.tr('该会话暂无对话事件明细。', 'No conversation turn details for this session.') })}
                   ${renderSubagentSummarySection(sSubagents)}
                 </div>
               </details>
@@ -5002,30 +5322,32 @@
           .join('');
       } else {
         detailContentHtml =
-          renderCleanTurnCards(events, { emptyText: '暂无有效对话事件明细。' }) +
+          renderCleanTurnCards(events, { emptyText: I18N.tr('暂无有效对话事件明细。', 'No valid conversation turn details yet.') }) +
           renderSubagentSummarySection(res.subagent_summaries);
       }
 
       const footer = `
-        ${sh.mcp_prompt ? `<button type="button" class="btn btn-secondary btn-sm" id="drawer-copy-mcp-btn">复制 MCP 提示词</button>` : ''}
-        <button type="button" class="btn btn-secondary btn-sm" id="drawer-relay-next-btn">继续向下游接力分享</button>
-        ${sh.my_status !== 'acknowledged' && sh.is_recipient !== false ? `<button type="button" class="btn btn-primary btn-sm" id="drawer-ack-share-btn">确认接收</button>` : ''}
+        ${sh.mcp_prompt ? `<button type="button" class="btn btn-secondary btn-sm" id="drawer-copy-mcp-btn">${escapeHtml(I18N.tr('复制 MCP 提示词', 'Copy MCP Prompt'))}</button>` : ''}
+        <button type="button" class="btn btn-secondary btn-sm" id="drawer-relay-next-btn">${escapeHtml(I18N.tr('继续向下游接力分享', 'Hand Off Downstream'))}</button>
+        ${sh.my_status !== 'acknowledged' && sh.is_recipient !== false ? `<button type="button" class="btn btn-primary btn-sm" id="drawer-ack-share-btn">${escapeHtml(I18N.tr('确认接收', 'Accept Relay'))}</button>` : ''}
       `;
-      openDrawer('团队协作分享详情', sh.title || shareId, headerCard + chainHtml + artifactsHtml + detailContentHtml, footer);
+      openDrawer(drawerTitle, sh.title || shareId, headerCard + chainHtml + artifactsHtml + detailContentHtml, footer);
 
       const drawerStaged = [];
       const drawerSelectedLocalPaths = new Map();
       let drawerLocalItems = [];
       const stageSel = qs('drawer-artifact-stage');
       if (stageSel && sh.stage) {
-        stageSel.value = STAGE_LABELS[sh.stage] ? sh.stage : 'general';
+        stageSel.value = isKnownStage(sh.stage) ? sh.stage : 'general';
       }
       const syncDrawerUploadBtn = () => {
         const upBtn = qs('drawer-artifact-upload-btn');
         const total = drawerStaged.length + drawerSelectedLocalPaths.size;
         if (upBtn) {
           upBtn.disabled = total === 0;
-          upBtn.textContent = total > 0 ? `上传已选产物 (${total})` : '上传已选产物';
+          upBtn.textContent = total > 0
+            ? I18N.tf('上传已选产物 ({n})', 'Upload Selected ({n})', { n: total })
+            : I18N.tr('上传已选产物', 'Upload Selected');
         }
       };
       bindArtifactDropzone({
@@ -5062,7 +5384,7 @@
         const box = qs('drawer-local-artifacts-box');
         const listEl = qs('drawer-local-artifacts-list');
         if (box) box.classList.remove('is-hidden');
-        if (listEl) listEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
+        if (listEl) listEl.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tr('正在扫描当前会话关联产物...', 'Scanning session artifacts...'))}</div>`;
         if (scanBtn) scanBtn.disabled = true;
         try {
           const scanRes = await apiFetch('/api/local/sessions/artifacts', {
@@ -5081,7 +5403,7 @@
           renderDrawerLocalList();
           syncDrawerUploadBtn();
         } catch (scanErr) {
-          if (listEl) listEl.innerHTML = `<div class="muted-meta">扫描失败：${escapeHtml(scanErr.message)}</div>`;
+          if (listEl) listEl.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tf('扫描失败：{msg}', 'Scan failed: {msg}', { msg: scanErr.message }))}</div>`;
         } finally {
           if (scanBtn) scanBtn.disabled = false;
         }
@@ -5123,7 +5445,7 @@
             startIndex: 0,
             totalCount: total,
             onProgress: (idx, tot) => {
-              upBtn.textContent = `上传中 (${idx}/${tot})...`;
+              upBtn.textContent = I18N.tf('上传中 ({idx}/{tot})...', 'Uploading ({idx}/{tot})...', { idx, tot });
             },
           });
           allUploaded.push(...localRes.uploaded);
@@ -5139,17 +5461,17 @@
             startIndex: localEntries.length,
             totalCount: total,
             onProgress: (idx, tot) => {
-              upBtn.textContent = `上传中 (${idx}/${tot})...`;
+              upBtn.textContent = I18N.tf('上传中 ({idx}/{tot})...', 'Uploading ({idx}/{tot})...', { idx, tot });
             },
           });
           allUploaded.push(...stagedRes.uploaded);
           allErrors.push(...stagedRes.errors);
         }
         if (allErrors.length > 0) {
-          showToast(`部分产物上传失败 (${allErrors[0].error.message})`, 'error');
+          showToast(I18N.tf('部分产物上传失败 ({msg})', 'Some artifact uploads failed ({msg})', { msg: allErrors[0].error.message }), 'error');
         }
         if (allUploaded.length > 0) {
-          showToast(`已成功上传 ${allUploaded.length} 个交付产物`, 'success');
+          showToast(I18N.tf('已成功上传 {n} 个交付产物', 'Uploaded {n} artifact(s)', { n: allUploaded.length }), 'success');
           await Promise.all([openShareDetailDrawer(shareId), loadRelayTab()]);
         } else {
           syncDrawerUploadBtn();
@@ -5166,16 +5488,16 @@
               `/api/local/remote/shares/artifacts?share_id=${encodeURIComponent(targetShareId)}&artifact_id=${encodeURIComponent(artId)}`,
               { method: 'DELETE' }
             );
-            showToast('已删除交付产物', 'success');
+            showToast(I18N.tr('已删除交付产物', 'Artifact deleted'), 'success');
             await Promise.all([openShareDetailDrawer(shareId), loadRelayTab()]);
           } catch (err) {
             btn.disabled = false;
-            showToast(`删除失败: ${err.message}`, 'error');
+            showToast(I18N.tf('删除失败: {msg}', 'Delete failed: {msg}', { msg: err.message }), 'error');
           }
         });
       });
 
-      qs('drawer-copy-mcp-btn')?.addEventListener('click', () => copyToClipboard(sh.mcp_prompt, '已复制 MCP 提示词'));
+      qs('drawer-copy-mcp-btn')?.addEventListener('click', () => copyToClipboard(sh.mcp_prompt, I18N.tr('已复制 MCP 提示词', 'MCP prompt copied')));
       qs('drawer-relay-next-btn')?.addEventListener('click', () => {
         closeDrawer();
         openShareModal({ parentShare: sh });
@@ -5185,7 +5507,7 @@
         closeDrawer();
       });
     } catch (err) {
-      openDrawer('团队协作分享详情', shareId, `<div class="empty-state">加载失败：${escapeHtml(err.message)}</div>`);
+      openDrawer(drawerTitle, shareId, `<div class="empty-state">${escapeHtml(I18N.tf('加载失败：{msg}', 'Load failed: {msg}', { msg: err.message }))}</div>`);
     }
   }
 
@@ -5196,15 +5518,15 @@
         body: { share_id: shareId, memory_note: '', status },
       });
       const msgMap = {
-        acknowledged: '已确认接力',
-        ignored: '已忽略该接力',
-        pending: '已恢复到待接力',
-        handed_off: '已标记为已移交',
+        acknowledged: I18N.tr('已确认接力', 'Relay accepted'),
+        ignored: I18N.tr('已忽略该接力', 'Relay ignored'),
+        pending: I18N.tr('已恢复到待接力', 'Restored to pending'),
+        handed_off: I18N.tr('已标记为已移交', 'Marked as handed off'),
       };
-      showToast(msgMap[status] || '状态已更新', 'success');
+      showToast(msgMap[status] || I18N.tr('状态已更新', 'Status updated'), 'success');
       await loadRelayReceivedShares();
     } catch (err) {
-      showToast(`操作失败: ${err.message}`, 'error');
+      showToast(I18N.tf('操作失败: {msg}', 'Action failed: {msg}', { msg: err.message }), 'error');
     }
   }
 
@@ -5227,17 +5549,21 @@
     const count = Array.isArray(sessionIds) ? sessionIds.length : sessionId ? 1 : 0;
     const isMulti = count > 1 || shareScope === 'project';
     const agentHtml = (agentTypes || []).map((ag) => agentBadgeHtml(ag)).join('');
+    const projDisplay = I18N.translateProjectName(projectName || projectKey);
     const displayTitle = isMulti
-      ? `${projectName || projectKey || '项目合集'} · ${count} 个会话`
-      : title || projectName || sessionId || '已关联会话';
+      ? I18N.tf('{proj} · {n} 个会话', '{proj} · {n} sessions', {
+          proj: projDisplay || I18N.tr('项目合集', 'Project Bundle'),
+          n: count,
+        })
+      : title || projDisplay || sessionId || I18N.tr('已关联会话', 'Attached Session');
 
     box.innerHTML = `
       <div class="row-gap" style="min-width:0;">
-        <span class="badge ${isMulti ? 'badge-info' : 'badge-primary'}">${isMulti ? '项目打包' : '已选会话'}</span>
+        <span class="badge ${isMulti ? 'badge-info' : 'badge-primary'}">${escapeHtml(isMulti ? I18N.tr('项目打包', 'Project Bundle') : I18N.tr('已选会话', 'Selected Session'))}</span>
         ${agentHtml}
         <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(displayTitle)}</strong>
       </div>
-      ${projectName && !isMulti ? `<span class="muted-meta">${escapeHtml(projectName)}</span>` : ''}
+      ${projectName && !isMulti ? `<span class="muted-meta">${escapeHtml(I18N.translateProjectName(projectName))}</span>` : ''}
     `;
     box.classList.remove('is-hidden');
   }
@@ -5247,7 +5573,7 @@
   }
 
   function setShareModalStage(stage, { forceTemplate = false } = {}) {
-    const val = STAGE_LABELS[stage] ? stage : 'general';
+    const val = isKnownStage(stage) ? stage : 'general';
     state.shareModal.stage = val;
     const sel = qs('share-relay-stage');
     if (sel) sel.value = val;
@@ -5257,17 +5583,17 @@
 
     const noteEl = qs('share-relay-note');
     if (noteEl && (forceTemplate || !state.shareModal.noteEditedByUser)) {
-      noteEl.value = STAGE_HANDOFF_TEMPLATES[val] || STAGE_HANDOFF_TEMPLATES.general;
+      noteEl.value = getStageHandoffTemplate(val);
       if (forceTemplate) {
         state.shareModal.noteEditedByUser = false;
       }
     }
     const tplBtn = qs('share-apply-stage-template-btn');
     if (tplBtn) {
-      const stageName = STAGE_LABELS[val] || '当前阶段';
+      const stageName = getStageLabel(val) || I18N.tr('当前阶段', 'Current Stage');
       tplBtn.textContent = state.shareModal.noteEditedByUser
-        ? `应用「${stageName}」预设模板`
-        : `重置为「${stageName}」模板`;
+        ? I18N.tf('应用「{stage}」预设模板', 'Apply "{stage}" Template', { stage: stageName })
+        : I18N.tf('重置为「{stage}」模板', 'Reset to "{stage}" Template', { stage: stageName });
     }
   }
 
@@ -5303,7 +5629,7 @@
       !state.shareModal.sessionId &&
       (!state.shareModal.sessionIds || state.shareModal.sessionIds.length === 0)
     ) {
-      showToast('请先选择要接力的项目或会话', 'error');
+      showToast(I18N.tr('请先选择要接力的项目或会话', 'Please select a project or session first'), 'error');
       return false;
     }
     return true;
@@ -5324,7 +5650,9 @@
     if (submitBtn) {
       submitBtn.classList.toggle('is-hidden', step < maxStep);
       if (!state.shareModal.submitting) {
-        submitBtn.textContent = mode === 'link' ? '生成只读分享链接' : '发起团队接力';
+        submitBtn.textContent = mode === 'link'
+          ? I18N.tr('生成只读分享链接', 'Generate Read-Only Link')
+          : I18N.tr('发起团队接力', 'Send Team Relay');
       }
     }
 
@@ -5333,21 +5661,28 @@
         const pickedCount = (state.shareModal.sessionIds || []).length;
         hintEl.textContent =
           pickedCount > 0
-            ? `已关联 ${pickedCount} 个会话 · ${STAGE_LABELS[state.shareModal.stage] || '通用协作'}`
-            : '请先选择要接力的会话或项目';
+            ? I18N.tf('已关联 {n} 个会话 · {stage}', '{n} session(s) attached · {stage}', {
+                n: pickedCount,
+                stage: getStageLabel(state.shareModal.stage || 'general'),
+              })
+            : I18N.tr('请先选择要接力的会话或项目', 'Please select a session or project first');
       } else if (step === 2) {
         const artCount = getSelectedArtifactsCount();
-        hintEl.textContent = artCount > 0 ? `已选 ${artCount} 个本轮产物随流转上传` : '无附件可直接进入下一步';
+        hintEl.textContent = artCount > 0
+          ? I18N.tf('已选 {n} 个本轮产物随流转上传', '{n} artifact(s) selected to upload', { n: artCount })
+          : I18N.tr('无附件可直接进入下一步', 'No attachments; proceed to next step');
       } else {
         const deptCount = state.shareModal.selectedDeptIds.size;
         const userCount = state.shareModal.selectedUserIds.size;
         if (deptCount === 0 && userCount === 0) {
-          hintEl.textContent = '未指定人员（默认全团队可见）';
+          hintEl.textContent = I18N.tr('未指定人员（默认全团队可见）', 'No recipients specified (visible to whole team)');
         } else {
           const parts = [];
-          if (deptCount > 0) parts.push(`${deptCount} 个部门`);
-          if (userCount > 0) parts.push(`${userCount} 位同事`);
-          hintEl.textContent = `已选接收方：${parts.join('、')}`;
+          if (deptCount > 0) parts.push(I18N.tf('{n} 个部门', '{n} dept(s)', { n: deptCount }));
+          if (userCount > 0) parts.push(I18N.tf('{n} 位同事', '{n} member(s)', { n: userCount }));
+          hintEl.textContent = I18N.tf('已选接收方：{targets}', 'Selected: {targets}', {
+            targets: parts.join(I18N.getLang() === 'en' ? ', ' : '、'),
+          });
         }
       }
     }
@@ -5391,7 +5726,7 @@
     if (!state.shareModal.pickerMode) return;
 
     if (state.shareModal.pickerLoading) {
-      listEl.innerHTML = '<div class="muted-meta" style="padding:8px;">正在加载本地与云端会话...</div>';
+      listEl.innerHTML = `<div class="muted-meta" style="padding:8px;">${escapeHtml(I18N.tr('正在加载本地与云端会话...', 'Loading local and cloud sessions...'))}</div>`;
       return;
     }
 
@@ -5405,7 +5740,7 @@
     });
 
     if (list.length === 0) {
-      listEl.innerHTML = '<div class="muted-meta" style="padding:8px;">未找到匹配的项目或会话，可尝试清空搜索词。</div>';
+      listEl.innerHTML = `<div class="muted-meta" style="padding:8px;">${escapeHtml(I18N.tr('未找到匹配的项目或会话，可尝试清空搜索词。', 'No matching projects or sessions found. Try clearing your search.'))}</div>`;
       return;
     }
 
@@ -5449,11 +5784,11 @@
             const isSel = pickedUids.has(s.uid);
             const syncBadge =
               s.hasRemote && s.sync_status === 'synced'
-                ? '<span class="badge badge-success">已同步</span>'
+                ? `<span class="badge badge-success">${escapeHtml(I18N.tr('已同步', 'Synced'))}</span>`
                 : s.sync_status === 'partial'
-                  ? '<span class="badge badge-warn">有更新·自动同步</span>'
-                  : '<span class="badge badge-muted">本地·自动同步</span>';
-            const title = escapeHtml(s.title || s.first_prompt || s.session_id || '未命名会话');
+                  ? `<span class="badge badge-warn">${escapeHtml(I18N.tr('有更新·自动同步', 'Updated · Auto Sync'))}</span>`
+                  : `<span class="badge badge-muted">${escapeHtml(I18N.tr('本地·自动同步', 'Local · Auto Sync'))}</span>`;
+            const title = escapeHtml(s.title || s.first_prompt || s.session_id || I18N.tr('未命名会话', 'Untitled Session'));
             return `
               <label class="relay-picker-row${isSel ? ' is-selected' : ''}" data-pick-uid="${safeUid}">
                 <div class="relay-picker-row-left">
@@ -5462,7 +5797,7 @@
                     <div class="relay-picker-item-title">${title}</div>
                     <div class="relay-picker-item-meta">
                       <span>${formatTime(s.last_activity_at)}</span>
-                      <span>· ${Number(s.turn_count || 0)} 轮</span>
+                      <span>· ${escapeHtml(I18N.tf('{n} 轮', '{n} turns', { n: Number(s.turn_count || 0) }))}</span>
                     </div>
                   </div>
                 </div>
@@ -5474,9 +5809,9 @@
 
         const moreBtnHtml =
           hiddenCount > 0
-            ? `<button type="button" class="relay-picker-fold-btn" data-picker-more="${safeGroupId}">展开其余 ${hiddenCount} 个会话</button>`
+            ? `<button type="button" class="relay-picker-fold-btn" data-picker-more="${safeGroupId}">${escapeHtml(I18N.tf('展开其余 {n} 个会话', 'Show {n} more session(s)', { n: hiddenCount }))}</button>`
             : sessions.length > 5 && isExpanded && !needle
-              ? `<button type="button" class="relay-picker-fold-btn" data-picker-more="${safeGroupId}">收起至最新 5 个会话</button>`
+              ? `<button type="button" class="relay-picker-fold-btn" data-picker-more="${safeGroupId}">${escapeHtml(I18N.tr('收起至最新 5 个会话', 'Collapse to latest 5'))}</button>`
               : '';
 
         return `
@@ -5487,9 +5822,9 @@
                 ${agentBadgeHtml(agentId)}
                 <span class="relay-picker-group-name" title="${escapeHtml(projGroup.projPath || projGroup.projName)}">${escapeHtml(projGroup.projName)}</span>
                 <span class="badge badge-muted">${sessions.length}</span>
-                ${selectedCount > 0 ? `<span class="badge badge-primary">已选 ${selectedCount}</span>` : ''}
+                ${selectedCount > 0 ? `<span class="badge badge-primary">${escapeHtml(I18N.tf('已选 {n}', '{n} selected', { n: selectedCount }))}</span>` : ''}
               </div>
-              <button type="button" class="btn btn-ghost btn-xs" data-pick-proj-toggle="${safeGroupId}">${allSelected ? '取消整项目' : '接力整项目'}</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-pick-proj-toggle="${safeGroupId}">${escapeHtml(allSelected ? I18N.tr('取消整项目', 'Unselect Project') : I18N.tr('接力整项目', 'Relay Project'))}</button>
             </div>
             <div class="relay-picker-group-list">
               ${rowsHtml}
@@ -5569,11 +5904,14 @@
         qs('share-relay-title').value = '';
       }
       if (qs('share-modal-subtitle')) {
-        qs('share-modal-subtitle').textContent = '从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）';
+        qs('share-modal-subtitle').textContent = I18N.tr(
+          '从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）',
+          'Pick local or cloud sessions by project (supports multi-select or whole-project relay)'
+        );
       }
       renderShareSessionPicker();
       const box = qs('share-existing-links-list');
-      if (box) box.innerHTML = '<span class="muted-meta">请先选择一个项目或会话查看有效外链。</span>';
+      if (box) box.innerHTML = `<span class="muted-meta">${escapeHtml(I18N.tr('请先选择一个项目或会话查看有效外链。', 'Select a project or session to view active links.'))}</span>`;
       renderShareWizardFooter();
       loadModalLocalArtifacts();
       return;
@@ -5607,10 +5945,14 @@
       qs('share-relay-title').value = autoTitle;
     }
     if (qs('share-modal-subtitle')) {
+      const projLabel = I18N.translateProjectName(opts.projectName || opts.projectKey) || I18N.tr('所选会话', 'Selected Sessions');
       qs('share-modal-subtitle').textContent =
         state.shareModal.shareScope === 'project'
-          ? `项目打包 · ${opts.projectName || opts.projectKey || '所选会话'}（${picked.length} 个会话）`
-          : `已选会话：${autoTitle}`;
+          ? I18N.tf('项目打包 · {proj}（{n} 个会话）', 'Project Bundle · {proj} ({n} sessions)', {
+              proj: projLabel,
+              n: picked.length,
+            })
+          : I18N.tf('已选会话：{title}', 'Selected session: {title}', { title: autoTitle });
     }
 
     renderShareSessionPicker();
@@ -5620,7 +5962,7 @@
       loadExistingSessionLinks(remoteIds[0], remoteIds);
     } else {
       const box = qs('share-existing-links-list');
-      if (box) box.innerHTML = '<span class="muted-meta">会话同步并生成外链后将显示在此处。</span>';
+      if (box) box.innerHTML = `<span class="muted-meta">${escapeHtml(I18N.tr('会话同步并生成外链后将显示在此处。', 'Active links will appear here once synced and created.'))}</span>`;
     }
     loadModalLocalArtifacts();
   }
@@ -5669,7 +6011,7 @@
       (!state.shareModal.sessionIds || state.shareModal.sessionIds.length === 0)
     ) {
       state.shareModal.localArtifacts = [];
-      if (listEl) listEl.innerHTML = '<div class="muted-meta">请先在第一步选择一个会话以扫描本地产物。</div>';
+      if (listEl) listEl.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tr('请先在第一步选择一个会话以扫描本地产物。', 'Select a session in Step 1 first to scan local artifacts.'))}</div>`;
       if (qs('share-local-count')) qs('share-local-count').textContent = '0';
       const btn = qs('share-local-select-all-btn');
       if (btn) btn.disabled = true;
@@ -5677,7 +6019,7 @@
       return;
     }
 
-    if (listEl) listEl.innerHTML = '<div class="muted-meta">正在扫描当前会话关联产物...</div>';
+    if (listEl) listEl.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tr('正在扫描当前会话关联产物...', 'Scanning session artifacts...'))}</div>`;
     try {
       const res = await apiFetch('/api/local/sessions/artifacts', {
         method: 'POST',
@@ -5707,7 +6049,7 @@
       renderModalLocalArtifactsLists();
     } catch (err) {
       state.shareModal.localArtifacts = [];
-      if (listEl) listEl.innerHTML = `<div class="muted-meta">扫描本地产物失败：${escapeHtml(err.message)}</div>`;
+      if (listEl) listEl.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tf('扫描本地产物失败：{msg}', 'Failed to scan local artifacts: {msg}', { msg: err.message }))}</div>`;
       const btn = qs('share-local-select-all-btn');
       if (btn) btn.disabled = true;
       updateShareAttachmentsSummary();
@@ -5725,11 +6067,12 @@
     }
     wrap.classList.remove('is-hidden');
     const upCount = upstreamCfg.sessionIds.length || 1;
+    const upProj = I18N.translateProjectName(upstreamCfg.projectName || upstreamCfg.projectKey) || I18N.tr('项目', 'Project');
     const upLabel =
       upstreamCfg.shareScope === 'project' || upCount > 1
-        ? `沿用上游项目会话合集（${upstreamCfg.projectName || upstreamCfg.projectKey || '项目'} · ${upCount} 个会话）`
-        : `沿用上游会话：${parentShare.title || upstreamCfg.sessionId || '当前会话'}`;
-    sel.innerHTML = `<option value="__upstream__">${escapeHtml(upLabel)}</option><option value="" disabled>正在加载我已同步的会话...</option>`;
+        ? I18N.tf('沿用上游项目会话合集（{proj} · {n} 个会话）', 'Reuse upstream project bundle ({proj} · {n} sessions)', { proj: upProj, n: upCount })
+        : I18N.tf('沿用上游会话：{title}', 'Reuse upstream session: {title}', { title: parentShare.title || upstreamCfg.sessionId || I18N.tr('当前会话', 'Current Session') });
+    sel.innerHTML = `<option value="__upstream__">${escapeHtml(upLabel)}</option><option value="" disabled>${escapeHtml(I18N.tr('正在加载我已同步的会话...', 'Loading my synced sessions...'))}</option>`;
     sel.value = '__upstream__';
 
     try {
@@ -5740,7 +6083,7 @@
         `<option value="__upstream__">${escapeHtml(upLabel)}</option>`,
         ...mine.map((s) => {
           const title = s.title || s.session_id;
-          const proj = s.project_name || s.project_key || '';
+          const proj = I18N.translateProjectName(s.project_name || s.project_key);
           const label = `[${agentLabel(s.agent_type)}] ${proj ? `${proj} · ` : ''}${title}`;
           return `<option value="${escapeHtml(s.session_id)}">${escapeHtml(label)}</option>`;
         }),
@@ -5860,19 +6203,19 @@
       badge.classList.remove('is-hidden');
       if (info.readiness === 'loading') {
         badge.className = 'badge badge-muted';
-        badge.textContent = '检测本地工具中...';
+        badge.textContent = I18N.tr('检测本地工具中...', 'Detecting local tools...');
       } else if (info.readiness === 'ready') {
         badge.className = 'badge badge-success';
-        badge.textContent = `✓ ${info.selectedEngine?.name || '本地 Agent'} 已连接`;
+        badge.textContent = I18N.tf('✓ {name} 已连接', '✓ {name} Connected', { name: info.selectedEngine?.name || I18N.tr('本地 Agent', 'Local Agent') });
       } else if (info.readiness === 'cli_unconnected') {
         badge.className = 'badge badge-warn';
-        badge.textContent = '未连接 AgentFlow';
+        badge.textContent = I18N.tr('未连接 AgentFlow', 'Not Connected');
       } else if (info.readiness === 'hooked_no_cli' || info.readiness === 'selected_not_installed') {
         badge.className = 'badge badge-warn';
-        badge.textContent = 'CLI 未就绪';
+        badge.textContent = I18N.tr('CLI 未就绪', 'CLI Not Ready');
       } else {
         badge.className = 'badge badge-danger';
-        badge.textContent = '未连接本地 Agent';
+        badge.textContent = I18N.tr('未连接本地 Agent', 'No Local Agent Connected');
       }
     }
 
@@ -5885,13 +6228,13 @@
         .map((eng) => {
           const statusTag = eng.available
             ? eng.hook_installed
-              ? '✓ 已连接'
-              : '✓ 可用 · 未连接'
+              ? I18N.tr('✓ 已连接', '✓ Connected')
+              : I18N.tr('✓ 可用 · 未连接', '✓ Available · Unconnected')
             : eng.hook_installed
-              ? '已连接 · 缺 CLI'
-              : '未安装';
+              ? I18N.tr('已连接 · 缺 CLI', 'Connected · No CLI')
+              : I18N.tr('未安装', 'Not Installed');
           const sel = eng.id === selectedId ? ' selected' : '';
-          return `<option value="${escapeHtml(eng.id)}"${sel}>${escapeHtml(eng.name)} (${escapeHtml(eng.command)} · ${statusTag})</option>`;
+          return `<option value="${escapeHtml(eng.id)}"${sel}>${escapeHtml(eng.name)} (${escapeHtml(eng.command)} · ${escapeHtml(statusTag)})</option>`;
         })
         .join('');
       engSel.classList.toggle('is-hidden', info.availableEngines.length === 0);
@@ -5902,19 +6245,24 @@
     const running = state.shareModal.analyzeJob?.status === 'running';
     if (analyzeBtn) {
       analyzeBtn.disabled = running;
-      analyzeBtn.textContent = running ? '正在智能识别...' : '⚡ 智能识别本轮产物';
+      analyzeBtn.textContent = running
+        ? I18N.tr('正在智能识别...', 'Detecting...')
+        : I18N.tr('⚡ 智能识别本轮产物', '⚡ Auto-Detect Artifacts');
     }
     if (loginBtn) {
       const canLogin = Boolean(info.selectedEngine && info.selectedEngine.available);
       loginBtn.classList.toggle('is-hidden', !canLogin);
       if (canLogin) {
-        loginBtn.title = `打开本地终端登录 ${info.selectedEngine.name} (${info.selectedEngine.login_cmd || info.selectedEngine.command})`;
+        loginBtn.title = I18N.tf('打开本地终端登录 {name} ({cmd})', 'Open terminal to sign in to {name} ({cmd})', {
+          name: info.selectedEngine.name,
+          cmd: info.selectedEngine.login_cmd || info.selectedEngine.command,
+        });
       }
     }
 
     if (!guide) return;
     if (info.readiness === 'loading') {
-      guide.innerHTML = '<div class="muted-meta">正在检测本地已安装与已连接的 Agent 工具...</div>';
+      guide.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tr('正在检测本地已安装与已连接的 Agent 工具...', 'Detecting installed and connected local agent tools...'))}</div>`;
       guide.classList.remove('is-hidden');
       return;
     }
@@ -5932,12 +6280,12 @@
           ? info.pendingHookTargets.map((item) => item.target).join(',')
           : cur?.id || '';
       guide.innerHTML = `
-        <div class="relay-auto-art-guide-title">本地检测到 ${escapeHtml(cur?.name || 'AI 工具')}，但尚未与 AgentFlow 建立工具连接</div>
-        <div>建议先一键连接本地 Agent 工具以完整关联会话上下文（点击上方按钮仍可尝试识别，或先连接后使用）。</div>
+        <div class="relay-auto-art-guide-title">${escapeHtml(I18N.tf('本地检测到 {name}，但尚未与 AgentFlow 建立工具连接', 'Detected {name} locally, but it is not connected to AgentFlow yet', { name: cur?.name || I18N.tr('AI 工具', 'AI Tool') }))}</div>
+        <div>${escapeHtml(I18N.tr('建议先一键连接本地 Agent 工具以完整关联会话上下文（点击上方按钮仍可尝试识别，或先连接后使用）。', 'Connect your local agent tool first for full session context (you can still try auto-detect above, or connect first).'))}</div>
         <div class="relay-auto-art-guide-actions">
-          ${canQuickConnect ? `<button type="button" class="btn btn-primary btn-xs" data-relay-connect-hooks="${escapeHtml(quickTargetIds)}">一键连接本地工具</button>` : ''}
-          <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置连接</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+          ${canQuickConnect ? `<button type="button" class="btn btn-primary btn-xs" data-relay-connect-hooks="${escapeHtml(quickTargetIds)}">${escapeHtml(I18N.tr('一键连接本地工具', 'Quick Connect Tool'))}</button>` : ''}
+          <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">${escapeHtml(I18N.tr('前往设置连接', 'Go to Settings'))}</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">${escapeHtml(I18N.tr('重新检测', 'Recheck'))}</button>
         </div>
       `;
       guide.classList.remove('is-hidden');
@@ -5948,12 +6296,12 @@
       const cur = info.selectedEngine;
       const fallback = info.connectedReadyEngines[0] || info.availableEngines[0];
       guide.innerHTML = `
-        <div class="relay-auto-art-guide-title">当前选择的 ${escapeHtml(cur?.name || 'Agent')} 未检测到本地 CLI（<code>${escapeHtml(cur?.command || '')}</code>）</div>
-        <div>请按指引安装对应 CLI，或直接切换为本机已就绪的 ${escapeHtml(fallback?.name || '其他引擎')}。</div>
+        <div class="relay-auto-art-guide-title">${I18N.tf('当前选择的 {name} 未检测到本地 CLI（<code>{cmd}</code>）', 'Local CLI not detected for {name} (<code>{cmd}</code>)', { name: escapeHtml(cur?.name || 'Agent'), cmd: escapeHtml(cur?.command || '') })}</div>
+        <div>${escapeHtml(I18N.tf('请按指引安装对应 CLI，或直接切换为本机已就绪的 {fallback}。', 'Install the CLI using the guide, or switch to {fallback} already available on this machine.', { fallback: fallback?.name || I18N.tr('其他引擎', 'another engine') }))}</div>
         <div class="relay-auto-art-guide-actions">
-          <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(cur?.id || '')}">查看安装与连接引导</button>
-          ${fallback ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-switch-engine="${escapeHtml(fallback.id)}">改用 ${escapeHtml(fallback.name)}</button>` : ''}
-          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+          <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(cur?.id || '')}">${escapeHtml(I18N.tr('查看安装与连接引导', 'Setup & Install Guide'))}</button>
+          ${fallback ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-switch-engine="${escapeHtml(fallback.id)}">${escapeHtml(I18N.tf('改用 {name}', 'Use {name}', { name: fallback.name }))}</button>` : ''}
+          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">${escapeHtml(I18N.tr('重新检测', 'Recheck'))}</button>
         </div>
       `;
       guide.classList.remove('is-hidden');
@@ -5962,31 +6310,33 @@
 
     if (info.readiness === 'hooked_no_cli') {
       const firstHooked = info.connectedOnlyEngines[0];
-      const names = info.connectedOnlyEngines.map((e) => e.name).join('、');
+      const sep = I18N.getLang() === 'en' ? ', ' : '、';
+      const names = info.connectedOnlyEngines.map((e) => e.name).join(sep);
       const cmds = info.connectedOnlyEngines.map((e) => e.command).join(' / ');
       guide.innerHTML = `
-        <div class="relay-auto-art-guide-title">已连接 ${escapeHtml(names)}，但未检测到可执行的本地 CLI（${escapeHtml(cmds)}）</div>
-        <div>智能识别本轮产物需要调用本地 Agent CLI 工具，请先按指引启用 CLI 命令后再试。</div>
+        <div class="relay-auto-art-guide-title">${escapeHtml(I18N.tf('已连接 {names}，但未检测到可执行的本地 CLI（{cmds}）', 'Connected to {names}, but executable local CLI was not found ({cmds})', { names, cmds }))}</div>
+        <div>${escapeHtml(I18N.tr('智能识别本轮产物需要调用本地 Agent CLI 工具，请先按指引启用 CLI 命令后再试。', 'Auto-detecting artifacts requires a local Agent CLI. Enable the CLI command first and retry.'))}</div>
         <div class="relay-auto-art-guide-actions">
-          <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(firstHooked?.id || '')}">查看 CLI 启用引导</button>
-          <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置管理</button>
-          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+          <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(firstHooked?.id || '')}">${escapeHtml(I18N.tr('查看 CLI 启用引导', 'View CLI Setup Guide'))}</button>
+          <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">${escapeHtml(I18N.tr('前往设置管理', 'Manage in Settings'))}</button>
+          <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">${escapeHtml(I18N.tr('重新检测', 'Recheck'))}</button>
         </div>
       `;
       guide.classList.remove('is-hidden');
       return;
     }
 
-    const pendingNames = info.pendingHookTargets.map((item) => agentLabel(item.target)).join('、');
+    const sep = I18N.getLang() === 'en' ? ', ' : '、';
+    const pendingNames = info.pendingHookTargets.map((item) => agentLabel(item.target)).join(sep);
     const pendingTargetIds = info.pendingHookTargets.map((item) => item.target).join(',');
     guide.innerHTML = `
-      <div class="relay-auto-art-guide-title">本地尚未连接可用的 Agent 工具</div>
-      <div>需安装并连接至少一款本地 AI CLI 工具（Claude Code / Codex / Antigravity / Cursor / CodeBuddy），才可使用智能识别本轮产物；也可直接下方手动选择或拖拽文件上传。${pendingNames ? `（已检测到 ${escapeHtml(pendingNames)}，可先连接）` : ''}</div>
+      <div class="relay-auto-art-guide-title">${escapeHtml(I18N.tr('本地尚未连接可用的 Agent 工具', 'No local Agent tool connected'))}</div>
+      <div>${escapeHtml(I18N.tr('需安装并连接至少一款本地 AI CLI 工具（Claude Code / Codex / Antigravity / Cursor / CodeBuddy），才可使用智能识别本轮产物；也可直接下方手动选择或拖拽文件上传。', 'Install and connect at least one local AI CLI (Claude Code / Codex / Antigravity / Cursor / CodeBuddy) to use Auto-Detect Artifacts, or select/drop files below.'))}${pendingNames ? escapeHtml(I18N.tf('（已检测到 {names}，可先连接）', ' (Detected {names} — connect first)', { names: pendingNames })) : ''}</div>
       <div class="relay-auto-art-guide-actions">
-        <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(info.engines[0]?.id || '')}">连接 / 安装本地 Agent</button>
-        ${pendingTargetIds ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-connect-hooks="${escapeHtml(pendingTargetIds)}">一键连接已检测工具</button>` : ''}
-        <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">前往设置连接</button>
-        <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">重新检测</button>
+        <button type="button" class="btn btn-primary btn-xs" data-relay-open-install="${escapeHtml(info.engines[0]?.id || '')}">${escapeHtml(I18N.tr('连接 / 安装本地 Agent', 'Connect / Install Local Agent'))}</button>
+        ${pendingTargetIds ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-connect-hooks="${escapeHtml(pendingTargetIds)}">${escapeHtml(I18N.tr('一键连接已检测工具', 'Quick Connect Detected'))}</button>` : ''}
+        <button type="button" class="btn btn-secondary btn-xs" data-relay-go-settings="1">${escapeHtml(I18N.tr('前往设置连接', 'Go to Settings'))}</button>
+        <button type="button" class="btn btn-ghost btn-xs" data-relay-recheck-engines="1">${escapeHtml(I18N.tr('重新检测', 'Recheck'))}</button>
       </div>
     `;
     guide.classList.remove('is-hidden');
@@ -6002,7 +6352,7 @@
       const running = job?.status === 'running';
       progEl.classList.toggle('is-hidden', !running);
       if (running && progText) {
-        progText.textContent = job.message || '正在分析本轮会话与工作区产物...';
+        progText.textContent = job.message || I18N.tr('正在分析本轮会话与工作区产物...', 'Analyzing session and workspace artifacts...');
       }
     }
 
@@ -6052,7 +6402,7 @@
       engineName: info.selectedEngine.name,
       status: 'running',
       abortController: abortCtrl,
-      message: `正在启动 ${info.selectedEngine.name}...`,
+      message: I18N.tf('正在启动 {name}...', 'Starting {name}...', { name: info.selectedEngine.name }),
     };
     renderShareAnalyzeCard();
     renderShareAnalyzeProgress();
@@ -6087,7 +6437,9 @@
       curJob.jobId = res.job_id || '';
       curJob.engine = res.engine || engineId;
       curJob.engineName = res.engine_name || info.selectedEngine.name;
-      curJob.message = `已启动 ${curJob.engineName}，正在收集会话上下文与候选文件...`;
+      curJob.message = I18N.tf('已启动 {name}，正在收集会话上下文与候选文件...', 'Started {name}; gathering session context and candidate files...', {
+        name: curJob.engineName,
+      });
       renderShareAnalyzeProgress();
     } catch (err) {
       if (err?.name === 'AbortError' || state.shareModal.analyzeJob?.seq !== reqSeq) {
@@ -6100,10 +6452,10 @@
         openEngineInstallModal(err.data.engine || engineId, { action: 'relay_analyze_preview' });
         return;
       }
-      state.shareModal.analyzeError = `启动智能识别失败：${err.message}`;
+      state.shareModal.analyzeError = I18N.tf('启动智能识别失败：{msg}', 'Failed to start artifact detection: {msg}', { msg: err.message });
       renderShareAnalyzeCard();
       renderShareAnalyzeProgress();
-      showToast(`启动智能识别失败: ${err.message}`, 'error');
+      showToast(I18N.tf('启动智能识别失败: {msg}', 'Failed to start detection: {msg}', { msg: err.message }), 'error');
     }
   }
 
@@ -6124,11 +6476,11 @@
     state.shareModal.analyzeError = '';
     state.shareModal.analyzeSummary = silent
       ? ''
-      : '已停止本地 Agent 智能识别，您可手动勾选或拖拽上传产物。';
+      : I18N.tr('已停止本地 Agent 智能识别，您可手动勾选或拖拽上传产物。', 'Stopped local agent detection. You can manually select or drop artifact files.');
     renderShareAnalyzeCard();
     renderShareAnalyzeProgress();
     if (!silent) {
-      showToast('已停止本地 Agent 智能识别', 'info');
+      showToast(I18N.tr('已停止本地 Agent 智能识别', 'Stopped local agent detection'), 'info');
     }
     if (job.jobId) {
       apiFetch('/api/local/relay/analyze-artifacts/abort', {
@@ -6142,7 +6494,7 @@
     if (payload?.job_id && state.shareModal.abortedAnalyzeJobIds?.has(payload.job_id)) return;
     const job = state.shareModal.analyzeJob;
     if (!job || (payload?.job_id && job.jobId && payload.job_id !== job.jobId)) return;
-    job.message = String(payload.message || job.message || '正在分析本轮移交产物...');
+    job.message = String(payload.message || job.message || I18N.tr('正在分析本轮移交产物...', 'Analyzing handoff artifacts...'));
     renderShareAnalyzeProgress();
   }
 
@@ -6159,18 +6511,21 @@
 
     if (status === 'aborted') {
       state.shareModal.analyzeError = '';
-      state.shareModal.analyzeSummary = '已停止本地 Agent 智能识别，您可手动勾选或拖拽上传产物。';
+      state.shareModal.analyzeSummary = I18N.tr(
+        '已停止本地 Agent 智能识别，您可手动勾选或拖拽上传产物。',
+        'Stopped local agent detection. You can manually select or drop artifact files.'
+      );
       renderShareAnalyzeCard();
       renderShareAnalyzeProgress();
       return;
     }
 
     if (status === 'error') {
-      const errMsg = String(payload.error || '本地 Agent 识别产物失败');
-      state.shareModal.analyzeError = `识别失败：${errMsg}`;
+      const errMsg = String(payload.error || I18N.tr('本地 Agent 识别产物失败', 'Local agent artifact detection failed'));
+      state.shareModal.analyzeError = I18N.tf('识别失败：{msg}', 'Detection failed: {msg}', { msg: errMsg });
       renderShareAnalyzeCard();
       renderShareAnalyzeProgress();
-      showToast(`产物智能识别失败：${errMsg}`, 'error');
+      showToast(I18N.tf('产物智能识别失败：{msg}', 'Artifact detection failed: {msg}', { msg: errMsg }), 'error');
       if (payload.auth_required || looksLikeEngineAuthError(errMsg)) {
         openEngineLoginModal(payload.engine || job.engine || state.assistant.selectedEngine, {
           errorDetail: errMsg,
@@ -6206,12 +6561,12 @@
     renderModalLocalArtifactsLists();
 
     if (recommended.length > 0) {
-      state.shareModal.analyzeSummary = `${payload.summary ? `${payload.summary} · ` : ''}已为您勾选 ${recommended.length} 个推荐产物并生成备注，请核对或微调。`;
-      showToast(`已识别并自动勾选 ${recommended.length} 个本轮产物`, 'success');
+      state.shareModal.analyzeSummary = `${payload.summary ? `${payload.summary} · ` : ''}${I18N.tf('已为您勾选 {n} 个推荐产物并生成备注，请核对或微调。', 'Auto-selected {n} recommended artifact(s) with notes. Review or adjust below.', { n: recommended.length })}`;
+      showToast(I18N.tf('已识别并自动勾选 {n} 个本轮产物', 'Detected and selected {n} artifact(s)', { n: recommended.length }), 'success');
     } else {
       state.shareModal.analyzeSummary =
-        payload.summary || '分析完成，本轮未发现需要作为独立附件上传的交付产物。';
-      showToast('分析完成，未发现需要额外上传的交付产物', 'info');
+        payload.summary || I18N.tr('分析完成，本轮未发现需要作为独立附件上传的交付产物。', 'Analysis complete. No standalone deliverable artifacts were detected.');
+      showToast(I18N.tr('分析完成，未发现需要额外上传的交付产物', 'Analysis complete; no additional artifacts to upload'), 'info');
     }
     state.shareModal.analyzeError = '';
     renderShareAnalyzeCard();
@@ -6224,13 +6579,15 @@
     if (!shareId) return;
     const existing = state.relay.autoArtifactJobs.get(shareId) || {};
     const phase = String(payload.phase || existing.phase || 'analyzing');
-    const detail = String(payload.message || existing.detail || '正在分析本轮移交产物...');
+    const detail = String(payload.message || existing.detail || I18N.tr('正在分析本轮移交产物...', 'Analyzing handoff artifacts...'));
     state.relay.autoArtifactJobs.set(shareId, {
       ...existing,
       shareId,
       phase,
       message: detail,
-      shortLabel: phase === 'uploading' ? 'Agent 上传产物中...' : 'Agent 分析产物中...',
+      shortLabel: phase === 'uploading'
+        ? I18N.tr('Agent 上传产物中...', 'Uploading artifacts...')
+        : I18N.tr('Agent 分析产物中...', 'Analyzing artifacts...'),
     });
     if (state.activeTab === 'relay' && state.relay.subTab === 'sent') {
       renderRelayList();
@@ -6296,19 +6653,20 @@
       }
     }
 
+    const collLocale = I18N.getLang() === 'en' ? 'en-US' : 'zh-Hans-CN';
     const sortDepts = (arr) =>
       arr.sort((a, b) => {
         const sa = Number(a.sort_order ?? 0);
         const sb = Number(b.sort_order ?? 0);
         if (sa !== sb) return sa - sb;
-        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-Hans-CN');
+        return String(a.name || '').localeCompare(String(b.name || ''), collLocale);
       });
 
     const deptAncestorsById = new Map();
     const attach = (node, ancestors) => {
       deptAncestorsById.set(node.id, new Set(ancestors));
       node.users = (usersByDept.get(node.id) || []).slice().sort((a, b) =>
-        String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), 'zh-Hans-CN')
+        String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), collLocale)
       );
       const kids = sortDepts(childrenByParent.get(node.id) || []);
       node.children = kids;
@@ -6328,11 +6686,11 @@
     if (unassigned.length > 0) {
       roots.push({
         id: '__unassigned__',
-        name: '未分配部门',
+        name: I18N.tr('未分配部门', 'Unassigned'),
         isVirtual: true,
         children: [],
         users: unassigned.sort((a, b) =>
-          String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), 'zh-Hans-CN')
+          String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), collLocale)
         ),
         totalUsers: unassigned.length,
       });
@@ -6357,20 +6715,25 @@
   function renderShareStep3Summary() {
     const el = qs('share-step3-summary');
     if (!el) return;
-    const stageText = STAGE_LABELS[state.shareModal.stage] || '通用协作';
+    const stageText = getStageLabel(state.shareModal.stage || 'general');
     const artCount = getSelectedArtifactsCount();
     const deptCount = state.shareModal.selectedDeptIds.size;
     const userCount = state.shareModal.selectedUserIds.size;
     const targetText =
       deptCount === 0 && userCount === 0
-        ? '全团队成员可见'
-        : [deptCount > 0 ? `${deptCount} 个部门` : '', userCount > 0 ? `${userCount} 位同事` : ''].filter(Boolean).join(' + ');
+        ? I18N.tr('全团队成员可见', 'Visible to whole team')
+        : [
+            deptCount > 0 ? I18N.tf('{n} 个部门', '{n} dept(s)', { n: deptCount }) : '',
+            userCount > 0 ? I18N.tf('{n} 位同事', '{n} member(s)', { n: userCount }) : '',
+          ]
+            .filter(Boolean)
+            .join(' + ');
     el.innerHTML = `
-      <span>阶段：<strong>${escapeHtml(stageText)}</strong></span>
+      <span>${escapeHtml(I18N.tr('阶段：', 'Stage: '))}<strong>${escapeHtml(stageText)}</strong></span>
       <span>·</span>
-      <span>产物：<strong>${artCount} 个</strong></span>
+      <span>${escapeHtml(I18N.tr('产物：', 'Artifacts: '))}<strong>${escapeHtml(I18N.tf('{n} 个', '{n}', { n: artCount }))}</strong></span>
       <span>·</span>
-      <span>接收方：<strong>${escapeHtml(targetText)}</strong></span>
+      <span>${escapeHtml(I18N.tr('接收方：', 'Recipients: '))}<strong>${escapeHtml(targetText)}</strong></span>
     `;
   }
 
@@ -6416,7 +6779,7 @@
         const d = deptById.get(did);
         if (d) {
           pills.push(
-            `<span class="recipient-selected-pill is-dept">部门: ${escapeHtml(d.name)}<button type="button" class="recipient-pill-remove" data-remove-dept="${escapeHtml(did)}" aria-label="移除">×</button></span>`
+            `<span class="recipient-selected-pill is-dept">${escapeHtml(I18N.tr('部门:', 'Dept:'))} ${escapeHtml(d.name)}<button type="button" class="recipient-pill-remove" data-remove-dept="${escapeHtml(did)}" aria-label="${escapeHtml(I18N.tr('移除', 'Remove'))}">×</button></span>`
           );
         }
       }
@@ -6424,14 +6787,14 @@
         const u = users.find((x) => String(x.id) === uid);
         if (u) {
           pills.push(
-            `<span class="recipient-selected-pill">${escapeHtml(u.display_name || u.username)}<button type="button" class="recipient-pill-remove" data-remove-user="${escapeHtml(uid)}" aria-label="移除">×</button></span>`
+            `<span class="recipient-selected-pill">${escapeHtml(u.display_name || u.username)}<button type="button" class="recipient-pill-remove" data-remove-user="${escapeHtml(uid)}" aria-label="${escapeHtml(I18N.tr('移除', 'Remove'))}">×</button></span>`
           );
         }
       }
       if (pills.length === 0) {
-        selectedBar.innerHTML = '<span class="muted-meta">未指定对象（留空默认全团队可见）</span>';
+        selectedBar.innerHTML = `<span class="muted-meta">${escapeHtml(I18N.tr('未指定对象（留空默认全团队可见）', 'No recipients specified (visible to whole team)'))}</span>`;
       } else {
-        selectedBar.innerHTML = `${pills.join('')}<button type="button" class="btn btn-ghost btn-xs" data-clear-recipients="1">清空</button>`;
+        selectedBar.innerHTML = `${pills.join('')}<button type="button" class="btn btn-ghost btn-xs" data-clear-recipients="1">${escapeHtml(I18N.tr('清空', 'Clear'))}</button>`;
       }
     }
 
@@ -6448,7 +6811,7 @@
         recentWrap.classList.add('is-hidden');
       } else {
         recentWrap.innerHTML = `
-          <span class="recipient-recent-label">最近接力：</span>
+          <span class="recipient-recent-label">${escapeHtml(I18N.tr('最近接力：', 'Recent:'))}</span>
           ${recentUsers
             .map((u) => {
               const idStr = String(u.id);
@@ -6466,14 +6829,14 @@
     if (toggleAllBtn) {
       const expandableCount = deptById.size + (roots.some((r) => r.id === '__unassigned__') ? 1 : 0);
       const allExpanded = expandableCount > 0 && state.shareModal.expandedDeptIds.size >= expandableCount;
-      toggleAllBtn.textContent = allExpanded ? '收起全部' : '展开全部';
+      toggleAllBtn.textContent = allExpanded ? I18N.tr('收起全部', 'Collapse All') : I18N.tr('展开全部', 'Expand All');
     }
 
     // 4. Org tree render
     const treeEl = qs('share-org-tree');
     if (!treeEl) return;
     if (users.length === 0 && depts.length === 0) {
-      treeEl.innerHTML = '<div class="muted-meta" style="padding:12px;">暂无可选同事或部门（留空默认全团队可见）</div>';
+      treeEl.innerHTML = `<div class="muted-meta" style="padding:12px;">${escapeHtml(I18N.tr('暂无可选同事或部门（留空默认全团队可见）', 'No colleagues or departments available (visible to whole team)'))}</div>`;
       renderShareStep3Summary();
       renderShareWizardFooter();
       return;
@@ -6506,7 +6869,7 @@
 
     const visibleRoots = roots.map(filterNode).filter(Boolean);
     if (visibleRoots.length === 0) {
-      treeEl.innerHTML = '<div class="muted-meta" style="padding:12px;">没有匹配的部门或同事</div>';
+      treeEl.innerHTML = `<div class="muted-meta" style="padding:12px;">${escapeHtml(I18N.tr('没有匹配的部门或同事', 'No matching departments or colleagues'))}</div>`;
       renderShareStep3Summary();
       renderShareWizardFooter();
       return;
@@ -6531,7 +6894,7 @@
             <span class="org-tree-user-name">${escapeHtml(name)}</span>
             ${meta ? `<span class="org-tree-user-meta">${escapeHtml(meta)}</span>` : ''}
           </div>
-          ${inherited ? '<span class="badge badge-success">已随部门包含</span>' : ''}
+          ${inherited ? `<span class="badge badge-success">${escapeHtml(I18N.tr('已随部门包含', 'Included via Dept'))}</span>` : ''}
         </label>
       `;
     };
@@ -6545,7 +6908,7 @@
           <div class="org-tree-dept-children">
             ${(node.matchedChildren || []).map(renderDeptNode).join('')}
             ${(node.matchedUsers || []).map(renderUserRow).join('')}
-            ${(node.matchedChildren || []).length === 0 && (node.matchedUsers || []).length === 0 ? '<div class="muted-meta" style="padding:4px 8px;">该部门暂无成员</div>' : ''}
+            ${(node.matchedChildren || []).length === 0 && (node.matchedUsers || []).length === 0 ? `<div class="muted-meta" style="padding:4px 8px;">${escapeHtml(I18N.tr('该部门暂无成员', 'No members in this department'))}</div>` : ''}
           </div>
         `
         : '';
@@ -6560,7 +6923,7 @@
             </button>
             ${
               !node.isVirtual
-                ? `<label class="org-tree-dept-pick"><input type="checkbox" class="tree-cb" data-pick-dept-cb="${safeId}" ${deptSelected ? 'checked' : ''} /><span>选整部门</span></label>`
+                ? `<label class="org-tree-dept-pick"><input type="checkbox" class="tree-cb" data-pick-dept-cb="${safeId}" ${deptSelected ? 'checked' : ''} /><span>${escapeHtml(I18N.tr('选整部门', 'Whole Dept'))}</span></label>`
                 : ''
             }
           </div>
@@ -6581,7 +6944,7 @@
       renderModalRecipientTree();
     } catch (err) {
       const treeEl = qs('share-org-tree');
-      if (treeEl) treeEl.innerHTML = `<div class="muted-meta" style="padding:12px;">加载组织架构失败: ${escapeHtml(err.message)}</div>`;
+      if (treeEl) treeEl.innerHTML = `<div class="muted-meta" style="padding:12px;">${escapeHtml(I18N.tf('加载组织架构失败: {msg}', 'Failed to load org tree: {msg}', { msg: err.message }))}</div>`;
     }
   }
 
@@ -6612,7 +6975,7 @@
 
       if (mode === 'link') {
         const hours = Number(qs('share-link-expiry')?.value || 168);
-        if (submitBtn) submitBtn.textContent = '正在生成外链...';
+        if (submitBtn) submitBtn.textContent = I18N.tr('正在生成外链...', 'Creating link...');
         const res = await apiFetch('/api/local/remote/share-links', {
           method: 'POST',
           body: {
@@ -6641,7 +7004,7 @@
               startIndex: 0,
               totalCount: totalFiles,
               onProgress: (idx, total) => {
-                if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+                if (submitBtn) submitBtn.textContent = I18N.tf('上传产物中 ({idx}/{total})...', 'Uploading artifacts ({idx}/{total})...', { idx, total });
               },
             });
             uploadedCount += localRes.uploaded.length;
@@ -6656,7 +7019,7 @@
               startIndex: localEntries.length,
               totalCount: totalFiles,
               onProgress: (idx, total) => {
-                if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+                if (submitBtn) submitBtn.textContent = I18N.tf('上传产物中 ({idx}/{total})...', 'Uploading artifacts ({idx}/{total})...', { idx, total });
               },
             });
             uploadedCount += upRes.uploaded.length;
@@ -6665,11 +7028,11 @@
         }
 
         if (uploadErrors.length > 0) {
-          showToast(`只读外链已生成，已跳转至「只读外链」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+          showToast(I18N.tf('只读外链已生成，已跳转至「只读外链」，但部分产物上传失败: {msg}', 'Link created (navigated to Links), but some artifacts failed to upload: {msg}', { msg: uploadErrors[0].error.message }), 'error');
         } else if (uploadedCount > 0) {
-          showToast(`只读外链已生成（附带 ${uploadedCount} 个产物），已跳转至「只读外链」`, 'success');
+          showToast(I18N.tf('只读外链已生成（附带 {n} 个产物），已跳转至「只读外链」', 'Read-only link created with {n} artifact(s); navigated to Links', { n: uploadedCount }), 'success');
         } else {
-          showToast('只读分享外链已生成，已跳转至「只读外链」', 'success');
+          showToast(I18N.tr('只读分享外链已生成，已跳转至「只读外链」', 'Read-only link created; navigated to Links'), 'success');
         }
         await navigateAfterShareCreated({
           subTab: 'links',
@@ -6681,7 +7044,7 @@
       // Team MCP Relay mode
       const userIds = Array.from(state.shareModal.selectedUserIds).map((v) => Number(v) || v);
       const deptIds = Array.from(state.shareModal.selectedDeptIds).map((v) => Number(v) || v);
-      if (submitBtn) submitBtn.textContent = '正在创建接力...';
+      if (submitBtn) submitBtn.textContent = I18N.tr('正在创建接力...', 'Creating relay...');
       const body = {
         session_id: state.shareModal.sessionId,
         session_ids: state.shareModal.sessionIds,
@@ -6717,7 +7080,7 @@
             startIndex: 0,
             totalCount: totalFiles,
             onProgress: (idx, total) => {
-              if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              if (submitBtn) submitBtn.textContent = I18N.tf('上传产物中 ({idx}/{total})...', 'Uploading artifacts ({idx}/{total})...', { idx, total });
             },
           });
           uploadedCount += localRes.uploaded.length;
@@ -6732,7 +7095,7 @@
             startIndex: localEntries.length,
             totalCount: totalFiles,
             onProgress: (idx, total) => {
-              if (submitBtn) submitBtn.textContent = `上传产物中 (${idx}/${total})...`;
+              if (submitBtn) submitBtn.textContent = I18N.tf('上传产物中 ({idx}/{total})...', 'Uploading artifacts ({idx}/{total})...', { idx, total });
             },
           });
           uploadedCount += upRes.uploaded.length;
@@ -6741,11 +7104,11 @@
       }
 
       if (uploadErrors.length > 0) {
-        showToast(`接力已创建，已跳转至「我发起的」，但部分产物上传失败: ${uploadErrors[0].error.message}`, 'error');
+        showToast(I18N.tf('接力已创建，已跳转至「我发起的」，但部分产物上传失败: {msg}', 'Relay created (navigated to Sent), but some artifacts failed to upload: {msg}', { msg: uploadErrors[0].error.message }), 'error');
       } else if (uploadedCount > 0) {
-        showToast(`团队接力已创建（附带 ${uploadedCount} 个交付产物），已跳转至「我发起的」`, 'success');
+        showToast(I18N.tf('团队接力已创建（附带 {n} 个交付产物），已跳转至「我发起的」', 'Team relay created with {n} artifact(s); navigated to Sent', { n: uploadedCount }), 'success');
       } else {
-        showToast('团队接力已创建，已跳转至「我发起的」，可直接点击「复制提示词」', 'success');
+        showToast(I18N.tr('团队接力已创建，已跳转至「我发起的」，可直接点击「复制提示词」', 'Team relay created; navigated to Sent — click "Copy Prompt" to hand off'), 'success');
       }
       await navigateAfterShareCreated({
         subTab: 'sent',
@@ -6753,7 +7116,7 @@
         stageVal,
       });
     } catch (err) {
-      showToast(`${mode === 'link' ? '生成外链失败' : '发起接力失败'}: ${err.message}`, 'error');
+      showToast(`${mode === 'link' ? I18N.tr('生成外链失败', 'Failed to create link') : I18N.tr('发起接力失败', 'Failed to create relay')}: ${err.message}`, 'error');
     } finally {
       state.shareModal.submitting = false;
       if (submitBtn) {
@@ -6791,7 +7154,7 @@
         : [];
     const projectKey = opts.projectKey || parentShare?.project_key || '';
     const projectName = opts.projectName || parentShare?.project_name || '';
-    const title = opts.title || (parentShare?.title ? `接力：${parentShare.title}` : '');
+    const title = opts.title || (parentShare?.title ? I18N.tf('接力：{title}', 'Relay: {title}', { title: parentShare.title }) : '');
     const workspacePath = opts.workspacePath || '';
     const filesTouched = Array.isArray(opts.filesTouched) ? opts.filesTouched.filter(Boolean) : [];
     const upstreamCfg = {
@@ -6858,10 +7221,10 @@
     const banner = qs('share-relay-upstream-banner');
     if (banner) {
       if (parentShare) {
-        const upStage = stageLabel(parentShare.stage, parentShare.stage_label);
+        const upStage = getStageLabel(parentShare.stage, parentShare.stage_label);
         banner.innerHTML = `
-          <div class="relay-upstream-title">下游协作接力 · 上游节点：${escapeHtml(parentShare.title || parentShare.id)}</div>
-          <div>发起人：<strong>${escapeHtml(parentShare.shared_by_name || '-')}</strong> · 上游阶段：<span class="badge badge-primary">${escapeHtml(upStage)}</span></div>
+          <div class="relay-upstream-title">${escapeHtml(I18N.tf('下游协作接力 · 上游节点：{node}', 'Downstream Relay · Upstream: {node}', { node: parentShare.title || parentShare.id }))}</div>
+          <div>${escapeHtml(I18N.tr('发起人：', 'Sender: '))}<strong>${escapeHtml(parentShare.shared_by_name || '-')}</strong> · ${escapeHtml(I18N.tr('上游阶段：', 'Upstream Stage: '))}<span class="badge badge-primary">${escapeHtml(upStage)}</span></div>
         `;
         banner.classList.remove('is-hidden');
       } else {
@@ -6870,14 +7233,17 @@
       }
     }
 
-    qs('share-modal-title').textContent = parentShare ? '继续接力' : '发起接力';
+    qs('share-modal-title').textContent = parentShare
+      ? I18N.tr('继续接力', 'Continue Relay')
+      : I18N.tr('发起接力', 'New Relay');
+    const modalProjDisplay = I18N.translateProjectName(projectName || projectKey) || I18N.tr('所选会话', 'Selected Sessions');
     qs('share-modal-subtitle').textContent = pickerMode
-      ? '从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）'
+      ? I18N.tr('从本地或云端按项目勾选要接力的会话（支持多选或整项目接力）', 'Pick local or cloud sessions by project (supports multi-select or whole-project relay)')
       : parentShare
-        ? `下游接力 · 上游：${parentShare.title || parentShare.id}`
+        ? I18N.tf('下游接力 · 上游：{node}', 'Downstream Relay · Upstream: {node}', { node: parentShare.title || parentShare.id })
         : shareScope === 'project' || sessionIds.length > 1
-          ? `项目打包 · ${projectName || projectKey || '所选会话'}（${sessionIds.length} 个会话）`
-          : `会话：${title || primaryId}`;
+          ? I18N.tf('项目打包 · {proj}（{n} 个会话）', 'Project Bundle · {proj} ({n} sessions)', { proj: modalProjDisplay, n: sessionIds.length })
+          : I18N.tf('会话：{title}', 'Session: {title}', { title: title || primaryId });
 
     if (qs('share-session-picker-search')) qs('share-session-picker-search').value = '';
     if (qs('share-recipient-filter')) qs('share-recipient-filter').value = '';
@@ -6914,7 +7280,7 @@
     if (pickerMode) {
       tasks.push(loadSharePickerSessions());
       const linksBox = qs('share-existing-links-list');
-      if (linksBox) linksBox.innerHTML = '<span class="muted-meta">请先选择一个会话查看有效外链。</span>';
+      if (linksBox) linksBox.innerHTML = `<span class="muted-meta">${escapeHtml(I18N.tr('请先选择一个会话查看有效外链。', 'Select a session first to view active links.'))}</span>`;
     } else {
       tasks.push(loadExistingSessionLinks(primaryId, sessionIds));
     }
@@ -6936,7 +7302,7 @@
       !state.shareModal.sessionId &&
       (!state.shareModal.sessionIds || state.shareModal.sessionIds.length === 0)
     ) {
-      showToast('请先选择要接力的项目或会话', 'error');
+      showToast(I18N.tr('请先选择要接力的项目或会话', 'Please select a project or session first'), 'error');
       return false;
     }
     const pickedList = state.shareModal.pickerMode ? getPickedShareSessions() : [];
@@ -6946,13 +7312,15 @@
     if (toSync.length === 0) return true;
 
     if (!isAccountLoggedIn()) {
-      showToast('请先登录团队账号后再同步并接力', 'error');
+      showToast(I18N.tr('请先登录团队账号后再同步并接力', 'Please sign in to sync and start a relay'), 'error');
       return false;
     }
     if (btnEl) {
-      btnEl.textContent = toSync.length > 1 ? `正在自动同步 ${toSync.length} 个会话...` : '正在自动同步会话...';
+      btnEl.textContent = toSync.length > 1
+        ? I18N.tf('正在自动同步 {n} 个会话...', 'Syncing {n} sessions...', { n: toSync.length })
+        : I18N.tr('正在自动同步会话...', 'Syncing session...');
     }
-    showToast(`正在自动同步 ${toSync.length} 个会话到云端...`, 'info');
+    showToast(I18N.tf('正在自动同步 {n} 个会话到云端...', 'Auto-syncing {n} session(s) to cloud...', { n: toSync.length }), 'info');
     const syncRes = await apiFetch('/api/local/sync/run', {
       method: 'POST',
       body: {
@@ -6961,7 +7329,7 @@
       },
     });
     if (syncRes.flush_error) {
-      showToast(`自动同步失败: ${syncRes.flush_error}`, 'error');
+      showToast(I18N.tf('自动同步失败: {msg}', 'Auto sync failed: {msg}', { msg: syncRes.flush_error }), 'error');
       return false;
     }
     toSync.forEach((s) => {
@@ -6978,7 +7346,7 @@
 
   async function loadExistingSessionLinks(sessionId, sessionIds = null) {
     const box = qs('share-existing-links-list');
-    box.innerHTML = '<span class="muted-meta">加载中...</span>';
+    box.innerHTML = `<span class="muted-meta">${escapeHtml(I18N.tr('加载中...', 'Loading...'))}</span>`;
     try {
       const ids = Array.isArray(sessionIds) && sessionIds.length > 0 ? sessionIds : sessionId ? [sessionId] : [];
       const query = ids.length > 1 ? '/api/local/remote/share-links' : `/api/local/remote/share-links?session_id=${encodeURIComponent(sessionId || '')}`;
@@ -6996,7 +7364,7 @@
         return Array.isArray(l.session_ids) && l.session_ids.some((sid) => idSet.has(sid));
       });
       if (active.length === 0) {
-        box.innerHTML = '<span class="muted-meta">暂未创建有效只读外链。</span>';
+        box.innerHTML = `<span class="muted-meta">${escapeHtml(I18N.tr('暂未创建有效只读外链。', 'No active read-only links yet.'))}</span>`;
         return;
       }
       box.innerHTML = active
@@ -7005,26 +7373,26 @@
         <div class="mini-link-row">
           <div class="row-gap" style="min-width:0;">
             <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px;">${escapeHtml(l.share_url || l.id)}</span>
-            ${Number(l.artifact_count || 0) > 0 ? `<span class="badge badge-amber">产物 ${Number(l.artifact_count)}</span>` : ''}
+            ${Number(l.artifact_count || 0) > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', 'Artifacts {n}', { n: Number(l.artifact_count) }))}</span>` : ''}
           </div>
           <div class="row-gap">
-            <button type="button" class="btn btn-secondary btn-xs" data-modal-copy-url="${escapeHtml(l.share_url || '')}">复制</button>
-            <button type="button" class="btn btn-danger-outline btn-xs" data-modal-revoke-link="${escapeHtml(l.id)}">撤销</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-modal-copy-url="${escapeHtml(l.share_url || '')}">${escapeHtml(I18N.tr('复制', 'Copy'))}</button>
+            <button type="button" class="btn btn-danger-outline btn-xs" data-modal-revoke-link="${escapeHtml(l.id)}">${escapeHtml(I18N.tr('撤销', 'Revoke'))}</button>
           </div>
         </div>
       `
         )
         .join('');
     } catch (err) {
-      box.innerHTML = `<span class="muted-meta">加载外链失败: ${escapeHtml(err.message)}</span>`;
+      box.innerHTML = `<span class="muted-meta">${escapeHtml(I18N.tf('加载外链失败: {msg}', 'Failed to load links: {msg}', { msg: err.message }))}</span>`;
     }
   }
 
   function openConfirmModal({
-    title = '确认操作',
+    title = I18N.tr('确认操作', 'Confirm Action'),
     desc = '',
     warning = '',
-    confirmText = '确认',
+    confirmText = I18N.tr('确认', 'Confirm'),
     confirmDanger = true,
     onConfirm = null,
   } = {}) {
@@ -7077,8 +7445,8 @@
     state.deleteModal.sessionIds = sessionIds;
     qs('delete-modal-desc').textContent =
       sessionIds.length === 1
-        ? `确定要永久删除云端会话 ${sessionIds[0]} 吗？`
-        : `确定要批量永久删除选中的 ${sessionIds.length} 个云端会话吗？`;
+        ? I18N.tf('确定要永久删除云端会话 {id} 吗？', 'Permanently delete cloud session {id}?', { id: sessionIds[0] })
+        : I18N.tf('确定要批量永久删除选中的 {n} 个云端会话吗？', 'Permanently delete the {n} selected cloud session(s)?', { n: sessionIds.length });
     const backdrop = qs('delete-modal-backdrop');
     if (backdrop) {
       backdrop.classList.remove('is-hidden');
@@ -7117,10 +7485,10 @@
       });
       ids.forEach((id) => state.sessions.selectedUids.delete(`remote:${id}`));
       closeDeleteModal();
-      showToast(`已删除 ${ids.length} 个云端会话`, 'success');
+      showToast(I18N.tf('已删除 {n} 个云端会话', 'Deleted {n} cloud session(s)', { n: ids.length }), 'success');
       loadUnifiedSessions();
     } catch (err) {
-      showToast(`删除失败: ${err.message}`, 'error');
+      showToast(I18N.tf('删除失败: {msg}', 'Delete failed: {msg}', { msg: err.message }), 'error');
     } finally {
       btn.disabled = false;
     }
@@ -7149,12 +7517,12 @@
 
     const rules = Array.isArray(policy.project_rules) ? policy.project_rules : [];
     const rulesCountBadge = qs('priv-rules-count-badge');
-    if (rulesCountBadge) rulesCountBadge.textContent = `${rules.length} 条规则`;
+    if (rulesCountBadge) rulesCountBadge.textContent = I18N.tf('{n} 条规则', '{n} rules', { n: rules.length });
     const termsCountBadge = qs('priv-terms-count-badge');
-    if (termsCountBadge) termsCountBadge.textContent = `${terms.length} 条敏感词`;
+    if (termsCountBadge) termsCountBadge.textContent = I18N.tf('{n} 条敏感词', '{n} terms', { n: terms.length });
     const wrap = qs('priv-rules-list');
     if (rules.length === 0) {
-      wrap.innerHTML = '<div class="empty-state">尚未配置任何项目目录规则。</div>';
+      wrap.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('尚未配置任何项目目录规则。', 'No project directory rules configured yet.'))}</div>`;
       return;
     }
 
@@ -7162,11 +7530,11 @@
       <table class="rules-table">
         <thead>
           <tr>
-            <th>项目名称</th>
-            <th>目录路径 / Project Key</th>
-            <th>当前策略</th>
-            <th>更新时间</th>
-            <th>操作</th>
+            <th>${escapeHtml(I18N.tr('项目名称', 'Project Name'))}</th>
+            <th>${escapeHtml(I18N.tr('目录路径 / Project Key', 'Directory Path / Project Key'))}</th>
+            <th>${escapeHtml(I18N.tr('当前策略', 'Policy'))}</th>
+            <th>${escapeHtml(I18N.tr('更新时间', 'Updated'))}</th>
+            <th>${escapeHtml(I18N.tr('操作', 'Action'))}</th>
           </tr>
         </thead>
         <tbody>
@@ -7174,21 +7542,21 @@
             .map((r) => {
               const safePath = escapeHtml(r.path || '');
               const safeKey = escapeHtml(r.project_key || '');
-              const safeName = escapeHtml(r.project_name || r.project_key || '-');
+              const safeName = escapeHtml(I18N.translateProjectName(r.project_name || r.project_key) || '-');
               return `
                 <tr>
                   <td><strong>${safeName}</strong></td>
                   <td class="mono">${safePath || safeKey || '-'}</td>
                   <td>
                     <select class="input input-sm priv-rule-inline-select" data-path="${safePath}" data-key="${safeKey}" data-name="${safeName}">
-                      <option value="allow" ${r.decision === 'allow' ? 'selected' : ''}>允许自动同步</option>
-                      <option value="ask" ${r.decision === 'ask' ? 'selected' : ''}>每次询问</option>
-                      <option value="deny" ${r.decision === 'deny' ? 'selected' : ''}>一律忽略</option>
+                      <option value="allow" ${r.decision === 'allow' ? 'selected' : ''}>${escapeHtml(I18N.tr('允许自动同步', 'Allow Auto Sync'))}</option>
+                      <option value="ask" ${r.decision === 'ask' ? 'selected' : ''}>${escapeHtml(I18N.tr('每次询问', 'Always Ask'))}</option>
+                      <option value="deny" ${r.decision === 'deny' ? 'selected' : ''}>${escapeHtml(I18N.tr('一律忽略', 'Always Ignore'))}</option>
                     </select>
                   </td>
                   <td class="muted-meta">${formatTime(r.updated_at)}</td>
                   <td>
-                    <button type="button" class="btn btn-danger-outline btn-xs" data-del-rule-path="${safePath}" data-del-rule-key="${safeKey}">删除</button>
+                    <button type="button" class="btn btn-danger-outline btn-xs" data-del-rule-path="${safePath}" data-del-rule-key="${safeKey}">${escapeHtml(I18N.tr('删除', 'Delete'))}</button>
                   </td>
                 </tr>
               `;
@@ -7229,8 +7597,12 @@
       textEl.textContent = '';
       return;
     }
-    const names = pending.map((item) => agentLabel(item.target)).join('、');
-    textEl.textContent = `检测到 ${pending.length} 款已安装的本地 AI 工具尚未连接：${names}`;
+    const sep = I18N.getLang() === 'en' ? ', ' : '、';
+    const names = pending.map((item) => agentLabel(item.target)).join(sep);
+    textEl.textContent = I18N.tf('检测到 {n} 款已安装的本地 AI 工具尚未连接：{names}', 'Detected {n} installed local AI tool(s) not yet connected: {names}', {
+      n: pending.length,
+      names,
+    });
     banner.classList.remove('is-hidden');
   }
 
@@ -7251,11 +7623,19 @@
     }
     if (loggedIn && pendingBanner) pendingBanner.classList.add('is-hidden');
 
-    const osMap = { darwin: 'macOS (菜单栏常驻)', windows: 'Windows (系统托盘常驻)', linux: 'Linux (后台/浏览器模式)' };
+    const osMap = {
+      darwin: I18N.tr('macOS (菜单栏常驻)', 'macOS (Menu Bar)'),
+      windows: I18N.tr('Windows (系统托盘常驻)', 'Windows (System Tray)'),
+      linux: I18N.tr('Linux (后台/浏览器模式)', 'Linux (Daemon / Web UI)'),
+    };
     qs('set-os-label').textContent = osMap[st.os] || st.os || '-';
     qs('set-autostart-toggle').checked = Boolean(st.autostart ?? state.policy?.auto_start ?? true);
     if (qs('set-notifications-toggle')) {
       qs('set-notifications-toggle').checked = state.policy?.notifications_enabled !== false;
+    }
+    const langSel = qs('set-language-select');
+    if (langSel) {
+      langSel.value = I18N.getPref();
     }
     renderSettingsUpdateCard();
 
@@ -7263,7 +7643,7 @@
     renderNewAgentsBanner(targets);
     const listEl = qs('set-hooks-list');
     if (targets.length === 0) {
-      listEl.innerHTML = '<div class="empty-state">暂未获取到 AI 工具检测信息。</div>';
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('暂未获取到 AI 工具检测信息。', 'No AI tool detection details available yet.'))}</div>`;
     } else {
       listEl.innerHTML = targets
         .map((item) => {
@@ -7271,10 +7651,10 @@
           const installed = Boolean(item.installed);
           const detected = Boolean(item.detected || installed);
           const statusBadge = installed
-            ? '<span class="badge badge-success">已连接</span>'
+            ? `<span class="badge badge-success">${escapeHtml(I18N.tr('已连接', 'Connected'))}</span>`
             : detected
-              ? '<span class="badge badge-primary">已检测到 · 未连接</span>'
-              : '<span class="badge badge-muted">未检测到应用</span>';
+              ? `<span class="badge badge-primary">${escapeHtml(I18N.tr('已检测到 · 未连接', 'Detected · Not Connected'))}</span>`
+              : `<span class="badge badge-muted">${escapeHtml(I18N.tr('未检测到应用', 'App Not Detected'))}</span>`;
           const cfgText = Array.isArray(item.config_paths) && item.config_paths.length > 1
             ? item.config_paths.join(' ; ')
             : item.config_path || '-';
@@ -7285,28 +7665,28 @@
                   ${agentBadgeHtml(item.target)}
                   ${item.variant ? `<span class="chip-muted" style="font-size:11px;padding:2px 7px;border-radius:999px;">${escapeHtml(item.variant)}</span>` : ''}
                   ${statusBadge}
-                  ${item.is_custom ? '<span class="badge badge-warn">自定义位置</span>' : ''}
-                  ${item.warning ? '<span class="badge badge-danger">连接异常</span>' : ''}
+                  ${item.is_custom ? `<span class="badge badge-warn">${escapeHtml(I18N.tr('自定义位置', 'Custom Path'))}</span>` : ''}
+                  ${item.warning ? `<span class="badge badge-danger">${escapeHtml(I18N.tr('连接异常', 'Connection Issue'))}</span>` : ''}
                 </div>
-                <label class="ui-switch" aria-label="切换 ${escapeHtml(agentLabel(item.target))} 连接">
+                <label class="ui-switch" aria-label="${escapeHtml(I18N.tf('切换 {name} 连接', 'Toggle {name} connection', { name: agentLabel(item.target) }))}">
                   <input type="checkbox" data-set-hook-switch="${target}" ${installed ? 'checked' : ''} />
                   <span class="ui-switch-slider"></span>
                 </label>
               </div>
               <div class="hook-card-paths">
                 <div class="hook-card-path-row">
-                  <span class="hook-card-path-label">应用</span>
-                  <span class="mono" style="word-break:break-all;">${escapeHtml(item.app_path || '未检测到安装路径')}</span>
+                  <span class="hook-card-path-label">${escapeHtml(I18N.tr('应用', 'App'))}</span>
+                  <span class="mono" style="word-break:break-all;">${escapeHtml(item.app_path || I18N.tr('未检测到安装路径', 'Install path not detected'))}</span>
                 </div>
                 <div class="hook-card-path-row">
-                  <span class="hook-card-path-label">配置</span>
+                  <span class="hook-card-path-label">${escapeHtml(I18N.tr('配置', 'Config'))}</span>
                   <span class="mono" style="word-break:break-all;">${escapeHtml(cfgText)}</span>
                 </div>
               </div>
               ${item.warning ? `<div class="muted-meta" style="color: var(--amber); font-weight: 500;">${escapeHtml(item.warning)}</div>` : ''}
               <div class="hook-card-actions">
-                <button type="button" class="btn btn-ghost btn-xs" data-config-agent-path="${target}">${detected ? '修改位置' : '指定位置'}</button>
-                ${item.is_custom ? `<button type="button" class="btn btn-ghost btn-xs" data-reset-agent-path="${target}">恢复默认</button>` : ''}
+                <button type="button" class="btn btn-ghost btn-xs" data-config-agent-path="${target}">${escapeHtml(detected ? I18N.tr('修改位置', 'Change Path') : I18N.tr('指定位置', 'Set Path'))}</button>
+                ${item.is_custom ? `<button type="button" class="btn btn-ghost btn-xs" data-reset-agent-path="${target}">${escapeHtml(I18N.tr('恢复默认', 'Reset Default'))}</button>` : ''}
               </div>
             </div>
           `;
@@ -7393,10 +7773,15 @@
         openOnboardingModal();
       }
     });
+    document.querySelectorAll('[data-lang-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        I18N.toggleLang({ persistRemote: true });
+      });
+    });
 
     qs('paused-resume-btn')?.addEventListener('click', async () => {
       await apiFetch('/api/local/policy/resume', { method: 'POST', body: {} });
-      showToast('已恢复实时同步', 'success');
+      showToast(I18N.tr('已恢复实时同步', 'Real-time sync resumed'), 'success');
       refreshStatusAndPending();
     });
 
@@ -7448,58 +7833,61 @@
           method: 'PUT',
           body: { ...(state.policy || {}), upload_mode: mode },
         });
-        showToast('上传模式已更新', 'success');
+        showToast(I18N.tr('上传模式已更新', 'Upload mode updated'), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`更新模式失败: ${err.message}`, 'error');
+        showToast(I18N.tf('更新模式失败: {msg}', 'Failed to update mode: {msg}', { msg: err.message }), 'error');
       }
     });
 
     qs('ov-pause-btn')?.addEventListener('click', async () => {
       try {
         await apiFetch('/api/local/policy/pause', { method: 'POST', body: { minutes: 60 } });
-        showToast('已暂停自动同步 1 小时', 'success');
+        showToast(I18N.tr('已暂停自动同步 1 小时', 'Auto sync paused for 1 hour'), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`操作失败: ${err.message}`, 'error');
+        showToast(I18N.tf('操作失败: {msg}', 'Action failed: {msg}', { msg: err.message }), 'error');
       }
     });
 
     qs('ov-resume-btn')?.addEventListener('click', async () => {
       try {
         await apiFetch('/api/local/policy/resume', { method: 'POST', body: {} });
-        showToast('已恢复实时同步', 'success');
+        showToast(I18N.tr('已恢复实时同步', 'Real-time sync resumed'), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`操作失败: ${err.message}`, 'error');
+        showToast(I18N.tf('操作失败: {msg}', 'Action failed: {msg}', { msg: err.message }), 'error');
       }
     });
 
     qs('ov-flush-btn')?.addEventListener('click', async () => {
       try {
         const res = await apiFetch('/api/local/queue/flush', { method: 'POST', body: {} });
-        showToast(`队列上传完成（成功 ${Number(res.flushed || 0)} 条）`, 'success');
+        showToast(I18N.tf('队列上传完成（成功 {n} 条）', 'Queue flushed ({n} uploaded)', { n: Number(res.flushed || 0) }), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`上传队列失败: ${err.message}`, 'error');
+        showToast(I18N.tf('上传队列失败: {msg}', 'Queue upload failed: {msg}', { msg: err.message }), 'error');
       }
     });
 
     qs('ov-clear-queue-btn')?.addEventListener('click', () => {
       const qCount = Number(state.status?.queue_count || 0);
       if (qCount <= 0) {
-        showToast('当前本地上传队列为空', 'info');
+        showToast(I18N.tr('当前本地上传队列为空', 'Local upload queue is empty'), 'info');
         return;
       }
       openConfirmModal({
-        title: '确认清空本地上传队列',
-        desc: `确定要清空本地待发送队列中的 ${qCount} 条事件吗？`,
-        warning: '清空后这些尚未上传的事件将被永久移除，如需同步需后续通过历史扫描重新上传。',
-        confirmText: '确认清空',
+        title: I18N.tr('确认清空本地上传队列', 'Clear Local Upload Queue'),
+        desc: I18N.tf('确定要清空本地待发送队列中的 {n} 条事件吗？', 'Clear {n} pending event(s) from the local queue?', { n: qCount }),
+        warning: I18N.tr(
+          '清空后这些尚未上传的事件将被永久移除，如需同步需后续通过历史扫描重新上传。',
+          'Cleared events will be permanently removed from the pending queue. Use Scan History to re-upload them later if needed.'
+        ),
+        confirmText: I18N.tr('确认清空', 'Clear Queue'),
         confirmDanger: true,
         onConfirm: async () => {
           await apiFetch('/api/local/queue/clear', { method: 'POST', body: {} });
-          showToast('已清空本地上传队列', 'success');
+          showToast(I18N.tr('已清空本地上传队列', 'Local upload queue cleared'), 'success');
           refreshStatusAndPending();
         },
       });
@@ -7529,10 +7917,10 @@
           method: 'POST',
           body: { session_key: key, allow_session: allowSession, project_decision: projectDecision },
         });
-        showToast('待确认会话已处理', 'success');
+        showToast(I18N.tr('待确认会话已处理', 'Pending session resolved'), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`处理失败: ${err.message}`, 'error');
+        showToast(I18N.tf('处理失败: {msg}', 'Resolve failed: {msg}', { msg: err.message }), 'error');
       }
     });
 
@@ -7559,7 +7947,7 @@
     qs('relay-refresh-btn')?.addEventListener('click', () => loadRelayTab());
     qs('relay-new-btn')?.addEventListener('click', () => {
       if (!isAccountLoggedIn()) {
-        showToast('请先登录团队账号后再发起接力', 'error');
+        showToast(I18N.tr('请先登录团队账号后再发起接力', 'Please sign in first to start a relay'), 'error');
         return;
       }
       openShareModal({});
@@ -7580,7 +7968,7 @@
       const copyMcpBtn = ev.target.closest('[data-relay-copy-mcp]');
       if (copyMcpBtn) {
         const sh = (state.relay.receivedShares || []).find((x) => x.id === copyMcpBtn.dataset.relayCopyMcp);
-        if (sh?.mcp_prompt) copyToClipboard(sh.mcp_prompt, '已复制 MCP 接力提示词');
+        if (sh?.mcp_prompt) copyToClipboard(sh.mcp_prompt, I18N.tr('已复制 MCP 接力提示词', 'MCP relay prompt copied'));
         return;
       }
       const nextBtn = ev.target.closest('[data-relay-next]');
@@ -7607,7 +7995,7 @@
       const copySentBtn = ev.target.closest('[data-relay-copy-sent-mcp]');
       if (copySentBtn) {
         const sh = (state.relay.sentShares || []).find((x) => x.id === copySentBtn.dataset.relayCopySentMcp);
-        if (sh?.mcp_prompt) copyToClipboard(sh.mcp_prompt, '已复制 MCP 接力提示词');
+        if (sh?.mcp_prompt) copyToClipboard(sh.mcp_prompt, I18N.tr('已复制 MCP 接力提示词', 'MCP relay prompt copied'));
         return;
       }
       const detBtn = ev.target.closest('[data-relay-detail]');
@@ -7620,16 +8008,19 @@
         const shareId = revShareBtn.dataset.relayRevokeShare;
         const sh = (state.relay.sentShares || []).find((x) => x.id === shareId);
         openConfirmModal({
-          title: '确认撤销团队接力',
-          desc: `确定要撤销「${sh?.title || shareId}」吗？`,
-          warning: '撤销后，接收方同事将无法再通过接力列表或 MCP 工具读取该次协作上下文。',
-          confirmText: '确认撤销',
+          title: I18N.tr('确认撤销团队接力', 'Revoke Team Relay'),
+          desc: I18N.tf('确定要撤销「{title}」吗？', 'Revoke "{title}"?', { title: sh?.title || shareId }),
+          warning: I18N.tr(
+            '撤销后，接收方同事将无法再通过接力列表或 MCP 工具读取该次协作上下文。',
+            'Once revoked, recipients will no longer be able to read this relay via the Relay Inbox or MCP tools.'
+          ),
+          confirmText: I18N.tr('确认撤销', 'Revoke'),
           confirmDanger: true,
           onConfirm: async () => {
             await apiFetch(`/api/local/remote/shares?share_id=${encodeURIComponent(shareId)}`, {
               method: 'DELETE',
             });
-            showToast('已撤销协作分享', 'success');
+            showToast(I18N.tr('已撤销协作分享', 'Relay revoked'), 'success');
             await loadRelayTab();
           },
         });
@@ -7637,7 +8028,7 @@
       }
       const copyLinkBtn = ev.target.closest('[data-relay-copy-link]');
       if (copyLinkBtn) {
-        copyToClipboard(copyLinkBtn.dataset.relayCopyLink, '已复制只读分享链接');
+        copyToClipboard(copyLinkBtn.dataset.relayCopyLink, I18N.tr('已复制只读分享链接', 'Read-only share link copied'));
         return;
       }
       const revLinkBtn = ev.target.closest('[data-relay-revoke-link]');
@@ -7645,16 +8036,19 @@
         const linkId = revLinkBtn.dataset.relayRevokeLink;
         const lnk = (state.relay.shareLinks || []).find((x) => x.id === linkId);
         openConfirmModal({
-          title: '确认撤销只读外链',
-          desc: `确定要撤销外链「${lnk?.title || linkId}」吗？`,
-          warning: '撤销后该只读分享链接将立即失效，外部访问者无法继续打开查看。',
-          confirmText: '确认撤销',
+          title: I18N.tr('确认撤销只读外链', 'Revoke Read-Only Link'),
+          desc: I18N.tf('确定要撤销外链「{title}」吗？', 'Revoke link "{title}"?', { title: lnk?.title || linkId }),
+          warning: I18N.tr(
+            '撤销后该只读分享链接将立即失效，外部访问者无法继续打开查看。',
+            'Once revoked, this link expires immediately and external viewers will no longer have access.'
+          ),
+          confirmText: I18N.tr('确认撤销', 'Revoke'),
           confirmDanger: true,
           onConfirm: async () => {
             await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(linkId)}`, {
               method: 'DELETE',
             });
-            showToast('已撤销只读外链', 'success');
+            showToast(I18N.tr('已撤销只读外链', 'Read-only link revoked'), 'success');
             await loadRelayTab();
           },
         });
@@ -7759,7 +8153,7 @@
       if (!Array.isArray(list) || list.length === 0) return;
       const agentId = node?.agentId || '';
       const projectKey = node?.projectKey || '';
-      const projectName = node?.projectName || projectKey || '项目会话';
+      const projectName = node?.projectName || projectKey || I18N.tr('项目会话', 'Project Sessions');
       await ensureSessionsSyncedAndRelay(
         list,
         {
@@ -7768,7 +8162,11 @@
           projectName,
           agentTypes: agentId ? [agentId] : [],
           workspacePath: node?.workspacePath || '',
-          title: `${projectName}（${agentLabel(agentId)} · ${list.length} 个会话）`,
+          title: I18N.tf('{proj}（{agent} · {n} 个会话）', '{proj} ({agent} · {n} sessions)', {
+            proj: I18N.translateProjectName(projectName),
+            agent: agentLabel(agentId),
+            n: list.length,
+          }),
         },
         btn
       );
@@ -7944,14 +8342,14 @@
       state.shareModal.noteEditedByUser = true;
       const tplBtn = qs('share-apply-stage-template-btn');
       if (tplBtn) {
-        const stageName = STAGE_LABELS[state.shareModal.stage] || '当前阶段';
-        tplBtn.textContent = `应用「${stageName}」预设模板`;
+        const stageName = getStageLabel(state.shareModal.stage) || I18N.tr('当前阶段', 'Current Stage');
+        tplBtn.textContent = I18N.tf('应用「{stage}」预设模板', 'Apply "{stage}" Template', { stage: stageName });
       }
     });
     qs('share-apply-stage-template-btn')?.addEventListener('click', () => {
       const stageVal = state.shareModal.stage || qs('share-relay-stage')?.value || 'general';
       setShareModalStage(stageVal, { forceTemplate: true });
-      showToast('已重置为当前阶段预设描述', 'info');
+      showToast(I18N.tr('已重置为当前阶段预设描述', 'Reset to stage template'), 'info');
     });
     qs('share-relay-stage-pills')?.addEventListener('click', (ev) => {
       const pill = ev.target.closest('[data-stage]');
@@ -8041,18 +8439,18 @@
         if (rawTargets.length === 0) return;
         const origText = connectBtn.textContent;
         connectBtn.disabled = true;
-        connectBtn.textContent = '连接中...';
+        connectBtn.textContent = I18N.tr('连接中...', 'Connecting...');
         try {
           await apiFetch('/api/local/hooks/install', {
             method: 'POST',
             body: { targets: rawTargets },
           });
-          showToast(`已成功连接 ${rawTargets.length} 款本地 AI 工具`, 'success');
+          showToast(I18N.tf('已成功连接 {n} 款本地 AI 工具', 'Connected {n} local AI tool(s)', { n: rawTargets.length }), 'success');
           await Promise.all([refreshStatusAndPending(), loadAssistantStatus(false)]);
           onAgentConnectionsChanged();
           renderShareAnalyzeCard();
         } catch (err) {
-          showToast(`连接本地工具失败: ${err.message}`, 'error');
+          showToast(I18N.tf('连接本地工具失败: {msg}', 'Failed to connect tool: {msg}', { msg: err.message }), 'error');
         } finally {
           connectBtn.disabled = false;
           connectBtn.textContent = origText;
@@ -8092,15 +8490,15 @@
       if (recheckBtn) {
         const origText = recheckBtn.textContent;
         recheckBtn.disabled = true;
-        recheckBtn.textContent = '检测中...';
+        recheckBtn.textContent = I18N.tr('检测中...', 'Checking...');
         try {
           await Promise.all([loadStatus(), loadAssistantStatus(false)]);
           renderShareAnalyzeCard();
           const info = getRelayAgentReadiness();
           if (info.readiness === 'ready') {
-            showToast(`已检测到本地 Agent：${info.selectedEngine?.name || '可用'}`, 'success');
+            showToast(I18N.tf('已检测到本地 Agent：{name}', 'Detected local agent: {name}', { name: info.selectedEngine?.name || I18N.tr('可用', 'Ready') }), 'success');
           } else {
-            showToast('已完成重新检测', 'info');
+            showToast(I18N.tr('已完成重新检测', 'Recheck complete'), 'info');
           }
         } finally {
           recheckBtn.disabled = false;
@@ -8201,21 +8599,21 @@
 
     qs('share-existing-links-list')?.addEventListener('click', (ev) => {
       const copyBtn = ev.target.closest('[data-modal-copy-url]');
-      if (copyBtn) return copyToClipboard(copyBtn.dataset.modalCopyUrl, '已复制分享链接');
+      if (copyBtn) return copyToClipboard(copyBtn.dataset.modalCopyUrl, I18N.tr('已复制分享链接', 'Share link copied'));
       const revBtn = ev.target.closest('[data-modal-revoke-link]');
       if (revBtn) {
         const linkId = revBtn.dataset.modalRevokeLink;
         openConfirmModal({
-          title: '确认撤销只读外链',
-          desc: '确定要撤销这条只读分享外链吗？',
-          warning: '撤销后该外链将立即失效，外部访问者无法继续查看。',
-          confirmText: '确认撤销',
+          title: I18N.tr('确认撤销只读外链', 'Revoke Read-Only Link'),
+          desc: I18N.tr('确定要撤销这条只读分享外链吗？', 'Revoke this read-only share link?'),
+          warning: I18N.tr('撤销后该外链将立即失效，外部访问者无法继续查看。', 'Once revoked, this link expires immediately and external viewers will no longer have access.'),
+          confirmText: I18N.tr('确认撤销', 'Revoke'),
           confirmDanger: true,
           onConfirm: async () => {
             await apiFetch(`/api/local/remote/share-links?id=${encodeURIComponent(linkId)}`, {
               method: 'DELETE',
             });
-            showToast('已撤销外链', 'success');
+            showToast(I18N.tr('已撤销外链', 'Link revoked'), 'success');
             loadExistingSessionLinks(state.shareModal.sessionId, state.shareModal.sessionIds);
             if (state.activeTab === 'relay') loadRelayTab();
           },
@@ -8243,7 +8641,7 @@
         closeConfirmModal();
       } catch (err) {
         state.confirmModal.busy = false;
-        showToast(err?.message || '操作失败', 'error');
+        showToast(err?.message || I18N.tr('操作失败', 'Action failed'), 'error');
       } finally {
         state.confirmModal.busy = false;
         if (okBtn) okBtn.disabled = false;
@@ -8263,7 +8661,7 @@
       try {
         const res = await apiFetch('/api/local/agents/pick-path', {
           method: 'POST',
-          body: { kind: 'dir', title: '选择项目文件夹' },
+          body: { kind: 'dir', title: I18N.tr('选择项目文件夹', 'Select Project Folder') },
         });
         if (res?.ok && !res?.cancelled && res?.path) {
           if (qs('priv-rule-path')) qs('priv-rule-path').value = res.path;
@@ -8273,7 +8671,7 @@
           }
         }
       } catch (err) {
-        showToast(`选择文件夹失败: ${err.message}`, 'error');
+        showToast(I18N.tf('选择文件夹失败: {msg}', 'Failed to select folder: {msg}', { msg: err.message }), 'error');
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -8292,10 +8690,10 @@
         });
         qs('priv-rule-path').value = '';
         qs('priv-rule-name').value = '';
-        showToast('项目规则已添加', 'success');
+        showToast(I18N.tr('项目规则已添加', 'Project rule added'), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`添加规则失败: ${err.message}`, 'error');
+        showToast(I18N.tf('添加规则失败: {msg}', 'Failed to add rule: {msg}', { msg: err.message }), 'error');
       }
     });
 
@@ -8312,10 +8710,10 @@
             decision: sel.value,
           },
         });
-        showToast(`已更新为「${decisionLabel(sel.value)}」`, 'success');
+        showToast(I18N.tf('已更新为「{label}」', 'Updated to "{label}"', { label: decisionLabel(sel.value) }), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`更新规则失败: ${err.message}`, 'error');
+        showToast(I18N.tf('更新规则失败: {msg}', 'Failed to update rule: {msg}', { msg: err.message }), 'error');
       }
     });
 
@@ -8325,17 +8723,19 @@
       const rulePath = btn.dataset.delRulePath;
       const ruleKey = btn.dataset.delRuleKey;
       openConfirmModal({
-        title: '确认删除项目目录规则',
-        desc: `确定要删除 ${rulePath || ruleKey || '该项目'} 的同步规则吗？`,
-        warning: '删除后该项目的新会话将恢复按默认同步策略处理。',
-        confirmText: '确认删除',
+        title: I18N.tr('确认删除项目目录规则', 'Delete Project Rule'),
+        desc: I18N.tf('确定要删除 {target} 的同步规则吗？', 'Delete the sync rule for {target}?', {
+          target: rulePath || ruleKey || I18N.tr('该项目', 'this project'),
+        }),
+        warning: I18N.tr('删除后该项目的新会话将恢复按默认同步策略处理。', 'After deletion, new sessions in this project will follow the default sync policy.'),
+        confirmText: I18N.tr('确认删除', 'Delete'),
         confirmDanger: true,
         onConfirm: async () => {
           await apiFetch('/api/local/policy/project-rule', {
             method: 'DELETE',
             body: { path: rulePath, project_key: ruleKey },
           });
-          showToast('项目规则已删除', 'success');
+          showToast(I18N.tr('项目规则已删除', 'Project rule deleted'), 'success');
           refreshStatusAndPending();
         },
       });
@@ -8350,10 +8750,10 @@
             custom_redact_terms: getDraftCustomTerms(),
           },
         });
-        showToast('脱敏词库已保存', 'success');
+        showToast(I18N.tr('脱敏词库已保存', 'Redaction terms saved'), 'success');
         refreshStatusAndPending();
       } catch (err) {
-        showToast(`保存词库失败: ${err.message}`, 'error');
+        showToast(I18N.tf('保存词库失败: {msg}', 'Failed to save terms: {msg}', { msg: err.message }), 'error');
       }
     });
 
@@ -8366,12 +8766,15 @@
         });
         qs('priv-redact-output').textContent = res.redacted_text ?? res.text ?? '';
       } catch (err) {
-        showToast(`脱敏测试失败: ${err.message}`, 'error');
+        showToast(I18N.tf('脱敏测试失败: {msg}', 'Redaction preview failed: {msg}', { msg: err.message }), 'error');
       }
     });
 
     qs('priv-default-allow-box')?.addEventListener('change', (ev) => {
-      savePolicyPatch({ default_allow_project_box: ev.target.checked }, '弹窗默认选项已更新');
+      savePolicyPatch(
+        { default_allow_project_box: ev.target.checked },
+        I18N.tr('弹窗默认选项已更新', 'Prompt default updated')
+      );
     });
 
     // Settings Tab (Clean Auth + Switch Connections + Scan/Config + Autostart)
@@ -8413,15 +8816,18 @@
 
     qs('set-logout-btn')?.addEventListener('click', () => {
       openConfirmModal({
-        title: '确认退出登录',
-        desc: '确定要退出当前团队账号并清除本地授权凭证吗？',
-        warning: '退出后将暂停云端会话同步与协作接力；配置的服务端地址与本地项目规则会保留，随时可重新登录或切换账号。',
-        confirmText: '确认退出',
+        title: I18N.tr('确认退出登录', 'Sign Out'),
+        desc: I18N.tr('确定要退出当前团队账号并清除本地授权凭证吗？', 'Sign out of your team account and clear local credentials?'),
+        warning: I18N.tr(
+          '退出后将暂停云端会话同步与协作接力；配置的服务端地址与本地项目规则会保留，随时可重新登录或切换账号。',
+          'Cloud session sync and team relays will pause until you sign in again. Server URL and local project rules are preserved.'
+        ),
+        confirmText: I18N.tr('确认退出', 'Sign Out'),
         confirmDanger: true,
         onConfirm: async () => {
           await apiFetch('/api/local/auth/logout', { method: 'POST', body: {} });
           resetRemoteViewsAfterServerSwitch();
-          showToast('已退出登录，可重新授权或切换其他账号', 'success');
+          showToast(I18N.tr('已退出登录，可重新授权或切换其他账号', 'Signed out; you can sign in again or switch accounts'), 'success');
           await refreshStatusAndPending();
         },
       });
@@ -8438,17 +8844,17 @@
       const targets = pending.map((item) => item.target);
       const origText = btn.textContent;
       btn.disabled = true;
-      btn.textContent = '连接中...';
+      btn.textContent = I18N.tr('连接中...', 'Connecting...');
       try {
         await apiFetch('/api/local/hooks/install', {
           method: 'POST',
           body: { targets },
         });
-        showToast(`已一键连接 ${targets.length} 款 AI 工具`, 'success');
+        showToast(I18N.tf('已一键连接 {n} 款 AI 工具', 'Connected {n} AI tool(s)', { n: targets.length }), 'success');
         await refreshStatusAndPending();
         onAgentConnectionsChanged();
       } catch (err) {
-        showToast(`一键连接失败: ${err.message}`, 'error');
+        showToast(I18N.tf('一键连接失败: {msg}', 'Quick connect failed: {msg}', { msg: err.message }), 'error');
       } finally {
         btn.disabled = false;
         btn.textContent = origText;
@@ -8473,6 +8879,9 @@
       }
     });
 
+    qs('set-language-select')?.addEventListener('change', async (ev) => {
+      await I18N.setLanguage(ev.target.value, { persistRemote: true });
+    });
     qs('set-autostart-toggle')?.addEventListener('change', (ev) => {
       toggleAutostart(ev.target.checked, ev.target);
     });
@@ -8480,7 +8889,9 @@
       const enabled = Boolean(ev.target.checked);
       savePolicyPatch(
         { notifications_enabled: enabled },
-        enabled ? '已开启系统桌面通知' : '已关闭系统桌面通知'
+        enabled
+          ? I18N.tr('已开启系统桌面通知', 'Desktop notifications enabled')
+          : I18N.tr('已关闭系统桌面通知', 'Desktop notifications disabled')
       );
     });
 
@@ -8650,7 +9061,7 @@
     qs('set-download-update-btn')?.addEventListener('click', async () => {
       const url = state.update.check?.download_url || '';
       await apiFetch('/api/local/update/open-download', { method: 'POST', body: { url } }).catch((err) => {
-        showToast(err.message || '打开下载链接失败', 'error');
+        showToast(err.message || I18N.tr('打开下载链接失败', 'Failed to open download URL'), 'error');
       });
     });
 
@@ -8674,14 +9085,17 @@
       }
       if (manual) {
         if (res.check?.has_update) {
-          showToast(`发现新版本 v${res.check.remote_version}`, 'info');
+          showToast(I18N.tf('发现新版本 v{ver}', 'New version available: v{ver}', { ver: res.check.remote_version }), 'info');
         } else if (res.check?.remote_version) {
-          showToast(`当前已是最新版本 v${res.check.current_version || res.check.remote_version}`, 'success');
+          showToast(
+            I18N.tf('当前已是最新版本 v{ver}', 'You are up to date (v{ver})', { ver: res.check.current_version || res.check.remote_version }),
+            'success'
+          );
         }
       }
     } catch (err) {
       if (manual) {
-        showToast(`检查更新失败: ${err.message}`, 'error');
+        showToast(I18N.tf('检查更新失败: {msg}', 'Update check failed: {msg}', { msg: err.message }), 'error');
       }
     } finally {
       state.update.checking = false;
@@ -8692,7 +9106,7 @@
   async function applyAppUpdate() {
     if (state.update.applying) return;
     state.update.applying = true;
-    state.update.progress = { status: 'checking', percent: 0, message: '正在发起更新...' };
+    state.update.progress = { status: 'checking', percent: 0, message: I18N.tr('正在发起更新...', 'Starting update...') };
     renderSettingsUpdateCard();
     try {
       const res = await apiFetch('/api/local/update/apply', {
@@ -8705,7 +9119,7 @@
     } catch (err) {
       state.update.applying = false;
       state.update.progress = { status: 'error', error: err.message, message: err.message };
-      showToast(`启动更新失败: ${err.message}`, 'error');
+      showToast(I18N.tf('启动更新失败: {msg}', 'Failed to start update: {msg}', { msg: err.message }), 'error');
     } finally {
       renderSettingsUpdateCard();
     }
@@ -8716,16 +9130,16 @@
     const st = p?.status || '';
     if (st === 'restarting') {
       state.update.applying = false;
-      showToast(p.message || '更新完成，正在重启应用...', 'success');
+      showToast(p.message || I18N.tr('更新完成，正在重启应用...', 'Update complete; restarting app...'), 'success');
     } else if (st === 'manual_required') {
       state.update.applying = false;
-      showToast(p.message || '已打开安装包，请拖拽完成安装', 'info');
+      showToast(p.message || I18N.tr('已打开安装包，请拖拽完成安装', 'Installer opened; please finish installing'), 'info');
     } else if (st === 'done') {
       state.update.applying = false;
-      showToast(p.message || '当前已是最新版本', 'success');
+      showToast(p.message || I18N.tr('当前已是最新版本', 'Already up to date'), 'success');
     } else if (st === 'error') {
       state.update.applying = false;
-      showToast(`更新失败: ${p.error || p.message || '未知错误'}`, 'error');
+      showToast(I18N.tf('更新失败: {msg}', 'Update failed: {msg}', { msg: p.error || p.message || I18N.tr('未知错误', 'Unknown error') }), 'error');
     } else {
       state.update.applying = true;
     }
@@ -8760,21 +9174,21 @@
 
     if (checkBtn) {
       checkBtn.disabled = state.update.checking || state.update.applying;
-      checkBtn.textContent = state.update.checking ? '检查中...' : '检查更新';
+      checkBtn.textContent = state.update.checking ? I18N.tr('检查中...', 'Checking...') : I18N.tr('检查更新', 'Check Updates');
     }
 
     if (badge) {
       if (state.update.checking) {
-        badge.textContent = '检查中';
+        badge.textContent = I18N.tr('检查中', 'Checking');
         badge.className = 'badge badge-muted';
       } else if (chk?.has_update) {
-        badge.textContent = `有新版本 v${chk.remote_version}`;
+        badge.textContent = I18N.tf('有新版本 v{ver}', 'New v{ver}', { ver: chk.remote_version });
         badge.className = 'badge badge-warn';
       } else if (chk?.remote_version) {
-        badge.textContent = '已是最新';
+        badge.textContent = I18N.tr('已是最新', 'Up to Date');
         badge.className = 'badge badge-success';
       } else {
-        badge.textContent = '未检查';
+        badge.textContent = I18N.tr('未检查', 'Not Checked');
         badge.className = 'badge badge-muted';
       }
     }
@@ -8786,15 +9200,26 @@
           const deltaBytes = Number(chk.delta_total_size || 0);
           const rawMB = deltaBytes / (1024 * 1024);
           const mb = deltaBytes > 0 ? (rawMB >= 0.1 ? rawMB.toFixed(1) : Math.max(0.01, rawMB).toFixed(2)) : '0.0';
-          detail.textContent = `服务端最新版本：v${chk.remote_version}（增量更新 · ${hops} 跳差分 · ${mb} MB）`;
+          detail.textContent = I18N.tf('服务端最新版本：v{ver}（增量更新 · {hops} 跳差分 · {mb} MB）', 'Latest version: v{ver} (Delta update · {hops} hop(s) · {mb} MB)', {
+            ver: chk.remote_version,
+            hops,
+            mb,
+          });
         } else {
           const sizeMB = chk.remote_size ? ` · ${(chk.remote_size / (1024 * 1024)).toFixed(1)} MB` : '';
-          detail.textContent = `服务端最新版本：v${chk.remote_version}（${chk.filename || '-'}${sizeMB}）`;
+          detail.textContent = I18N.tf('服务端最新版本：v{ver}（{file}{size}）', 'Latest version: v{ver} ({file}{size})', {
+            ver: chk.remote_version,
+            file: chk.filename || '-',
+            size: sizeMB,
+          });
         }
       } else if (chk?.remote_version) {
-        detail.textContent = `当前 v${st.version || chk.current_version} 已与服务端版本 v${chk.remote_version} 同步`;
+        detail.textContent = I18N.tf('当前 v{cur} 已与服务端版本 v{rem} 同步', 'Current v{cur} matches latest server version v{rem}', {
+          cur: st.version || chk.current_version,
+          rem: chk.remote_version,
+        });
       } else {
-        detail.textContent = '点击「检查更新」获取服务端最新发布版本';
+        detail.textContent = I18N.tr('点击「检查更新」获取服务端最新发布版本', 'Click "Check Updates" to check for the latest release');
       }
     }
 
@@ -8802,7 +9227,7 @@
       const showApply = Boolean(chk?.has_update && chk?.can_auto_install);
       applyBtn.classList.toggle('is-hidden', !showApply);
       applyBtn.disabled = state.update.applying;
-      applyBtn.textContent = state.update.applying ? '更新中...' : '立即更新并重启';
+      applyBtn.textContent = state.update.applying ? I18N.tr('更新中...', 'Updating...') : I18N.tr('立即更新并重启', 'Update & Restart');
     }
     if (dlBtn) {
       dlBtn.classList.toggle('is-hidden', !chk?.has_update);
@@ -8824,7 +9249,7 @@
           .map((item) => `<li>${escapeHtml(item?.text || '')}</li>`)
           .join('');
         notesBox.innerHTML = `
-          ${rn.summary ? `<div class="update-notes-summary">${escapeHtml(rn.tag || `v${chk.remote_version}`)} 更新内容：${escapeHtml(rn.summary)}</div>` : ''}
+          ${rn.summary ? `<div class="update-notes-summary">${escapeHtml(I18N.tf('{tag} 更新内容：{summary}', '{tag} Release Notes: {summary}', { tag: rn.tag || `v${chk.remote_version}`, summary: rn.summary }))}</div>` : ''}
           ${listHtml ? `<ul class="update-notes-list">${listHtml}</ul>` : ''}
         `;
         notesBox.classList.remove('is-hidden');
@@ -8843,7 +9268,7 @@
       if (showProg) {
         const pct = Math.max(0, Math.min(100, Number(prog.percent || 0)));
         progBar.style.width = `${pct}%`;
-        progText.textContent = prog.error ? `失败：${prog.error}` : prog.message || prog.status;
+        progText.textContent = prog.error ? I18N.tf('失败：{msg}', 'Failed: {msg}', { msg: prog.error }) : prog.message || prog.status;
       }
     }
   }
@@ -9033,7 +9458,7 @@
         renderShareAnalyzeCard();
       }
     } catch (err) {
-      showToast(`加载 AI 助手状态失败: ${err.message}`, 'error');
+      showToast(I18N.tf('加载 AI 助手状态失败: {msg}', 'Failed to load AI Assistant status: {msg}', { msg: err.message }), 'error');
     }
   }
 
@@ -9041,7 +9466,7 @@
     const rc = state.assistant.roleContext;
     const scopeBadge = qs('asst-scope-badge');
     if (scopeBadge) {
-      scopeBadge.textContent = rc?.scope_label || '未登录';
+      scopeBadge.textContent = I18N.translateScopeLabel(rc?.scope_label);
       scopeBadge.className = rc?.is_admin ? 'badge badge-info' : 'badge badge-muted';
     }
 
@@ -9051,22 +9476,24 @@
     const goLoginBtn = qs('asst-go-login-btn');
     if (mcpBadge) {
       if (!mcp || !mcp.configured) {
-        mcpBadge.textContent = 'MCP 未配置';
+        mcpBadge.textContent = I18N.tr('MCP 未配置', 'MCP Not Configured');
         mcpBadge.className = 'badge badge-muted';
       } else if (mcp.connected) {
-        mcpBadge.textContent = `MCP 已连通 (${mcp.tool_count || 0} 工具)`;
+        mcpBadge.textContent = I18N.tf('MCP 已连通 ({n} 工具)', 'MCP Connected ({n} tools)', { n: mcp.tool_count || 0 });
         mcpBadge.className = 'badge badge-success';
       } else if (mcp.error) {
-        mcpBadge.textContent = 'MCP 连接异常';
+        mcpBadge.textContent = I18N.tr('MCP 连接异常', 'MCP Connection Issue');
         mcpBadge.className = 'badge badge-danger';
         mcpBadge.title = mcp.error;
       } else {
-        mcpBadge.textContent = 'MCP 就绪';
+        mcpBadge.textContent = I18N.tr('MCP 就绪', 'MCP Ready');
         mcpBadge.className = 'badge badge-info';
       }
     }
     if (mcpMeta) {
-      mcpMeta.textContent = mcp?.endpoint ? `内置 MCP: ${mcp.endpoint}` : '请先登录团队账号以启用 MCP';
+      mcpMeta.textContent = mcp?.endpoint
+        ? I18N.tf('内置 MCP: {endpoint}', 'Built-in MCP: {endpoint}', { endpoint: mcp.endpoint })
+        : I18N.tr('请先登录团队账号以启用 MCP', 'Sign in to enable built-in MCP');
     }
     if (goLoginBtn) {
       goLoginBtn.classList.toggle('is-hidden', Boolean(mcp && mcp.configured));
@@ -9074,10 +9501,19 @@
 
     const scopeBanner = qs('asst-report-scope-banner');
     if (scopeBanner && rc) {
+      const scopeDisp = I18N.translateScopeLabel(rc.scope_label);
       if (rc.is_admin) {
-        scopeBanner.innerHTML = `<strong>管理员融合模式：</strong>当前身份为 <code>${escapeHtml(rc.role)}</code>（${escapeHtml(rc.scope_label)}）。生成日/周报时将自动合并为一份文档：包含「一、个人工作进展」与「二、团队/部门整体进展」。`;
+        scopeBanner.innerHTML = I18N.tf(
+          '<strong>管理员融合模式：</strong>当前身份为 <code>{role}</code>（{scope}）。生成日/周报时将自动合并为一份文档：包含「一、个人工作进展」与「二、团队/部门整体进展」。',
+          '<strong>Admin Combined Mode:</strong> Signed in as <code>{role}</code> ({scope}). Reports will combine into one document: Part 1 Personal Progress and Part 2 Team/Department Progress.',
+          { role: escapeHtml(rc.role), scope: escapeHtml(scopeDisp) }
+        );
       } else {
-        scopeBanner.innerHTML = `<strong>个人汇报模式：</strong>当前可见范围为 ${escapeHtml(rc.scope_label)}，日/周报将自动通过 MCP 汇总您的个人工作动态。`;
+        scopeBanner.innerHTML = I18N.tf(
+          '<strong>个人汇报模式：</strong>当前可见范围为 {scope}，日/周报将自动通过 MCP 汇总您的个人工作动态。',
+          '<strong>Personal Report Mode:</strong> Current visibility scope is {scope}. Daily/weekly reports will summarize your personal progress via MCP.',
+          { scope: escapeHtml(scopeDisp) }
+        );
       }
     }
   }
@@ -9103,16 +9539,22 @@
     const buildOptions = (selectedVal, allowEmptyAuto = false) => {
       const opts = [];
       if (allowEmptyAuto) {
-        opts.push(`<option value="">跟随默认引擎${defaultEng ? `（${escapeHtml(defaultEng.name)}）` : ''}</option>`);
+        opts.push(
+          `<option value="">${escapeHtml(
+            defaultEng
+              ? I18N.tf('跟随默认引擎（{name}）', 'Follow default ({name})', { name: defaultEng.name })
+              : I18N.tr('跟随默认引擎', 'Follow default')
+          )}</option>`
+        );
       }
       for (const eng of engines) {
         const statusTag = eng.available
           ? eng.hook_installed
-            ? '✓ 已连接'
-            : '✓ 可用'
-          : '未安装';
+            ? I18N.tr('✓ 已连接', '✓ Connected')
+            : I18N.tr('✓ 可用', '✓ Available')
+          : I18N.tr('未安装', 'Not Installed');
         const sel = eng.id === selectedVal ? ' selected' : '';
-        opts.push(`<option value="${escapeHtml(eng.id)}"${sel}>${escapeHtml(eng.name)} (${escapeHtml(eng.command)} · ${statusTag})</option>`);
+        opts.push(`<option value="${escapeHtml(eng.id)}"${sel}>${escapeHtml(eng.name)} (${escapeHtml(eng.command)} · ${escapeHtml(statusTag)})</option>`);
       }
       return opts.join('');
     };
@@ -9140,17 +9582,20 @@
     if (toolbarLoginBtn) {
       toolbarLoginBtn.classList.toggle('is-hidden', !(cur && cur.available));
       if (cur && cur.available) {
-        toolbarLoginBtn.title = `打开本地终端登录 ${cur.name} (${cur.login_cmd || cur.command})`;
+        toolbarLoginBtn.title = I18N.tf('打开本地终端登录 {name} ({cmd})', 'Open terminal to sign in to {name} ({cmd})', {
+          name: cur.name,
+          cmd: cur.login_cmd || cur.command,
+        });
       }
     }
     if (banner) {
       const anyAvail = engines.some((e) => e.available);
       if (!anyAvail) {
         const targetId = escapeHtml(cur?.id || engines[0]?.id || '');
-        banner.innerHTML = `<div class="asst-hint-banner-row"><span>未检测到可用的本地 AI CLI（claude / codex / agy / cursor-agent / codebuddy），请先安装至少一个本地工具。</span><button type="button" class="btn btn-primary btn-xs" data-open-engine-install="${targetId}">查看安装引导</button></div>`;
+        banner.innerHTML = `<div class="asst-hint-banner-row"><span>${escapeHtml(I18N.tr('未检测到可用的本地 AI CLI（claude / codex / agy / cursor-agent / codebuddy），请先安装至少一个本地工具。', 'No local AI CLI detected (claude / codex / agy / cursor-agent / codebuddy). Please install at least one local tool.'))}</span><button type="button" class="btn btn-primary btn-xs" data-open-engine-install="${targetId}">${escapeHtml(I18N.tr('查看安装引导', 'Install Guide'))}</button></div>`;
         banner.classList.remove('is-hidden');
       } else if (cur && !cur.available) {
-        banner.innerHTML = `<div class="asst-hint-banner-row"><span>当前选择的 <strong>${escapeHtml(cur.name)}</strong> 未在本地检测到 <code>${escapeHtml(cur.command)}</code>。</span><button type="button" class="btn btn-primary btn-xs" data-open-engine-install="${escapeHtml(cur.id)}">查看安装引导</button></div>`;
+        banner.innerHTML = `<div class="asst-hint-banner-row"><span>${I18N.tf('当前选择的 <strong>{name}</strong> 未在本地检测到 <code>{cmd}</code>。', 'Selected <strong>{name}</strong> CLI (<code>{cmd}</code>) was not found locally.', { name: escapeHtml(cur.name), cmd: escapeHtml(cur.command) })}</span><button type="button" class="btn btn-primary btn-xs" data-open-engine-install="${escapeHtml(cur.id)}">${escapeHtml(I18N.tr('查看安装引导', 'Install Guide'))}</button></div>`;
         banner.classList.remove('is-hidden');
       } else {
         banner.classList.add('is-hidden');
@@ -9222,19 +9667,21 @@
     const titleEl = qs('engine-install-modal-title');
     const subEl = qs('engine-install-modal-subtitle');
     if (titleEl) {
-      titleEl.textContent = cur ? `${cur.name} 未安装，按以下指引安装后即可使用` : '需要安装本地 AI 工具';
+      titleEl.textContent = cur
+        ? I18N.tf('{name} 未安装，按以下指引安装后即可使用', '{name} is not installed. Follow the steps below to install:', { name: cur.name })
+        : I18N.tr('需要安装本地 AI 工具', 'Local AI Tool Required');
     }
     if (subEl) {
       subEl.textContent =
         modal.pendingAction?.action === 'report'
-          ? '安装并登录完成后点击「重新检测」，将自动继续生成日/周报；也可直接切换为本机已安装工具。'
+          ? I18N.tr('安装并登录完成后点击「重新检测」，将自动继续生成日/周报；也可直接切换为本机已安装工具。', 'After installing and signing in, click "Recheck" to auto-generate the report, or switch to an installed tool below.')
           : modal.pendingAction?.action === 'chat'
-            ? '您的提问已保留在输入框，安装完成并点击「重新检测」后将自动发送；也可直接切换为本机已安装工具。'
+            ? I18N.tr('您的提问已保留在输入框，安装完成并点击「重新检测」后将自动发送；也可直接切换为本机已安装工具。', 'Your message is saved. After installing, click "Recheck" to send automatically, or switch to an installed tool.')
             : modal.pendingAction?.action === 'relay_analyze_preview' ||
                 modal.pendingAction?.action === 'relay_auto_artifacts' ||
                 modal.pendingAction?.action === 'relay_auto_artifacts_connect'
-              ? '安装并登录本地 Agent CLI 后点击「重新检测」，即可智能识别本轮移交产物；也可直接切换为本机已安装工具。'
-              : 'AI 助手直接调用您本机安装的 AI CLI 工具与内置 AgentFlow MCP 协作。';
+              ? I18N.tr('安装并登录本地 Agent CLI 后点击「重新检测」，即可智能识别本轮移交产物；也可直接切换为本机已安装工具。', 'After installing and signing in, click "Recheck" to auto-detect relay artifacts, or switch to an installed tool.')
+              : I18N.tr('AI 助手直接调用您本机安装的 AI CLI 工具与内置 AgentFlow MCP 协作。', 'The AI Assistant uses your local AI CLI tools together with built-in AgentFlow MCP.');
     }
 
     const tabsEl = qs('engine-install-tabs');
@@ -9242,8 +9689,8 @@
       tabsEl.innerHTML = engines
         .map((eng) => {
           const activeCls = eng.id === cur?.id ? ' is-active' : '';
-          const mark = eng.available ? '✓' : '未安装';
-          return `<button type="button" class="engine-install-tab${activeCls}" data-install-engine-tab="${escapeHtml(eng.id)}">${escapeHtml(eng.name)} <span class="muted-meta">${mark}</span></button>`;
+          const mark = eng.available ? '✓' : I18N.tr('未安装', 'Not installed');
+          return `<button type="button" class="engine-install-tab${activeCls}" data-install-engine-tab="${escapeHtml(eng.id)}">${escapeHtml(eng.name)} <span class="muted-meta">${escapeHtml(mark)}</span></button>`;
         })
         .join('');
     }
@@ -9252,13 +9699,25 @@
     if (statusEl) {
       if (!cur) {
         statusEl.className = 'engine-install-status-box';
-        statusEl.textContent = '暂未检测到支持的本地引擎元数据，请点击下方重新检测。';
+        statusEl.textContent = I18N.tr('暂未检测到支持的本地引擎元数据，请点击下方重新检测。', 'No local engine metadata yet. Click Recheck below.');
       } else if (cur.available) {
         statusEl.className = 'engine-install-status-box is-ready';
-        statusEl.innerHTML = `<strong>✓ 已检测到 ${escapeHtml(cur.name)}</strong>（命令 <code>${escapeHtml(cur.command)}</code>${cur.binary_path ? ` · 路径 <code>${escapeHtml(cur.binary_path)}</code>` : ''}），可直接用于 AI 助手对话与报告生成。`;
+        statusEl.innerHTML = I18N.tf(
+          '<strong>✓ 已检测到 {name}</strong>（命令 <code>{cmd}</code>{path}），可直接用于 AI 助手对话与报告生成。',
+          '<strong>✓ Detected {name}</strong> (command <code>{cmd}</code>{path}); ready for assistant chat and reports.',
+          {
+            name: escapeHtml(cur.name),
+            cmd: escapeHtml(cur.command),
+            path: cur.binary_path ? ` · <code>${escapeHtml(cur.binary_path)}</code>` : '',
+          }
+        );
       } else {
         statusEl.className = 'engine-install-status-box';
-        statusEl.innerHTML = `未在本机 PATH 或常用安装目录检测到 <strong>${escapeHtml(cur.name)}</strong> 的命令 <code>${escapeHtml(cur.command)}</code>。请按下方步骤安装并完成登录授权。`;
+        statusEl.innerHTML = I18N.tf(
+          '未在本机 PATH 或常用安装目录检测到 <strong>{name}</strong> 的命令 <code>{cmd}</code>。请按下方步骤安装并完成登录授权。',
+          'Command <code>{cmd}</code> for <strong>{name}</strong> was not found in PATH or common directories. Follow the steps below to install and sign in.',
+          { name: escapeHtml(cur.name), cmd: escapeHtml(cur.command) }
+        );
       }
     }
 
@@ -9280,8 +9739,11 @@
     const steps = Array.isArray(cur?.install_steps) && cur.install_steps.length > 0
       ? cur.install_steps
       : cur?.install_hint
-        ? [`参考安装指引：${cur.install_hint}`, '完成后回到本页面点击「重新检测本地引擎」']
-        : ['请先安装对应 CLI 工具并添加到 PATH，再点击「重新检测本地引擎」'];
+        ? [
+            I18N.tf('参考安装指引：{hint}', 'Install guide: {hint}', { hint: cur.install_hint }),
+            I18N.tr('完成后回到本页面点击「重新检测本地引擎」', 'When finished, return here and click "Recheck Local Tools"'),
+          ]
+        : [I18N.tr('请先安装对应 CLI 工具并添加到 PATH，再点击「重新检测本地引擎」', 'Install the CLI tool, add it to PATH, and click "Recheck Local Tools"')];
     if (stepsList) {
       stepsList.innerHTML = steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('');
     }
@@ -9302,20 +9764,20 @@
       if (availableOthers.length > 0) {
         const suffix =
           modal.pendingAction?.action === 'report'
-            ? '并生成报告'
+            ? I18N.tr('并生成报告', '& generate report')
             : modal.pendingAction?.action === 'chat'
-              ? '并发送'
+              ? I18N.tr('并发送', '& send')
               : modal.pendingAction?.action === 'relay_analyze_preview'
-                ? '并识别产物'
+                ? I18N.tr('并识别产物', '& detect artifacts')
                 : modal.pendingAction?.action === 'relay_auto_artifacts'
-                  ? '并分析产物'
+                  ? I18N.tr('并分析产物', '& analyze artifacts')
                   : modal.pendingAction?.action === 'relay_auto_artifacts_connect'
-                    ? '用于流转分析'
+                    ? I18N.tr('用于流转分析', 'for relay analysis')
                     : '';
         switchList.innerHTML = availableOthers
           .map(
             (e) =>
-              `<button type="button" class="btn btn-secondary btn-xs" data-switch-available-engine="${escapeHtml(e.id)}">改用 ${escapeHtml(e.name)} (${escapeHtml(e.command)})${suffix ? ` ${suffix}` : ''}</button>`
+              `<button type="button" class="btn btn-secondary btn-xs" data-switch-available-engine="${escapeHtml(e.id)}">${escapeHtml(I18N.tf('改用 {name} ({cmd})', 'Use {name} ({cmd})', { name: e.name, cmd: e.command }))}${suffix ? ` ${escapeHtml(suffix)}` : ''}</button>`
           )
           .join('');
         switchWrap.classList.remove('is-hidden');
@@ -9344,7 +9806,9 @@
     const recheckBtn = qs('engine-install-recheck-btn');
     if (recheckBtn) {
       recheckBtn.disabled = Boolean(modal.checking);
-      recheckBtn.textContent = modal.checking ? '检测中...' : '重新检测本地引擎';
+      recheckBtn.textContent = modal.checking
+        ? I18N.tr('检测中...', 'Checking...')
+        : I18N.tr('重新检测本地引擎', 'Recheck Local Tools');
     }
   }
 
@@ -9445,26 +9909,30 @@
     const heroTitle = qs('engine-login-hero-title');
     const heroDesc = qs('engine-login-hero-desc');
     if (titleEl) {
-      titleEl.textContent = cur ? `需要登录 ${cur.name}` : '需要登录本地 AI 工具';
+      titleEl.textContent = cur
+        ? I18N.tf('需要登录 {name}', 'Sign in to {name}', { name: cur.name })
+        : I18N.tr('需要登录本地 AI 工具', 'Sign In to Local AI Tool');
     }
     if (subEl) {
       subEl.textContent = modal.pendingAction?.action
-        ? '在本地终端完成账号登录授权后，点击「已完成登录，立即重试」即可自动继续之前的操作。'
-        : '点击下方按钮直接打开本地终端运行登录命令，完成账号授权即可正常对话与生成报告。';
+        ? I18N.tr('在本地终端完成账号登录授权后，点击「已完成登录，立即重试」即可自动继续之前的操作。', 'After signing in via terminal, click "Signed In — Retry" to resume automatically.')
+        : I18N.tr('点击下方按钮直接打开本地终端运行登录命令，完成账号授权即可正常对话与生成报告。', 'Click below to open your terminal and run the login command.');
     }
     if (heroTitle) {
-      heroTitle.textContent = cur ? `一键打开终端登录 ${cur.name}` : '打开本机终端完成登录';
+      heroTitle.textContent = cur
+        ? I18N.tf('一键打开终端登录 {name}', 'Open Terminal to Sign In to {name}', { name: cur.name })
+        : I18N.tr('打开本机终端完成登录', 'Open Terminal to Sign In');
     }
     if (heroDesc) {
       heroDesc.textContent = cur?.login_cmd
-        ? `将自动打开终端窗口并运行 ${cur.login_cmd}`
-        : 'AgentFlow 将自动打开终端引导登录流程。';
+        ? I18N.tf('将自动打开终端窗口并运行 {cmd}', 'Opens terminal and runs: {cmd}', { cmd: cur.login_cmd })
+        : I18N.tr('AgentFlow 将自动打开终端引导登录流程。', 'AgentFlow will open terminal to guide sign-in.');
     }
 
     const errBox = qs('engine-login-error-box');
     if (errBox) {
       if (modal.errorDetail) {
-        errBox.textContent = `引擎返回提示：${modal.errorDetail}`;
+        errBox.textContent = I18N.tf('引擎返回提示：{msg}', 'Engine message: {msg}', { msg: modal.errorDetail });
         errBox.classList.remove('is-hidden');
       } else {
         errBox.textContent = '';
@@ -9486,7 +9954,9 @@
     const openTermBtn = qs('engine-login-open-terminal-btn');
     if (openTermBtn) {
       openTermBtn.disabled = Boolean(modal.launching || !cur?.available);
-      openTermBtn.textContent = modal.launching ? '正在打开终端...' : '打开本地终端登录';
+      openTermBtn.textContent = modal.launching
+        ? I18N.tr('正在打开终端...', 'Opening Terminal...')
+        : I18N.tr('打开本地终端登录', 'Open Terminal to Sign In');
     }
 
     const cmdWrap = qs('engine-login-cmd-wrap');
@@ -9506,9 +9976,9 @@
     const steps = Array.isArray(cur?.login_steps) && cur.login_steps.length > 0
       ? cur.login_steps
       : [
-          `点击上方「打开本地终端登录」（或手动在终端运行 ${loginCmd || '对应登录命令'}）`,
-          '按终端及浏览器提示完成账号授权或密钥配置',
-          '回到 AgentFlow 点击「已完成登录，立即重试」',
+          I18N.tf('点击上方「打开本地终端登录」（或手动在终端运行 {cmd}）', 'Click "Open Terminal to Sign In" above (or run: {cmd})', { cmd: loginCmd || I18N.tr('对应登录命令', 'the login command') }),
+          I18N.tr('按终端及浏览器提示完成账号授权或密钥配置', 'Complete authentication or API key setup in terminal/browser'),
+          I18N.tr('回到 AgentFlow 点击「已完成登录，立即重试」', 'Return to AgentFlow and click "Signed In — Retry"'),
         ];
     if (stepsList) {
       stepsList.innerHTML = steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('');
@@ -9521,18 +9991,18 @@
       if (others.length > 0) {
         const suffix =
           modal.pendingAction?.action === 'report'
-            ? '并生成报告'
+            ? I18N.tr('并生成报告', '& generate report')
             : modal.pendingAction?.action === 'chat'
-              ? '并发送'
+              ? I18N.tr('并发送', '& send')
               : modal.pendingAction?.action === 'relay_analyze_preview'
-                ? '并重试识别'
+                ? I18N.tr('并重试识别', '& retry detection')
                 : modal.pendingAction?.action === 'relay_auto_artifacts'
-                  ? '并重试分析'
+                  ? I18N.tr('并重试分析', '& retry analysis')
                   : '';
         switchList.innerHTML = others
           .map(
             (e) =>
-              `<button type="button" class="btn btn-secondary btn-xs" data-login-switch-engine="${escapeHtml(e.id)}">改用 ${escapeHtml(e.name)} (${escapeHtml(e.command)})${suffix ? ` ${suffix}` : ''}</button>`
+              `<button type="button" class="btn btn-secondary btn-xs" data-login-switch-engine="${escapeHtml(e.id)}">${escapeHtml(I18N.tf('改用 {name} ({cmd})', 'Use {name} ({cmd})', { name: e.name, cmd: e.command }))}${suffix ? ` ${escapeHtml(suffix)}` : ''}</button>`
           )
           .join('');
         switchWrap.classList.remove('is-hidden');
@@ -9551,7 +10021,7 @@
   async function launchEngineTerminalLogin(engineId, { fromModal = false } = {}) {
     const targetId = String(engineId || state.assistant.loginModal.engineId || state.assistant.selectedEngine || '').trim();
     if (!targetId) {
-      showToast('请先选择本地 AI 引擎', 'error');
+      showToast(I18N.tr('请先选择本地 AI 引擎', 'Please select a local AI tool first'), 'error');
       return;
     }
     if (fromModal) {
@@ -9564,9 +10034,13 @@
         method: 'POST',
         body: { engine: targetId },
       });
-      showToast(res.message || '已打开本地终端引导登录', 'success');
+      showToast(res.message || I18N.tr('已打开本地终端引导登录', 'Opened local terminal for sign-in'), 'success');
       if (fromModal || state.assistant.loginModal.open) {
-        state.assistant.loginModal.terminalHint = `已在 ${res.terminal || '本地终端'} 中启动「${res.login_cmd || targetId}」。请在弹出的终端窗口完成登录，再点击下方「已完成登录，立即重试」。`;
+        state.assistant.loginModal.terminalHint = I18N.tf(
+          '已在 {term} 中启动「{cmd}」。请在弹出的终端窗口完成登录，再点击下方「已完成登录，立即重试」。',
+          'Launched "{cmd}" in {term}. Complete sign-in there, then click "Signed In — Retry" below.',
+          { term: res.terminal || I18N.tr('本地终端', 'Terminal'), cmd: res.login_cmd || targetId }
+        );
       }
     } catch (err) {
       if (err?.data?.code === 'engine_not_installed') {
@@ -9575,9 +10049,13 @@
         openEngineInstallModal(err.data.engine || targetId, pending);
         return;
       }
-      showToast(err.message || '打开终端失败', 'error');
+      showToast(err.message || I18N.tr('打开终端失败', 'Failed to open terminal'), 'error');
       if (fromModal || state.assistant.loginModal.open) {
-        state.assistant.loginModal.terminalHint = `自动打开终端失败：${err.message || '未知错误'}。请点击下方「复制登录命令」在您的终端中手动运行。`;
+        state.assistant.loginModal.terminalHint = I18N.tf(
+          '自动打开终端失败：{msg}。请点击下方「复制登录命令」在您的终端中手动运行。',
+          'Failed to launch terminal: {msg}. Copy the login command below and run it manually.',
+          { msg: err.message || I18N.tr('未知错误', 'Unknown error') }
+        );
       }
     } finally {
       if (fromModal || state.assistant.loginModal.open) {
@@ -9608,7 +10086,7 @@
         persistRelayAnalyzeEnginePreference();
       }
       renderShareAnalyzeCard();
-      showToast('本地 Agent 已就绪，可点击「智能识别本轮产物」进行只读分析', 'success');
+      showToast(I18N.tr('本地 Agent 已就绪，可点击「智能识别本轮产物」进行只读分析', 'Local agent ready — click "Auto-Detect Artifacts" for read-only analysis'), 'success');
     }
   }
 
@@ -9620,7 +10098,7 @@
       cardsEl.innerHTML = list
         .map((t) => {
           const delBtn = !t.builtin
-            ? `<button type="button" class="prompt-card-del" data-del-tpl="${escapeHtml(t.id)}" title="删除模板">×</button>`
+            ? `<button type="button" class="prompt-card-del" data-del-tpl="${escapeHtml(t.id)}" title="${escapeHtml(I18N.tr('删除模板', 'Delete template'))}">×</button>`
             : '';
           return `
             <div class="prompt-card" data-use-tpl="${escapeHtml(t.id)}">
@@ -9651,8 +10129,8 @@
     }
     if (qs('asst-daily-status')) {
       qs('asst-daily-status').textContent = daily.last_run_period
-        ? `上次：${daily.last_run_period} (${daily.last_status || '-'})`
-        : '尚未定时生成';
+        ? I18N.tf('上次：{period} ({status})', 'Last: {period} ({status})', { period: daily.last_run_period, status: daily.last_status || '-' })
+        : I18N.tr('尚未定时生成', 'Not yet run');
     }
 
     if (qs('asst-weekly-enabled')) qs('asst-weekly-enabled').checked = Boolean(weekly.enabled);
@@ -9664,8 +10142,8 @@
     }
     if (qs('asst-weekly-status')) {
       qs('asst-weekly-status').textContent = weekly.last_run_period
-        ? `上次：${weekly.last_run_period} (${weekly.last_status || '-'})`
-        : '尚未定时生成';
+        ? I18N.tf('上次：{period} ({status})', 'Last: {period} ({status})', { period: weekly.last_run_period, status: weekly.last_status || '-' })
+        : I18N.tr('尚未定时生成', 'Not yet run');
     }
   }
 
@@ -9689,7 +10167,7 @@
     if (!el) return;
     const chats = state.assistant.chats || [];
     if (chats.length === 0) {
-      el.innerHTML = `<div class="muted-meta" style="padding:10px;">暂无历史对话，直接在右侧提问即可开始。</div>`;
+      el.innerHTML = `<div class="muted-meta" style="padding:10px;">${escapeHtml(I18N.tr('暂无历史对话，直接在右侧提问即可开始。', 'No chat history yet. Ask a question on the right to start.'))}</div>`;
       return;
     }
     const activeId = state.assistant.activeChat?.id || '';
@@ -9699,10 +10177,10 @@
         return `
           <div class="chat-list-item${activeCls}" data-open-chat="${escapeHtml(c.id)}">
             <div class="chat-list-item-main">
-              <div class="chat-list-title">${escapeHtml(c.title || '新对话')}</div>
-              <div class="chat-list-meta">${escapeHtml(c.engine || '-')} · ${c.message_count || 0} 条</div>
+              <div class="chat-list-title">${escapeHtml(c.title || I18N.tr('新对话', 'New Chat'))}</div>
+              <div class="chat-list-meta">${escapeHtml(c.engine || '-')} · ${escapeHtml(I18N.tf('{n} 条', '{n} msg(s)', { n: c.message_count || 0 }))}</div>
             </div>
-            <button type="button" class="chat-list-del" data-del-chat="${escapeHtml(c.id)}" title="删除对话">×</button>
+            <button type="button" class="chat-list-del" data-del-chat="${escapeHtml(c.id)}" title="${escapeHtml(I18N.tr('删除对话', 'Delete chat'))}">×</button>
           </div>`;
       })
       .join('');
@@ -9723,7 +10201,7 @@
       renderAssistantChatList();
       renderAssistantChatMessages({ forceScroll: true });
     } catch (err) {
-      showToast(`打开对话失败: ${err.message}`, 'error');
+      showToast(I18N.tf('打开对话失败: {msg}', 'Failed to open chat: {msg}', { msg: err.message }), 'error');
     }
   }
 
@@ -9745,9 +10223,11 @@
     if (!msgsEl || !emptyEl) return;
 
     const msgs = chat?.messages || [];
-    if (titleEl) titleEl.textContent = chat?.title || '新对话';
+    if (titleEl) titleEl.textContent = chat?.title || I18N.tr('新对话', 'New Chat');
     if (metaEl) {
-      metaEl.textContent = chat ? `${chat.engine || ''} · ${chat.permission_mode === 'full' ? '允许执行/编辑' : '只读 + MCP'}` : '';
+      metaEl.textContent = chat
+        ? `${chat.engine || ''} · ${chat.permission_mode === 'full' ? I18N.tr('允许执行/编辑', 'Allow Edit/Run') : I18N.tr('只读 + MCP', 'Read-only + MCP')}`
+        : '';
     }
 
     const isEmpty = msgs.length === 0;
@@ -9762,9 +10242,15 @@
     msgsEl.innerHTML = msgs
       .map((m, idx) => {
         const isUser = m.role === 'user';
-        const roleLabel = isUser ? '我' : `助手 (${escapeHtml(m.engine || chat?.engine || '-')})`;
+        const roleLabel = isUser
+          ? escapeHtml(I18N.tr('我', 'Me'))
+          : escapeHtml(I18N.tf('助手 ({engine})', 'Assistant ({engine})', { engine: m.engine || chat?.engine || '-' }));
         const dur = m.duration_ms ? ` · ${(m.duration_ms / 1000).toFixed(1)}s` : '';
-        const statusTag = m.status === 'streaming' ? ' · 生成中...' : m.status === 'aborted' ? ' · 已停止' : '';
+        const statusTag = m.status === 'streaming'
+          ? ` · ${escapeHtml(I18N.tr('生成中...', 'Generating...'))}`
+          : m.status === 'aborted'
+            ? ` · ${escapeHtml(I18N.tr('已停止', 'Stopped'))}`
+            : '';
         const toolsHtml =
           !isUser && Array.isArray(m.tool_calls) && m.tool_calls.length > 0
             ? `<div class="tool-call-list">${m.tool_calls
@@ -9793,12 +10279,12 @@
           (Boolean(m.auth_required) || looksLikeEngineAuthError(m.error || m.content));
         const authCardHtml = isAuthErr
           ? `<div class="assistant-auth-card">
-              <div class="assistant-auth-card-head">需要完成本地 ${escapeHtml(msgEngineId || 'AI CLI')} 登录授权</div>
-              <div class="assistant-auth-card-desc">检测到本地工具尚未登录或凭证已过期，可点击下方按钮直接拉起本地终端完成登录。</div>
+              <div class="assistant-auth-card-head">${escapeHtml(I18N.tf('需要完成本地 {name} 登录授权', 'Sign in to local {name}', { name: msgEngineId || 'AI CLI' }))}</div>
+              <div class="assistant-auth-card-desc">${escapeHtml(I18N.tr('检测到本地工具尚未登录或凭证已过期，可点击下方按钮直接拉起本地终端完成登录。', 'Local CLI is not signed in or token expired. Click below to open terminal and sign in.'))}</div>
               <div class="assistant-auth-card-actions">
-                <button type="button" class="btn btn-primary btn-xs" data-open-terminal-login="${escapeHtml(msgEngineId)}">打开终端登录</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-open-login-guide="${escapeHtml(msgEngineId)}" data-msg-id="${escapeHtml(m.id)}">查看登录指引</button>
-                ${hasPrevUser ? `<button type="button" class="btn btn-ghost btn-xs" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''}>已登录，重试</button>` : ''}
+                <button type="button" class="btn btn-primary btn-xs" data-open-terminal-login="${escapeHtml(msgEngineId)}">${escapeHtml(I18N.tr('打开终端登录', 'Open Terminal Login'))}</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-open-login-guide="${escapeHtml(msgEngineId)}" data-msg-id="${escapeHtml(m.id)}">${escapeHtml(I18N.tr('查看登录指引', 'View Login Guide'))}</button>
+                ${hasPrevUser ? `<button type="button" class="btn btn-ghost btn-xs" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''}>${escapeHtml(I18N.tr('已登录，重试', 'Signed In — Retry'))}</button>` : ''}
               </div>
             </div>`
           : '';
@@ -9806,13 +10292,13 @@
         if (isUser) {
           bodyHtml = escapeHtml(m.content || '');
         } else if (m.status === 'error' && !m.content) {
-          bodyHtml = `<span style="color:var(--rose)">执行失败：${escapeHtml(m.error || '未知错误')}</span>${authCardHtml}`;
+          bodyHtml = `<span style="color:var(--rose)">${escapeHtml(I18N.tf('执行失败：{msg}', 'Execution failed: {msg}', { msg: m.error || I18N.tr('未知错误', 'Unknown error') }))}</span>${authCardHtml}`;
         } else if (!m.content && m.status === 'streaming') {
-          bodyHtml = '<span class="muted-meta">正在调用本地 CLI 与 MCP 查询中...</span>';
+          bodyHtml = `<span class="muted-meta">${escapeHtml(I18N.tr('正在调用本地 CLI 与 MCP 查询中...', 'Querying local CLI & MCP...'))}</span>`;
         } else {
           bodyHtml =
             renderMarkdown(m.content || '') +
-            (m.error ? `<p style="color:var(--rose);margin-top:8px;">异常：${escapeHtml(m.error)}</p>` : '') +
+            (m.error ? `<p style="color:var(--rose);margin-top:8px;">${escapeHtml(I18N.tf('异常：{msg}', 'Error: {msg}', { msg: m.error }))}</p>` : '') +
             authCardHtml;
         }
 
@@ -9821,12 +10307,12 @@
           const actionBtns = [];
           if (String(m.content || '').trim()) {
             actionBtns.push(
-              `<button type="button" class="chat-msg-action-btn" data-copy-msg="${escapeHtml(m.id)}" title="${isUser ? '复制提问' : '复制 Markdown'}">复制</button>`
+              `<button type="button" class="chat-msg-action-btn" data-copy-msg="${escapeHtml(m.id)}" title="${escapeHtml(isUser ? I18N.tr('复制提问', 'Copy prompt') : I18N.tr('复制 Markdown', 'Copy Markdown'))}">${escapeHtml(I18N.tr('复制', 'Copy'))}</button>`
             );
           }
           if (!isUser && hasPrevUser) {
             actionBtns.push(
-              `<button type="button" class="chat-msg-action-btn" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''} title="使用当前引擎重新生成">重新生成</button>`
+              `<button type="button" class="chat-msg-action-btn" data-regen-msg="${escapeHtml(m.id)}"${busy ? ' disabled' : ''} title="${escapeHtml(I18N.tr('使用当前引擎重新生成', 'Regenerate with current engine'))}">${escapeHtml(I18N.tr('重新生成', 'Regenerate'))}</button>`
             );
           }
           if (actionBtns.length > 0) {
@@ -9908,7 +10394,7 @@
         });
         return;
       }
-      showToast(err.message || '发送失败', 'error');
+      showToast(err.message || I18N.tr('发送失败', 'Failed to send'), 'error');
     }
   }
 
@@ -10032,12 +10518,12 @@
     const prompt = (promptEl?.value || '').trim();
 
     if (!name) {
-      showToast('请输入模板名称', 'error');
+      showToast(I18N.tr('请输入模板名称', 'Please enter a template name'), 'error');
       nameEl?.focus();
       return;
     }
     if (!prompt) {
-      showToast('提示词内容不能为空', 'error');
+      showToast(I18N.tr('提示词内容不能为空', 'Prompt content cannot be empty'), 'error');
       promptEl?.focus();
       return;
     }
@@ -10048,7 +10534,10 @@
         ...(state.assistant.config?.custom_templates || []),
         { name, description, prompt },
       ];
-      await saveAssistantConfigPatch({ ...(state.assistant.config || {}), custom_templates: custom }, '已保存常用提示词');
+      await saveAssistantConfigPatch(
+        { ...(state.assistant.config || {}), custom_templates: custom },
+        I18N.tr('已保存常用提示词', 'Prompt template saved')
+      );
       closeTemplateSaveModal();
       await loadAssistantStatus(false);
     } finally {
@@ -10061,7 +10550,7 @@
     const lastUser = [...(state.assistant.activeChat?.messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
     const promptText = inputText || lastUser;
     if (!promptText) {
-      showToast('请先在输入框输入提示词或发送一条提问', 'error');
+      showToast(I18N.tr('请先在输入框输入提示词或发送一条提问', 'Enter a prompt or send a message first'), 'error');
       return;
     }
     openTemplateSaveModal(promptText);
@@ -10069,7 +10558,10 @@
 
   async function deleteCustomTemplate(tplId) {
     const custom = (state.assistant.config?.custom_templates || []).filter((t) => t.id !== tplId);
-    await saveAssistantConfigPatch({ ...(state.assistant.config || {}), custom_templates: custom }, '已删除模板');
+    await saveAssistantConfigPatch(
+      { ...(state.assistant.config || {}), custom_templates: custom },
+      I18N.tr('已删除模板', 'Template deleted')
+    );
     await loadAssistantStatus(false);
   }
 
@@ -10083,7 +10575,7 @@
       if (toastMsg) showToast(toastMsg, 'success');
     } catch (err) {
       if (toastMsg) {
-        showToast(`保存配置失败: ${err.message}`, 'error');
+        showToast(I18N.tf('保存配置失败: {msg}', 'Failed to save config: {msg}', { msg: err.message }), 'error');
       }
     }
   }
@@ -10099,7 +10591,7 @@
     saveAssistantConfigPatch(nextCfg, '');
   }
 
-  async function saveAssistantSchedule(toastMessage = '定时日/周报配置已保存') {
+  async function saveAssistantSchedule(toastMessage = I18N.tr('定时日/周报配置已保存', 'Report schedule saved')) {
     const cur = state.assistant.config || {};
     const payload = {
       ...cur,
@@ -10120,7 +10612,10 @@
         prompt: qs('asst-weekly-prompt')?.value || '',
       },
     };
-    await saveAssistantConfigPatch(payload, typeof toastMessage === 'string' ? toastMessage : '定时日/周报配置已保存');
+    await saveAssistantConfigPatch(
+      payload,
+      typeof toastMessage === 'string' ? toastMessage : I18N.tr('定时日/周报配置已保存', 'Report schedule saved')
+    );
     renderAssistantScheduleForm();
   }
 
@@ -10146,7 +10641,12 @@
         method: 'POST',
         body: { kind, engine, prompt },
       });
-      showToast(`已开始生成${kind === 'weekly' ? '周报' : '日报'}...`, 'info');
+      showToast(
+        kind === 'weekly'
+          ? I18N.tr('已开始生成周报...', 'Generating weekly report...')
+          : I18N.tr('已开始生成日报...', 'Generating daily report...'),
+        'info'
+      );
       await loadAssistantReports(res.report?.id || '');
     } catch (err) {
       if (err?.data?.code === 'engine_not_installed') {
@@ -10157,7 +10657,7 @@
         });
         return;
       }
-      showToast(err.message || '触发生成失败', 'error');
+      showToast(err.message || I18N.tr('触发生成失败', 'Failed to start generation'), 'error');
     }
   }
 
@@ -10187,19 +10687,27 @@
     if (!el) return;
     const list = state.assistant.reports || [];
     if (list.length === 0) {
-      el.innerHTML = `<div class="muted-meta" style="padding:12px;">暂无历史报告。</div>`;
+      el.innerHTML = `<div class="muted-meta" style="padding:12px;">${escapeHtml(I18N.tr('暂无历史报告。', 'No reports generated yet.'))}</div>`;
       return;
     }
     const activeId = state.assistant.activeReport?.id || '';
     el.innerHTML = list
       .map((r) => {
-        const statusText = r.status === 'running' ? '生成中...' : r.status === 'error' ? '失败' : '已完成';
-        const trigText = r.triggered_by === 'catchup' ? ' · 补跑' : r.triggered_by === 'schedule' ? ' · 定时' : '';
+        const statusText = r.status === 'running'
+          ? I18N.tr('生成中...', 'Generating...')
+          : r.status === 'error'
+            ? I18N.tr('失败', 'Failed')
+            : I18N.tr('已完成', 'Done');
+        const trigText = r.triggered_by === 'catchup'
+          ? ` · ${I18N.tr('补跑', 'Catch-up')}`
+          : r.triggered_by === 'schedule'
+            ? ` · ${I18N.tr('定时', 'Scheduled')}`
+            : '';
         return `
           <div class="report-item${r.id === activeId ? ' is-active' : ''}" data-open-report="${escapeHtml(r.id)}">
             <div class="report-item-title">${escapeHtml(r.title || r.period_key)}</div>
             <div class="report-item-meta">
-              <span>${escapeHtml(r.engine || '-')} · ${statusText}${trigText}</span>
+              <span>${escapeHtml(r.engine || '-')} · ${escapeHtml(statusText)}${escapeHtml(trigText)}</span>
               <span>${escapeHtml((r.created_at || '').slice(0, 10))}</span>
             </div>
           </div>`;
@@ -10215,33 +10723,34 @@
 
     if (!rep) {
       head.classList.add('is-hidden');
-      body.innerHTML = `<div class="muted-meta">选择左侧一条报告预览详情，或点击上方「立即生成日报 / 周报」。</div>`;
+      body.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tr('选择左侧一条报告预览详情，或点击上方「立即生成日报 / 周报」。', 'Select a report on the left to preview, or click Generate Daily / Weekly Report above.'))}</div>`;
       return;
     }
 
     head.classList.remove('is-hidden');
     if (qs('asst-report-preview-title')) qs('asst-report-preview-title').textContent = rep.title || rep.period_key;
     if (qs('asst-report-preview-meta')) {
-      const dur = rep.duration_ms ? ` · 耗时 ${(rep.duration_ms / 1000).toFixed(1)}s` : '';
-      qs('asst-report-preview-meta').textContent = `${rep.scope_label || ''} · ${rep.engine || ''}${dur}`;
+      const dur = rep.duration_ms ? ` · ${I18N.tf('耗时 {sec}s', '{sec}s', { sec: (rep.duration_ms / 1000).toFixed(1) })}` : '';
+      const scopeDisp = rep.scope_label ? I18N.translateScopeLabel(rep.scope_label) : '';
+      qs('asst-report-preview-meta').textContent = `${scopeDisp} · ${rep.engine || ''}${dur}`;
     }
 
     if (rep.status === 'running') {
-      body.innerHTML = `<div class="muted-meta">正在通过本地 CLI 与 AgentFlow MCP 生成报告，请稍候...</div>`;
+      body.innerHTML = `<div class="muted-meta">${escapeHtml(I18N.tr('正在通过本地 CLI 与 AgentFlow MCP 生成报告，请稍候...', 'Generating report via local CLI & AgentFlow MCP...'))}</div>`;
     } else if (rep.status === 'error') {
       const repAuth = Boolean(rep.auth_required) || looksLikeEngineAuthError(rep.error || '');
       const authHtml = repAuth
         ? `<div class="assistant-auth-card">
-            <div class="assistant-auth-card-head">需要完成本地 ${escapeHtml(rep.engine || 'AI CLI')} 登录授权</div>
-            <div class="assistant-auth-card-desc">检测到本地工具未登录或凭证过期，可一键打开终端完成授权后重新生成。</div>
+            <div class="assistant-auth-card-head">${escapeHtml(I18N.tf('需要完成本地 {name} 登录授权', 'Sign in to local {name}', { name: rep.engine || 'AI CLI' }))}</div>
+            <div class="assistant-auth-card-desc">${escapeHtml(I18N.tr('检测到本地工具未登录或凭证过期，可一键打开终端完成授权后重新生成。', 'Local CLI is not signed in or token expired. Open terminal to sign in, then retry.'))}</div>
             <div class="assistant-auth-card-actions">
-              <button type="button" class="btn btn-primary btn-xs" data-open-terminal-login="${escapeHtml(rep.engine || '')}">打开终端登录</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-open-login-guide="${escapeHtml(rep.engine || '')}" data-report-id="${escapeHtml(rep.id)}">查看登录指引</button>
-              <button type="button" class="btn btn-ghost btn-xs" data-retry-report-kind="${escapeHtml(rep.kind || 'daily')}">已登录，重新生成</button>
+              <button type="button" class="btn btn-primary btn-xs" data-open-terminal-login="${escapeHtml(rep.engine || '')}">${escapeHtml(I18N.tr('打开终端登录', 'Open Terminal Login'))}</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-open-login-guide="${escapeHtml(rep.engine || '')}" data-report-id="${escapeHtml(rep.id)}">${escapeHtml(I18N.tr('查看登录指引', 'View Login Guide'))}</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-retry-report-kind="${escapeHtml(rep.kind || 'daily')}">${escapeHtml(I18N.tr('已登录，重新生成', 'Signed In — Retry'))}</button>
             </div>
           </div>`
         : '';
-      body.innerHTML = `<p style="color:var(--rose);">生成失败：${escapeHtml(rep.error || '未知错误')}</p>${authHtml}`;
+      body.innerHTML = `<p style="color:var(--rose);">${escapeHtml(I18N.tf('生成失败：{msg}', 'Generation failed: {msg}', { msg: rep.error || I18N.tr('未知错误', 'Unknown error') }))}</p>${authHtml}`;
     } else {
       body.innerHTML = renderMarkdown(rep.content || '');
     }
@@ -10262,12 +10771,12 @@
         renderAssistantHeader();
         renderAssistantEngineSelectors();
         if (res.mcp?.connected) {
-          showToast(`MCP 连通成功，共 ${res.mcp.tool_count || 0} 个可用工具`, 'success');
+          showToast(I18N.tf('MCP 连通成功，共 {n} 个可用工具', 'MCP connected ({n} tools available)', { n: res.mcp.tool_count || 0 }), 'success');
         } else {
-          showToast(res.mcp?.error || 'MCP 连接未就绪', 'error');
+          showToast(res.mcp?.error || I18N.tr('MCP 连接未就绪', 'MCP connection not ready'), 'error');
         }
       } catch (err) {
-        showToast(err.message || 'MCP 检测失败', 'error');
+        showToast(err.message || I18N.tr('MCP 检测失败', 'MCP check failed'), 'error');
       } finally {
         if (btn) btn.disabled = false;
       }
@@ -10309,7 +10818,7 @@
     });
     qs('engine-login-copy-cmd-btn')?.addEventListener('click', () => {
       const cmd = qs('engine-login-cmd-code')?.textContent || '';
-      if (cmd) copyToClipboard(cmd, '已复制登录命令');
+      if (cmd) copyToClipboard(cmd, I18N.tr('已复制登录命令', 'Login command copied'));
     });
     qs('engine-login-switch-wrap')?.addEventListener('click', async (ev) => {
       const btn = ev.target.closest('[data-login-switch-engine]');
@@ -10336,7 +10845,7 @@
       renderAssistantEngineSelectors();
       persistAssistantPreferences();
       closeEngineLoginModal();
-      showToast(`已切换本地引擎为 ${eng.name}`, 'success');
+      showToast(I18N.tf('已切换本地引擎为 {name}', 'Switched local tool to {name}', { name: eng.name }), 'success');
       await resumePendingActionAfterEngineReady(pending);
     });
     qs('engine-login-retry-btn')?.addEventListener('click', async () => {
@@ -10353,7 +10862,7 @@
     });
     qs('engine-install-copy-cmd-btn')?.addEventListener('click', () => {
       const cmd = qs('engine-install-cmd-code')?.textContent || '';
-      if (cmd) copyToClipboard(cmd, '已复制安装命令');
+      if (cmd) copyToClipboard(cmd, I18N.tr('已复制安装命令', 'Install command copied'));
     });
     qs('engine-install-switch-wrap')?.addEventListener('click', async (ev) => {
       const btn = ev.target.closest('[data-switch-available-engine]');
@@ -10380,7 +10889,7 @@
       renderAssistantEngineSelectors();
       persistAssistantPreferences();
       closeEngineInstallModal();
-      showToast(`已切换本地引擎为 ${eng.name}`, 'success');
+      showToast(I18N.tf('已切换本地引擎为 {name}', 'Switched local tool to {name}', { name: eng.name }), 'success');
       await resumePendingActionAfterEngineReady(pending);
     });
     qs('engine-install-recheck-btn')?.addEventListener('click', async () => {
@@ -10413,14 +10922,22 @@
         }
         renderAssistantEngineSelectors();
         closeEngineInstallModal();
-        showToast(`已检测到 ${activeEng.name}，正在继续...`, 'success');
+        showToast(I18N.tf('已检测到 {name}，正在继续...', 'Detected {name}; continuing...', { name: activeEng.name }), 'success');
         await resumePendingActionAfterEngineReady(pending);
       } else if (!modal.pendingAction && anyReady) {
-        state.assistant.installModal.recheckNotice = `已检测到可用引擎 ${anyReady.name}，当前选择的 ${activeEng?.name || ''} 仍未检测到。`;
+        state.assistant.installModal.recheckNotice = I18N.tf(
+          '已检测到可用引擎 {ready}，当前选择的 {cur} 仍未检测到。',
+          'Available engine {ready} detected, but {cur} is still not found.',
+          { ready: anyReady.name, cur: activeEng?.name || '' }
+        );
         renderEngineInstallModal();
       } else {
-        const cmdName = activeEng?.command || '对应 CLI';
-        state.assistant.installModal.recheckNotice = `仍未检测到 ${cmdName}。请确认已完成安装并登录，若刚修改过系统 PATH 请重启 AgentFlow 后再试。`;
+        const cmdName = activeEng?.command || I18N.tr('对应 CLI', 'CLI');
+        state.assistant.installModal.recheckNotice = I18N.tf(
+          '仍未检测到 {cmd}。请确认已完成安装并登录，若刚修改过系统 PATH 请重启 AgentFlow 后再试。',
+          '{cmd} still not found. Verify installation & sign-in; restart AgentFlow if you just updated PATH.',
+          { cmd: cmdName }
+        );
         renderEngineInstallModal();
       }
     });
@@ -10469,7 +10986,10 @@
         const msgId = copyBtn.dataset.copyMsg;
         const msg = (state.assistant.activeChat?.messages || []).find((m) => m.id === msgId);
         if (msg?.content) {
-          copyToClipboard(msg.content, msg.role === 'user' ? '已复制提问内容' : '已复制回复内容');
+          copyToClipboard(
+            msg.content,
+            msg.role === 'user' ? I18N.tr('已复制提问内容', 'Prompt copied') : I18N.tr('已复制回复内容', 'Response copied')
+          );
         }
         return;
       }
@@ -10521,15 +11041,17 @@
         const id = delBtn.dataset.delChat;
         const chatItem = (state.assistant.chats || []).find((c) => c.id === id);
         openConfirmModal({
-          title: '确认删除对话',
-          desc: `确定要删除对话「${chatItem?.title || '新对话'}」吗？`,
-          warning: '删除后本地对话记录将永久移除，无法恢复。',
-          confirmText: '确认删除',
+          title: I18N.tr('确认删除对话', 'Delete Chat'),
+          desc: I18N.tf('确定要删除对话「{title}」吗？', 'Delete chat "{title}"?', {
+            title: chatItem?.title || I18N.tr('新对话', 'New Chat'),
+          }),
+          warning: I18N.tr('删除后本地对话记录将永久移除，无法恢复。', 'Deleted chat history cannot be recovered.'),
+          confirmText: I18N.tr('确认删除', 'Delete'),
           confirmDanger: true,
           onConfirm: async () => {
             await apiFetch(`/api/local/assistant/chats?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
             if (state.assistant.activeChat?.id === id) state.assistant.activeChat = null;
-            showToast('对话已删除', 'success');
+            showToast(I18N.tr('对话已删除', 'Chat deleted'), 'success');
             await loadAssistantChats();
           },
         });
@@ -10548,9 +11070,11 @@
         const tplId = delBtn.dataset.delTpl;
         const tpl = (state.assistant.templates || []).find((t) => t.id === tplId);
         openConfirmModal({
-          title: '确认删除常用提示词',
-          desc: `确定要删除常用提示词「${tpl?.name || '该模板'}」吗？`,
-          confirmText: '确认删除',
+          title: I18N.tr('确认删除常用提示词', 'Delete Prompt Template'),
+          desc: I18N.tf('确定要删除常用提示词「{name}」吗？', 'Delete prompt template "{name}"?', {
+            name: tpl?.name || I18N.tr('该模板', 'this template'),
+          }),
+          confirmText: I18N.tr('确认删除', 'Delete'),
           confirmDanger: true,
           onConfirm: async () => {
             await deleteCustomTemplate(tplId);
@@ -10582,10 +11106,18 @@
       if (qs('asst-weekly-prompt')) qs('asst-weekly-prompt').value = state.assistant.defaultWeeklyPrompt || '';
     });
     qs('asst-daily-enabled')?.addEventListener('change', (ev) => {
-      saveAssistantSchedule(ev.target.checked ? '定时日报已开启' : '定时日报已关闭');
+      saveAssistantSchedule(
+        ev.target.checked
+          ? I18N.tr('定时日报已开启', 'Scheduled daily report enabled')
+          : I18N.tr('定时日报已关闭', 'Scheduled daily report disabled')
+      );
     });
     qs('asst-weekly-enabled')?.addEventListener('change', (ev) => {
-      saveAssistantSchedule(ev.target.checked ? '定时周报已开启' : '定时周报已关闭');
+      saveAssistantSchedule(
+        ev.target.checked
+          ? I18N.tr('定时周报已开启', 'Scheduled weekly report enabled')
+          : I18N.tr('定时周报已关闭', 'Scheduled weekly report disabled')
+      );
     });
     qs('asst-save-schedule-btn')?.addEventListener('click', () => saveAssistantSchedule());
     qs('asst-daily-run-btn')?.addEventListener('click', () => triggerReportGenerate('daily'));
@@ -10636,7 +11168,7 @@
 
     qs('asst-report-copy-btn')?.addEventListener('click', () => {
       const rep = state.assistant.activeReport;
-      if (rep?.content) copyToClipboard(rep.content, '已复制报告 Markdown');
+      if (rep?.content) copyToClipboard(rep.content, I18N.tr('已复制报告 Markdown', 'Report Markdown copied'));
     });
 
     qs('asst-report-export-btn')?.addEventListener('click', () => {
@@ -10650,19 +11182,79 @@
       const rep = state.assistant.activeReport;
       if (!rep) return;
       openConfirmModal({
-        title: '确认删除历史报告',
-        desc: `确定要删除「${rep.title || rep.period_key || '该报告'}」吗？`,
-        warning: '删除后本地保存的 Markdown 报告文件将被移除。',
-        confirmText: '确认删除',
+        title: I18N.tr('确认删除历史报告', 'Delete Report'),
+        desc: I18N.tf('确定要删除「{title}」吗？', 'Delete "{title}"?', {
+          title: rep.title || rep.period_key || I18N.tr('该报告', 'this report'),
+        }),
+        warning: I18N.tr('删除后本地保存的 Markdown 报告文件将被移除。', 'The locally saved Markdown report file will be removed.'),
+        confirmText: I18N.tr('确认删除', 'Delete'),
         confirmDanger: true,
         onConfirm: async () => {
           await apiFetch(`/api/local/assistant/reports?id=${encodeURIComponent(rep.id)}`, { method: 'DELETE' });
           state.assistant.activeReport = null;
-          showToast('报告已删除', 'success');
+          showToast(I18N.tr('报告已删除', 'Report deleted'), 'success');
           await loadAssistantReports();
         },
       });
     });
+  }
+
+  function refreshUiForLanguageChange() {
+    if (state.mode === 'consent') {
+      if (state.consentSession) {
+        renderConsentCard(state.consentSession, state.consentTotalPending);
+      }
+      return;
+    }
+
+    const langSel = qs('set-language-select');
+    if (langSel) {
+      langSel.value = I18N.getPref();
+    }
+
+    renderGlobalStatus();
+    renderOverviewSetupBanner();
+    syncOnboardingModalState();
+    renderOverviewTab();
+    if (state.analytics?.data) {
+      renderOverviewAnalytics();
+    }
+    renderSessionsOwnerScopeBar();
+    renderSessionsRemoteHint();
+    renderSessionsFilters();
+    renderUnifiedSessionList();
+    updateSessionsStickyBar();
+    syncRelayFilterBarVisibility();
+    renderRelayList();
+    renderSettingsTab();
+    renderAssistantHeader();
+    renderAssistantEngineSelectors();
+    renderAssistantTemplates();
+    renderAssistantScheduleForm();
+    renderAssistantChatList();
+    renderAssistantChatMessages();
+    renderAssistantReportsList();
+    renderAssistantReportPreview();
+    if (state.assistant.installModal?.open) {
+      renderEngineInstallModal();
+    }
+    if (state.assistant.loginModal?.open) {
+      renderEngineLoginModal();
+    }
+    if (isShareModalOpen()) {
+      renderShareAttachedSummary();
+      setShareModalStage(state.shareModal.stage);
+      renderShareSessionPicker();
+      renderShareAnalyzeCard();
+      renderShareAnalyzeProgress();
+      renderModalLocalArtifactsLists();
+      renderModalRecipientTree();
+      renderShareStep3Summary();
+      renderShareWizardFooter();
+    }
+    if (state.assistant.initialized) {
+      loadAssistantStatus(false);
+    }
   }
 
   function navigateToTarget({ tab = '', subtab = '', chat_id = '', report_id = '', status = '' } = {}) {
@@ -10708,18 +11300,20 @@
     initToken();
     const params = new URLSearchParams(window.location.search);
     const view = (params.get('view') || '').trim();
+    const modeParam = (params.get('mode') || '').trim();
 
-    if (view === 'consent') {
+    if (view === 'consent' || modeParam === 'consent') {
       state.mode = 'consent';
       state.consentSessionKey = (params.get('session_key') || '').trim();
-      document.title = 'AgentFlow · 会话同步确认';
       document.body.className = 'mode-consent';
+      I18N.applyDomI18n();
       qs('consent-view').classList.remove('is-hidden');
       qs('app-shell').classList.add('is-hidden');
       if (typeof window.__snapConsentWindow === 'function') {
         window.__snapConsentWindow();
         requestAnimationFrame(() => window.__snapConsentWindow());
       }
+      I18N.onChange(() => refreshUiForLanguageChange());
       bindConsentActions();
       connectSSE();
       loadConsentSession(state.consentSessionKey);
@@ -10728,6 +11322,7 @@
 
     state.mode = 'control';
     document.body.className = 'mode-control-center';
+    I18N.applyDomI18n();
     qs('app-shell').classList.remove('is-hidden');
     qs('consent-view').classList.add('is-hidden');
 
@@ -10739,6 +11334,7 @@
     if (qs('sessions-start-date')) qs('sessions-start-date').value = sessInit.startDate;
     if (qs('sessions-end-date')) qs('sessions-end-date').value = sessInit.endDate;
 
+    I18N.onChange(() => refreshUiForLanguageChange());
     bindControlCenterEvents();
     connectSSE();
 
