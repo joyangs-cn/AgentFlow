@@ -25,6 +25,12 @@ export const SHARE_STAGES = {
   general: { key: 'general', label: '通用协作', label_en: 'General Collaboration', next: 'general' }
 };
 
+export const DEMO_SANDBOX_ENTERPRISE_ID = 'ent-demo-sandbox';
+export const DEMO_SANDBOX_ENTERPRISE_SLUG = 'demo-sandbox';
+export const DEMO_SANDBOX_DEPT_ID = 'dept-demo-sandbox';
+export const DEMO_BOT_USERNAME = 'demo_bot';
+export const DEMO_BOT_EMPLOYEE_ID = 'demo-bot';
+
 export function getShareStageLabel(stageKey, lang = getCurrentLang()) {
   const meta = SHARE_STAGES[stageKey] || SHARE_STAGES.general;
   return lang === 'en' && meta.label_en ? meta.label_en : meta.label;
@@ -4259,6 +4265,420 @@ export function openDatabase(dbPath, options = {}) {
     return Number(res.changes) > 0;
   }
 
+  /**
+   * Ensure the isolated public demo sandbox tenant, department, and demo_bot user exist.
+   * Only called on demand when DEMO_SANDBOX_ENABLED=true.
+   */
+  function ensureDemoSandboxTenant() {
+    let enterprise = getEnterpriseById(DEMO_SANDBOX_ENTERPRISE_ID);
+    if (!enterprise) {
+      enterprise = createEnterprise({
+        id: DEMO_SANDBOX_ENTERPRISE_ID,
+        slug: DEMO_SANDBOX_ENTERPRISE_SLUG,
+        name: 'AgentFlow Demo Sandbox'
+      });
+    }
+
+    let department = getDepartmentById(DEMO_SANDBOX_DEPT_ID);
+    if (!department) {
+      department = createDepartment({
+        id: DEMO_SANDBOX_DEPT_ID,
+        enterprise_id: DEMO_SANDBOX_ENTERPRISE_ID,
+        name: 'Demo Testers',
+        code: 'demo-testers',
+        sort_order: 1
+      });
+    }
+
+    const botRow = db
+      .prepare('SELECT id FROM admin_users WHERE lower(username) = lower(?) LIMIT 1')
+      .get(DEMO_BOT_USERNAME);
+    let botUser = botRow?.id ? getUserById(botRow.id) : null;
+    if (!botUser) {
+      botUser = createOrgUser({
+        username: DEMO_BOT_USERNAME,
+        password: crypto.randomBytes(18).toString('base64url'),
+        display_name: 'AgentFlow Bot',
+        role: 'employee',
+        enterprise_id: DEMO_SANDBOX_ENTERPRISE_ID,
+        department_id: DEMO_SANDBOX_DEPT_ID,
+        employee_id: DEMO_BOT_EMPLOYEE_ID,
+        email: '',
+        must_change_password: false
+      });
+    }
+
+    return { enterprise, department, botUser };
+  }
+
+  /**
+   * Remove expired or excess demo sandbox visitor accounts along with their isolated data.
+   */
+  function pruneExpiredDemoUsers({ ttlDays = 7, maxUsers = 500 } = {}) {
+    const safeTtlDays = Number.isFinite(Number(ttlDays)) && Number(ttlDays) >= 0 ? Number(ttlDays) : 7;
+    const safeMaxUsers = Number.isFinite(Number(maxUsers)) && Number(maxUsers) >= 1 ? Math.floor(Number(maxUsers)) : 500;
+    const cutoffMs = Date.now() - safeTtlDays * 86_400_000;
+
+    const demoRows = db
+      .prepare(
+        `
+      SELECT
+        u.id,
+        u.username,
+        u.employee_id,
+        u.created_at,
+        COALESCE(MAX(s.created_at), u.created_at) AS last_active_at
+      FROM admin_users u
+      LEFT JOIN admin_sessions s ON s.user_id = u.id
+      WHERE u.enterprise_id = ?
+        AND u.username LIKE 'demo\\_%' ESCAPE '\\'
+        AND u.username != ?
+      GROUP BY u.id
+      ORDER BY last_active_at ASC, u.id ASC
+    `
+      )
+      .all(DEMO_SANDBOX_ENTERPRISE_ID, DEMO_BOT_USERNAME);
+
+    if (demoRows.length === 0) {
+      return { pruned_count: 0 };
+    }
+
+    const expiredIds = new Set();
+    const activeRows = [];
+    for (const row of demoRows) {
+      const ts = Date.parse(row.last_active_at || row.created_at || '');
+      if (!Number.isFinite(ts) || ts <= cutoffMs) {
+        expiredIds.add(Number(row.id));
+      } else {
+        activeRows.push(row);
+      }
+    }
+
+    const keepLimit = Math.max(0, safeMaxUsers - 1);
+    const excessCount = Math.max(0, activeRows.length - keepLimit);
+    for (let i = 0; i < excessCount; i += 1) {
+      expiredIds.add(Number(activeRows[i].id));
+    }
+
+    if (expiredIds.size === 0) {
+      return { pruned_count: 0 };
+    }
+
+    const toPrune = demoRows.filter((r) => expiredIds.has(Number(r.id)));
+    const artifactPathsToUnlink = [];
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      for (const row of toPrune) {
+        const uid = Number(row.id);
+        const empId = String(row.employee_id || '').trim();
+        const suffix = row.username.startsWith('demo_') ? row.username.slice(5) : '';
+        const botSessionId = suffix ? `demo-bot-relay-${suffix}` : '';
+
+        if (empId) {
+          db.prepare('DELETE FROM events WHERE enterprise_id = ? AND employee_id = ?').run(
+            DEMO_SANDBOX_ENTERPRISE_ID,
+            empId
+          );
+        }
+        if (botSessionId) {
+          db.prepare('DELETE FROM events WHERE enterprise_id = ? AND session_id = ?').run(
+            DEMO_SANDBOX_ENTERPRISE_ID,
+            botSessionId
+          );
+        }
+
+        const shareRows = db
+          .prepare(
+            `
+          SELECT id
+          FROM session_shares
+          WHERE enterprise_id = ?
+            AND (shared_by_user_id = ? OR (? != '' AND session_id = ?))
+        `
+          )
+          .all(DEMO_SANDBOX_ENTERPRISE_ID, uid, botSessionId, botSessionId);
+        const shareIds = shareRows.map((r) => r.id).filter(Boolean);
+
+        const linkRows = db
+          .prepare('SELECT id FROM session_share_links WHERE enterprise_id = ? AND created_by_user_id = ?')
+          .all(DEMO_SANDBOX_ENTERPRISE_ID, uid);
+        const linkIds = linkRows.map((r) => r.id).filter(Boolean);
+
+        if (shareIds.length > 0) {
+          const ph = shareIds.map(() => '?').join(', ');
+          const artRows = db
+            .prepare(`SELECT storage_rel_path FROM session_share_artifacts WHERE share_id IN (${ph})`)
+            .all(...shareIds);
+          for (const a of artRows) {
+            if (a?.storage_rel_path) artifactPathsToUnlink.push(a.storage_rel_path);
+          }
+          db.prepare(`DELETE FROM session_share_artifacts WHERE share_id IN (${ph})`).run(...shareIds);
+          db.prepare(`DELETE FROM session_share_receipts WHERE share_id IN (${ph})`).run(...shareIds);
+          db.prepare(`DELETE FROM session_share_targets WHERE share_id IN (${ph})`).run(...shareIds);
+          db.prepare(`DELETE FROM session_shares WHERE id IN (${ph})`).run(...shareIds);
+        }
+
+        if (linkIds.length > 0) {
+          const ph = linkIds.map(() => '?').join(', ');
+          const artRows = db
+            .prepare(`SELECT storage_rel_path FROM session_share_artifacts WHERE link_id IN (${ph})`)
+            .all(...linkIds);
+          for (const a of artRows) {
+            if (a?.storage_rel_path) artifactPathsToUnlink.push(a.storage_rel_path);
+          }
+          db.prepare(`DELETE FROM session_share_artifacts WHERE link_id IN (${ph})`).run(...linkIds);
+          db.prepare(`DELETE FROM session_share_links WHERE id IN (${ph})`).run(...linkIds);
+        }
+
+        db.prepare('DELETE FROM session_share_receipts WHERE user_id = ?').run(uid);
+        db.prepare('DELETE FROM user_api_keys WHERE user_id = ?').run(uid);
+        db.prepare('DELETE FROM admin_sessions WHERE user_id = ?').run(uid);
+        db.prepare('DELETE FROM admin_users WHERE id = ?').run(uid);
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure
+      }
+      throw err;
+    }
+
+    for (const relPath of artifactPathsToUnlink) {
+      try {
+        const diskPath = resolveArtifactDiskPath(relPath);
+        if (fs.existsSync(diskPath)) {
+          fs.unlinkSync(diskPath);
+        }
+      } catch {
+        // Best-effort artifact cleanup
+      }
+    }
+
+    return { pruned_count: toPrune.length };
+  }
+
+  /**
+   * Auto-provision an isolated demo visitor account with pre-seeded sample sessions & an incoming handoff.
+   */
+  function createDemoSandboxAccount({ displayName = '', lang = 'zh', ttlDays = 7, maxUsers = 500 } = {}) {
+    const { botUser } = ensureDemoSandboxTenant();
+    pruneExpiredDemoUsers({ ttlDays, maxUsers });
+
+    const isEn = String(lang || '').trim().toLowerCase().startsWith('en');
+    let suffix = '';
+    let username = '';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidateSuffix = crypto.randomBytes(3).toString('hex');
+      const candidateUsername = `demo_${candidateSuffix}`;
+      const existing = db
+        .prepare('SELECT id FROM admin_users WHERE lower(username) = lower(?) LIMIT 1')
+        .get(candidateUsername);
+      if (!existing) {
+        suffix = candidateSuffix;
+        username = candidateUsername;
+        break;
+      }
+    }
+    if (!suffix || !username) {
+      throw createHttpError(
+        tr('体验账号生成繁忙，请稍后重试', 'Demo account provisioning is busy, please try again'),
+        503
+      );
+    }
+
+    const password = `Demo-${crypto.randomBytes(4).toString('hex')}`;
+    const employeeId = `demo-${suffix}`;
+    const cleanDisplayName =
+      String(displayName || '').trim().slice(0, 40) ||
+      (isEn ? `Demo User ${suffix}` : `体验用户 ${suffix}`);
+
+    const createdUser = createOrgUser({
+      username,
+      password,
+      display_name: cleanDisplayName,
+      role: 'employee',
+      enterprise_id: DEMO_SANDBOX_ENTERPRISE_ID,
+      department_id: DEMO_SANDBOX_DEPT_ID,
+      employee_id: employeeId,
+      email: '',
+      must_change_password: false
+    });
+
+    const nowMs = Date.now();
+    const min = 60_000;
+    const archSessionId = `demo-sess-arch-${suffix}`;
+    const mcpSessionId = `demo-sess-mcp-${suffix}`;
+    const botSessionId = `demo-bot-relay-${suffix}`;
+
+    const sampleEvents = [
+      {
+        event_uid: `demo-evt-${suffix}-1`,
+        agent_type: 'claude-code',
+        hook_event: 'turn_complete',
+        session_id: archSessionId,
+        turn_id: 'turn-1',
+        timestamp: new Date(nowMs - 95 * min).toISOString(),
+        enterprise_id: DEMO_SANDBOX_ENTERPRISE_ID,
+        department_id: DEMO_SANDBOX_DEPT_ID,
+        department: 'Demo Testers',
+        employee_id: employeeId,
+        employee_name: cleanDisplayName,
+        project_key: 'demo/agentflow-starter',
+        project_name: isEn ? 'AgentFlow Starter' : 'AgentFlow 示例项目',
+        workspace_path: '/workspace/agentflow-starter',
+        git_repo: 'github.com/joyangs-cn/AgentFlow',
+        git_branch: 'feat/demo-sandbox',
+        model: 'claude-sonnet-4-20250514',
+        prompt: isEn
+          ? 'Review our checkout idempotency guard and suggest edge-case unit tests.'
+          : '检查结账幂等校验逻辑，并补充并发重试的单元测试边界用例。',
+        response_summary: isEn
+          ? 'Added unique idempotency key validation and concurrent retry regression specs covering partial refunds.'
+          : '已完成幂等键唯一性校验重构，并补充并发重放与部分退款回滚单元测试。',
+        work_summary: isEn
+          ? 'Refactored checkout idempotency validation and added concurrency tests'
+          : '重构结账幂等校验逻辑并补充并发边界单测',
+        input_tokens: 14200,
+        output_tokens: 3400,
+        cache_read_tokens: 28000,
+        tools_used: ['Read', 'Edit', 'Bash'],
+        files_touched: ['src/checkout/idempotency.js', 'test/checkout.test.js'],
+        duration_ms: 8200
+      },
+      {
+        event_uid: `demo-evt-${suffix}-2`,
+        agent_type: 'codex',
+        hook_event: 'turn_complete',
+        session_id: archSessionId,
+        turn_id: 'turn-2',
+        timestamp: new Date(nowMs - 55 * min).toISOString(),
+        enterprise_id: DEMO_SANDBOX_ENTERPRISE_ID,
+        department_id: DEMO_SANDBOX_DEPT_ID,
+        department: 'Demo Testers',
+        employee_id: employeeId,
+        employee_name: cleanDisplayName,
+        project_key: 'demo/agentflow-starter',
+        project_name: isEn ? 'AgentFlow Starter' : 'AgentFlow 示例项目',
+        workspace_path: '/workspace/agentflow-starter',
+        git_repo: 'github.com/joyangs-cn/AgentFlow',
+        git_branch: 'feat/demo-sandbox',
+        model: 'gpt-5-codex',
+        prompt: isEn
+          ? 'Verify test coverage and optimize SQLite WAL checkpoint configuration.'
+          : '验证单测覆盖率并优化 SQLite WAL 模式下的并发写入吞吐。',
+        response_summary: isEn
+          ? 'Configured WAL mode with busy_timeout=5000ms and confirmed all 28 test suites pass.'
+          : '已配置 WAL 与 5000ms 锁等待策略，全量 28 项回归测试全部通过。',
+        work_summary: isEn
+          ? 'Tuned SQLite WAL concurrency and verified full regression suite'
+          : '优化 SQLite WAL 并发配置并完成全量回归验证',
+        input_tokens: 11800,
+        output_tokens: 2900,
+        cache_read_tokens: 19500,
+        reasoning_tokens: 1600,
+        tools_used: ['shell', 'apply_patch'],
+        files_touched: ['src/storage/sqlite.js'],
+        duration_ms: 6900
+      },
+      {
+        event_uid: `demo-evt-${suffix}-3`,
+        agent_type: 'antigravity',
+        hook_event: 'turn_complete',
+        session_id: mcpSessionId,
+        turn_id: 'turn-1',
+        timestamp: new Date(nowMs - 20 * min).toISOString(),
+        enterprise_id: DEMO_SANDBOX_ENTERPRISE_ID,
+        department_id: DEMO_SANDBOX_DEPT_ID,
+        department: 'Demo Testers',
+        employee_id: employeeId,
+        employee_name: cleanDisplayName,
+        project_key: 'demo/mcp-relay-guide',
+        project_name: isEn ? 'MCP Relay Walkthrough' : 'MCP 协作接力演练',
+        workspace_path: '/workspace/mcp-relay-guide',
+        git_repo: 'github.com/joyangs-cn/AgentFlow',
+        git_branch: 'main',
+        model: 'gemini-3-pro',
+        prompt: isEn
+          ? 'Generate a team handoff summary with Streamable HTTP MCP instructions.'
+          : '生成带 Streamable HTTP MCP 接力提示词的团队交接摘要。',
+        response_summary: isEn
+          ? 'Prepared structured handoff summary ready for downstream MCP context absorption and public link sharing.'
+          : '已整理结构化交接摘要，可用于生成只读分享外链或在下游 AI 助手中通过 MCP 接力吸收。',
+        work_summary: isEn
+          ? 'Prepared structured MCP relay handoff summary for team review'
+          : '整理 MCP 接力交接摘要并就绪团队评审与外链分享',
+        input_tokens: 9600,
+        output_tokens: 2600,
+        cache_read_tokens: 15000,
+        tools_used: ['read_file', 'call_mcp_tool'],
+        files_touched: ['docs/handoff-checklist.md'],
+        duration_ms: 5400
+      }
+    ];
+
+    const botEvent = {
+      event_uid: `demo-evt-${suffix}-bot`,
+      agent_type: 'claude-code',
+      hook_event: 'turn_complete',
+      session_id: botSessionId,
+      turn_id: 'turn-1',
+      timestamp: new Date(nowMs - 10 * min).toISOString(),
+      enterprise_id: DEMO_SANDBOX_ENTERPRISE_ID,
+      department_id: DEMO_SANDBOX_DEPT_ID,
+      department: 'Demo Testers',
+      employee_id: DEMO_BOT_EMPLOYEE_ID,
+      employee_name: 'AgentFlow Bot',
+      project_key: 'demo/welcome-relay',
+      project_name: isEn ? 'Welcome Relay Demo' : '欢迎体验接力流转',
+      workspace_path: '/workspace/welcome-relay',
+      git_repo: 'github.com/joyangs-cn/AgentFlow',
+      git_branch: 'main',
+      model: 'claude-sonnet-4-20250514',
+      prompt: isEn
+        ? 'Prepare an onboarding context handoff explaining how AgentFlow MCP relay works.'
+        : '准备一份新手引导交接上下文，演示如何通过 AgentFlow 接力工作台与 MCP 吸收前序记忆。',
+      response_summary: isEn
+        ? 'Summary ready: 1) Inspect this incoming handoff or copy its MCP prompt; 2) Download the desktop client and click Sign In to link your personal mr_pat_ key; 3) Share your own session as a read-only link.'
+        : '交接就绪：1）可直接查看本条待接力记录或复制 MCP 接力提示词；2）下载桌面客户端后一键浏览器授权登录即可同步本机对话；3）支持为任意会话生成免登录只读分享外链。',
+      work_summary: isEn
+        ? 'Prepared interactive AgentFlow onboarding relay for your sandbox account'
+        : '为您准备了交互式 AgentFlow 体验引导接力会话',
+      input_tokens: 6400,
+      output_tokens: 1850,
+      cache_read_tokens: 9200,
+      tools_used: ['Read', 'Write'],
+      files_touched: ['README.md'],
+      duration_ms: 4100
+    };
+
+    ingestEvents([...sampleEvents, botEvent], { enterpriseId: DEMO_SANDBOX_ENTERPRISE_ID });
+
+    const sampleShare = createSessionShare(
+      {
+        session_id: botSessionId,
+        title: isEn
+          ? 'Welcome to AgentFlow Demo · Interactive Relay Handoff'
+          : '欢迎体验 AgentFlow · 交互式接力示范',
+        stage: 'design',
+        handoff_note: isEn
+          ? 'This is a live handoff sent by AgentFlow Bot to your isolated sandbox account. Try clicking Acknowledge, copying the MCP prompt, or creating a read-only share link from your own sessions.'
+          : '这是 AgentFlow Bot 发送给您专属体验账号的接力演示记录。您可以尝试点击「确认吸收」、复制 MCP 接力提示词，或基于自己的示例会话生成免登录分享外链。',
+        user_ids: [createdUser.id]
+      },
+      { user: botUser }
+    );
+
+    return {
+      user: createdUser,
+      credentials: { username, password },
+      seeded_events: sampleEvents.length,
+      sample_share_id: sampleShare.id
+    };
+  }
+
   // ---- Session Sharing & Relay Handoff ----
 
   function createHttpError(message, statusCode = 400) {
@@ -5401,18 +5821,23 @@ export function openDatabase(dbPath, options = {}) {
       return { enterprise: null, departments: [], users: [] };
     }
 
-    const departments = db
-      .prepare(
-        `
+    const isSandboxEmployee =
+      entRow.id === DEMO_SANDBOX_ENTERPRISE_ID && role === 'employee' && Boolean(user?.id);
+
+    const departments = isSandboxEmployee
+      ? []
+      : db
+          .prepare(
+            `
       SELECT id, enterprise_id, parent_id, name, code, sort_order
       FROM departments
       WHERE enterprise_id = ?
       ORDER BY sort_order ASC, name ASC
     `
-      )
-      .all(entRow.id);
+          )
+          .all(entRow.id);
 
-    const userRows = db
+    const rawUserRows = db
       .prepare(
         `
       SELECT u.id, u.username, u.display_name, u.role, u.enterprise_id, u.department_id,
@@ -5424,6 +5849,12 @@ export function openDatabase(dbPath, options = {}) {
     `
       )
       .all(entRow.id);
+
+    const userRows = isSandboxEmployee
+      ? rawUserRows.filter(
+          (u) => Number(u.id) === Number(user.id) || u.username === DEMO_BOT_USERNAME
+        )
+      : rawUserRows;
 
     return {
       enterprise: sanitizeEnterprise(entRow, { includeIngestKey: false }),
@@ -5556,6 +5987,38 @@ export function openDatabase(dbPath, options = {}) {
     };
   }
 
+  function assertDemoSandboxShareTargetsAllowed(enterpriseId, user, targets) {
+    const role = user ? normalizeRole(user.role) : 'super_admin';
+    if (
+      enterpriseId !== DEMO_SANDBOX_ENTERPRISE_ID ||
+      role !== 'employee' ||
+      user?.username === DEMO_BOT_USERNAME ||
+      !Array.isArray(targets) ||
+      targets.length === 0
+    ) {
+      return;
+    }
+    const botRow = db
+      .prepare('SELECT id FROM admin_users WHERE enterprise_id = ? AND username = ? LIMIT 1')
+      .get(DEMO_SANDBOX_ENTERPRISE_ID, DEMO_BOT_USERNAME);
+    const allowedIds = new Set([String(user?.id || '')]);
+    if (botRow?.id) {
+      allowedIds.add(String(botRow.id));
+    }
+    const hasForbidden = targets.some(
+      (t) => t.target_type !== 'user' || !allowedIds.has(String(t.target_id))
+    );
+    if (hasForbidden) {
+      throw createHttpError(
+        tr(
+          '体验沙盒内账号相互隔离，不可向其他体验访客或整个体验部门分享会话',
+          'Demo sandbox accounts are isolated from each other and cannot share sessions with other visitors or the whole demo department'
+        ),
+        403
+      );
+    }
+  }
+
   function createSessionShare(
     {
       session_id = '',
@@ -5665,6 +6128,7 @@ export function openDatabase(dbPath, options = {}) {
       recipients,
       departments
     });
+    assertDemoSandboxShareTargetsAllowed(enterpriseId, user, targets);
 
     const cleanTitle = String(title || '').trim().slice(0, 160) || derivedTitle;
     const cleanStage = normalizeShareStage(stage);
@@ -6357,6 +6821,9 @@ export function openDatabase(dbPath, options = {}) {
           departments: patch.departments || []
         })
       : null;
+    if (nextTargets) {
+      assertDemoSandboxShareTargetsAllowed(row.enterprise_id, user, nextTargets);
+    }
 
     const now = new Date().toISOString();
     db.exec('BEGIN IMMEDIATE;');
@@ -8294,6 +8761,9 @@ export function openDatabase(dbPath, options = {}) {
     createOrgUser,
     updateOrgUser,
     deleteOrgUser,
+    ensureDemoSandboxTenant,
+    pruneExpiredDemoUsers,
+    createDemoSandboxAccount,
     listShareColleagues,
     listShareableSessions,
     createSessionShare,

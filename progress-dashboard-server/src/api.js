@@ -11,7 +11,7 @@ import {
   parseCookies
 } from './auth.js';
 import { createMcpHandler } from './mcp.js';
-import { resolveRequestLang, runWithLang, tr } from './i18n.js';
+import { getCurrentLang, resolveRequestLang, runWithLang, tr } from './i18n.js';
 import { enrichUserRecord, normalizeRole } from './rbac.js';
 import { getReleaseNotesPayload } from './release-notes.js';
 import {
@@ -974,6 +974,7 @@ export function createApiHandler({ config, repo }) {
   const mcp = createMcpHandler(repo);
   const loginRateLimiter = createLoginRateLimiter();
   const cliExchangeRateLimiter = createLoginRateLimiter({ maxAttempts: 15, windowMs: 5 * 60_000 });
+  const demoCreateRateLimiter = createLoginRateLimiter({ maxAttempts: 10, windowMs: 10 * 60_000 });
 
   if (config.authEnabled && typeof repo.ensureDefaultAdmin === 'function') {
     repo.ensureDefaultAdmin({
@@ -1115,7 +1116,8 @@ export function createApiHandler({ config, repo }) {
           auth_required: Boolean(config.authEnabled || config.ingestApiKey || config.adminApiKey),
           ingest_auth_required: Boolean(config.ingestApiKey),
           admin_auth_required: Boolean(config.authEnabled || config.adminApiKey),
-          login_required: Boolean(config.authEnabled)
+          login_required: Boolean(config.authEnabled),
+          demo_sandbox_enabled: Boolean(config.demoSandboxEnabled)
         });
       }
 
@@ -1264,6 +1266,7 @@ export function createApiHandler({ config, repo }) {
           login_required: Boolean(config.authEnabled),
           auth_method: auth.method,
           admin_api_key_configured: Boolean(config.adminApiKey),
+          demo_sandbox_enabled: Boolean(config.demoSandboxEnabled),
           user: auth.user
         });
       }
@@ -1330,6 +1333,61 @@ export function createApiHandler({ config, repo }) {
           200,
           { ok: true },
           { 'Set-Cookie': buildClearCookie({ secure: isSecureRequest(req) }) }
+        );
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/demo') {
+        if (!config.demoSandboxEnabled || !config.authEnabled) {
+          return sendJson(res, 403, {
+            error: tr(
+              '当前服务未开启公开体验沙盒（DEMO_SANDBOX_ENABLED=false）',
+              'Public demo sandbox is disabled on this server (DEMO_SANDBOX_ENABLED=false)'
+            )
+          });
+        }
+
+        const clientIp = getClientIp(req);
+        const rate = demoCreateRateLimiter.check(clientIp);
+        if (!rate.allowed) {
+          return sendJson(
+            res,
+            429,
+            {
+              error: tr(
+                `创建体验账号过于频繁，请在 ${rate.retryAfterSec} 秒后重试`,
+                `Too many demo account requests, please retry in ${rate.retryAfterSec}s`
+              )
+            },
+            { 'Retry-After': String(rate.retryAfterSec) }
+          );
+        }
+        demoCreateRateLimiter.recordFailure(clientIp);
+
+        const body = await readOptionalJsonBody(req, 16 * 1024);
+        const created = repo.createDemoSandboxAccount({
+          displayName: body?.display_name || '',
+          lang: getCurrentLang(),
+          ttlDays: config.demoSandboxTtlDays,
+          maxUsers: config.demoSandboxMaxUsers
+        });
+
+        const session = repo.createSession(created.user, config.sessionTtlHours);
+        const cookie = buildSessionCookie(session.token, {
+          maxAgeSec: config.sessionTtlHours * 3600,
+          secure: isSecureRequest(req)
+        });
+        return sendJson(
+          res,
+          201,
+          {
+            ok: true,
+            user: session.user,
+            credentials: created.credentials,
+            expires_at: session.expires_at,
+            seeded_events: created.seeded_events,
+            sample_share_id: created.sample_share_id
+          },
+          { 'Set-Cookie': cookie }
         );
       }
 
@@ -2293,8 +2351,10 @@ export function createApiHandler({ config, repo }) {
         if (auth.invalidCredential) {
           return sendJson(res, 401, { error: 'Unauthorized: invalid MCP token or API key' });
         }
-        if (!auth.authenticated && config.adminApiKey) {
-          return sendJson(res, 401, { error: 'Unauthorized: invalid or missing admin API key' });
+        if (!auth.authenticated && (config.authEnabled || config.adminApiKey)) {
+          return sendJson(res, 401, {
+            error: 'Unauthorized: please provide a valid personal API key (mr_pat_...) or admin API key'
+          });
         }
 
         // When ADMIN_API_KEY is unset and no credentials are supplied, preserve local compatibility

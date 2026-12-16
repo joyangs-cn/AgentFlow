@@ -77,7 +77,8 @@ test('Streamable HTTP /mcp supports 2025-03-26, 2024-11-05, and all 12 admin & s
   const instance = await startServer({
     port: 0,
     host: '127.0.0.1',
-    dbPath
+    dbPath,
+    authEnabled: false
   });
 
   try {
@@ -271,6 +272,59 @@ test('mcp-stdio.js works in remote SERVER_URL mode with ADMIN_API_KEY', async ()
 
     assert.equal(responses[3].result.isError, true);
     assert.match(stderr, /remote API mode/);
+  } finally {
+    await instance.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Streamable HTTP /mcp blocks unauthenticated requests when AUTH_ENABLED=true without ADMIN_API_KEY', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-mcp-auth-strict-'));
+  const dbPath = path.join(dir, 'mcp-auth.db');
+  const instance = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath,
+    authEnabled: true,
+    adminUsername: 'admin',
+    adminPassword: 'StrongPassword123!'
+  });
+
+  try {
+    instance.repo.ingestEvents(buildDemoEvents());
+
+    const unauthRes = await postMcp(instance.url, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'get_team_overview', arguments: { days: 7 } }
+    });
+    assert.equal(unauthRes.status, 401);
+
+    const ent = instance.repo.createEnterprise({ name: 'Acme', slug: 'acme' });
+    const member = instance.repo.createOrgUser({
+      username: 'alice',
+      password: 'AlicePassword1!',
+      display_name: 'Alice',
+      role: 'employee',
+      enterprise_id: ent.id,
+      employee_id: 'emp-alice'
+    });
+    const pat = instance.repo.issueUserApiKey(member.id, 'test-pat');
+
+    const patRes = await postMcp(
+      instance.url,
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'get_team_overview', arguments: { days: 7 } }
+      },
+      { Authorization: `Bearer ${pat}` }
+    );
+    assert.equal(patRes.status, 200);
+    assert.equal(patRes.body.result.isError, false);
+    assert.equal(patRes.body.result.structuredContent.summary.total_events, 0);
   } finally {
     await instance.stop();
     fs.rmSync(dir, { recursive: true, force: true });

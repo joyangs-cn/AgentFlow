@@ -2,6 +2,34 @@ import { getCurrentLang } from './i18n.js';
 
 export const RELEASE_NOTES = [
   {
+    version: '0.2.32',
+    date: '2026-12-16',
+    tag: 'v0.2.32',
+    summary: '新增按 .env 控制的公开体验沙盒自动账号体系、强化 /mcp 鉴权并统一切换默认域名至 flow.joyangs.cn',
+    summary_en:
+      'Added .env-gated Public Demo Sandbox auto-provisioning, strict /mcp authentication under AUTH_ENABLED=true, and default flow.joyangs.cn endpoints',
+    highlights: [
+      {
+        type: 'feat',
+        text: '新增 DEMO_SANDBOX_ENABLED（默认 false）开关与 POST /api/auth/demo 一键体验：开启后自动创建隔离沙盒账号（demo_xxxxxx）并预置中英双语示例会话与接力演练，支持按 TTL 与人数上限自动清理，且与团队生产企业完全隔离',
+        text_en:
+          'Added DEMO_SANDBOX_ENABLED (default false) and POST /api/auth/demo one-click sandbox provisioning with isolated visitor accounts, localized starter sessions/handoffs, and automatic TTL/cap pruning'
+      },
+      {
+        type: 'fix',
+        text: '修复 AUTH_ENABLED=true 且未配置 ADMIN_API_KEY 时 POST /mcp 允许未鉴权访问的安全漏洞，未携带有效 mr_pat_* 或管理员密钥统一返回 401',
+        text_en:
+          'Fixed /mcp access control when AUTH_ENABLED=true without ADMIN_API_KEY, requiring a valid personal mr_pat_* or admin API key'
+      },
+      {
+        type: 'ux',
+        text: '全端默认服务地址与服务端在线升级默认源统一切换为 https://flow.joyangs.cn',
+        text_en:
+          'Updated default server and remote self-upgrade source URLs across server, web UI, CLI, and desktop clients to https://flow.joyangs.cn'
+      }
+    ]
+  },
+  {
     version: '0.2.31',
     date: '2026-12-16',
     tag: 'v0.2.31',
@@ -605,7 +633,7 @@ export function getReleaseNotesPayload(latestVersion, lang = getCurrentLang()) {
       : []
   }));
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.31',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.32',
     releases
   };
 }

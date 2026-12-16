@@ -1370,7 +1370,7 @@
     const loggedIn = isAccountLoggedIn(st);
     const serverDisplay = qs('ob-server-url-display');
     if (serverDisplay) {
-      serverDisplay.textContent = st.server_url || st.default_server_url || 'https://agent-reporter.modelpk.cn';
+      serverDisplay.textContent = st.server_url || st.default_server_url || 'https://flow.joyangs.cn';
     }
 
     const s1Badge = qs('ob-step1-badge');
@@ -1500,7 +1500,7 @@
   function syncServerUrlInputs(st = state.status, force = false) {
     if (!st) return;
     const serverUrl = String(st.server_url || '');
-    const defaultUrl = String(st.default_server_url || 'https://agent-reporter.modelpk.cn');
+    const defaultUrl = String(st.default_server_url || 'https://flow.joyangs.cn');
     const pairs = [
       { el: qs('set-server-url-input'), dirtyKey: 'setDirty', hintEl: qs('set-server-url-hint') },
       { el: qs('ob-server-url-input'), dirtyKey: 'obDirty', hintEl: qs('ob-server-url-hint') },
@@ -1580,7 +1580,7 @@
       const savedUrl = String(res?.config?.server_url || '');
       if (qs('set-server-url-input')) qs('set-server-url-input').value = savedUrl;
       if (qs('ob-server-url-input')) qs('ob-server-url-input').value = savedUrl;
-      if (qs('ob-server-url-display')) qs('ob-server-url-display').textContent = savedUrl || 'https://agent-reporter.modelpk.cn';
+      if (qs('ob-server-url-display')) qs('ob-server-url-display').textContent = savedUrl || 'https://flow.joyangs.cn';
       if (state.onboarding.showServerEdit) {
         state.onboarding.showServerEdit = false;
         qs('ob-server-edit-row')?.classList.add('is-hidden');
@@ -7570,7 +7570,7 @@
   // =========================================================
   // Tab 4: Settings (Auth, Hooks, Autostart & Privacy Policy)
   // =========================================================
-  function resolveSafeHttpUrl(rawUrl, fallback = 'https://agent-reporter.modelpk.cn') {
+  function resolveSafeHttpUrl(rawUrl, fallback = 'https://flow.joyangs.cn') {
     try {
       const parsed = new URL(String(rawUrl || '').trim() || fallback);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {

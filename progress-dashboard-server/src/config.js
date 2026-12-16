@@ -6,7 +6,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const PACKAGE_ROOT = path.resolve(__dirname, '..');
-export const VERSION = '0.2.31';
+export const VERSION = '0.2.32';
 
 /**
  * Per-1M-token USD pricing table for cost estimation.
@@ -124,7 +124,7 @@ function resolveDbSidecarDir(rawDir, dbPath, dirName, tmpPrefix) {
 
 function normalizeUpgradeSourceUrl(rawUrl) {
   const clean = String(rawUrl ?? '').trim().replace(/\/+$/, '');
-  return clean || 'https://agent-reporter.modelpk.cn';
+  return clean || 'https://flow.joyangs.cn';
 }
 
 function parsePositiveInt(value, defaultValue) {
@@ -182,7 +182,7 @@ export function loadConfig(overrides = {}) {
     serverReleasesDir,
     serverBackupsDir,
     upgradeSourceUrl: normalizeUpgradeSourceUrl(
-      overrides.upgradeSourceUrl ?? env.UPGRADE_SOURCE_URL ?? 'https://agent-reporter.modelpk.cn'
+      overrides.upgradeSourceUrl ?? env.UPGRADE_SOURCE_URL ?? 'https://flow.joyangs.cn'
     ),
     selfUpgradeEnabled: parseBooleanFlag(overrides.selfUpgradeEnabled ?? env.SELF_UPGRADE_ENABLED, true),
     upgradeHealthTimeoutMs: parsePositiveInt(
@@ -204,6 +204,9 @@ export function loadConfig(overrides = {}) {
     adminPassword,
     adminPasswordIsDefault: !hasExplicitPassword,
     sessionTtlHours,
+    demoSandboxEnabled: parseBooleanFlag(overrides.demoSandboxEnabled ?? env.DEMO_SANDBOX_ENABLED, false),
+    demoSandboxTtlDays: parsePositiveInt(overrides.demoSandboxTtlDays ?? env.DEMO_SANDBOX_TTL_DAYS, 7),
+    demoSandboxMaxUsers: parsePositiveInt(overrides.demoSandboxMaxUsers ?? env.DEMO_SANDBOX_MAX_USERS, 500),
     publicDir: path.resolve(overrides.publicDir ?? env.PUBLIC_DIR ?? path.join(packageRoot, 'public')),
     downloadsDir: path.resolve(
       overrides.downloadsDir ?? env.DOWNLOADS_DIR ?? path.join(packageRoot, 'downloads')

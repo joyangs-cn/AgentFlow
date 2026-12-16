@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	DefaultServerURL  = "https://agent-reporter.modelpk.cn"
+	DefaultServerURL  = "https://flow.joyangs.cn"
 	EnvHome           = "MODEL_REPORTER_HOME"
 	EnvServerURL      = "MODEL_REPORTER_SERVER_URL"
 	EnvAPIKey         = "MODEL_REPORTER_API_KEY"

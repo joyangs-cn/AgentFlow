@@ -15,7 +15,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.2.31"
+var Version = "0.2.32"
 
 func main() {
 	rawCfg, _ := config.LoadFileFrom("")

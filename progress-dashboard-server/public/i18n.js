@@ -161,6 +161,7 @@ const STATIC_DICT = {
   },
   'hero.primaryDownload': { zh: '下载 macOS 客户端 (.dmg)', en: 'Download for macOS (.dmg)' },
   'hero.enterWorkspace': { zh: '进入团队空间', en: 'Open Workspace' },
+  'hero.tryDemo': { zh: '一键生成体验账号', en: 'Try Live Demo' },
   'hero.primaryMeta': {
     zh: 'Universal 通用镜像 · Apple Silicon & Intel',
     en: 'Universal Image · Apple Silicon & Intel'
@@ -299,8 +300,8 @@ const STATIC_DICT = {
     en: 'Launch at Login: <strong style="color:#059669;">Enabled</strong>'
   },
   'showcase.set.bot2Html': {
-    zh: '版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.31</strong> · 检查更新',
-    en: 'Version: <strong class="lp-mono-inline" data-lp-version>v0.2.31</strong> · Check Updates'
+    zh: '版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.32</strong> · 检查更新',
+    en: 'Version: <strong class="lp-mono-inline" data-lp-version>v0.2.32</strong> · Check Updates'
   },
   'showcase.set.bot3': { zh: '退出客户端', en: 'Quit Client' },
   'showcase.set.swClaude': { zh: '切换 Claude Code 连接', en: 'Toggle Claude Code hook' },
@@ -726,6 +727,23 @@ const STATIC_DICT = {
   'login.passwordLabel': { zh: '登录密码', en: 'Password' },
   'login.passwordPlaceholder': { zh: '请输入登录密码', en: 'Enter password' },
   'login.submit': { zh: '登录管理看板', en: 'Sign In' },
+  'login.tryDemoHint': {
+    zh: '没有团队账号？可一键生成完全隔离的体验沙盒账号（含示例会话，7 天无操作自动清理）。',
+    en: 'No team account yet? Provision an isolated sandbox account with starter sessions (auto-cleaned after 7 days of inactivity).'
+  },
+  'login.tryDemo': { zh: '一键创建体验账号并登录', en: 'Create Demo Account & Sign In' },
+  'demo.creating': { zh: '正在生成体验账号...', en: 'Creating demo account...' },
+  'demo.bannerText': {
+    zh: '体验沙盒模式（与生产团队数据完全隔离）：当前账号 {username}，密码 {password}。',
+    en: 'Demo Sandbox Mode (isolated from production teams): Username {username}, Password {password}.'
+  },
+  'demo.bannerTextNoCreds': {
+    zh: '体验沙盒模式：当前账号 {username} 与其他体验访客及生产团队数据完全隔离。',
+    en: 'Demo Sandbox Mode: Account {username} is isolated from other demo visitors and production teams.'
+  },
+  'demo.copyCreds': { zh: '复制账号密码', en: 'Copy Credentials' },
+  'demo.copied': { zh: '已复制体验账号与密码', en: 'Demo credentials copied' },
+  'demo.dismiss': { zh: '关闭', en: 'Dismiss' },
   'login.toggleApiKey': { zh: '使用 ADMIN_API_KEY 密钥访问', en: 'Sign in with ADMIN_API_KEY' },
   'login.apiKeyPlaceholder': { zh: '输入 ADMIN_API_KEY...', en: 'Enter ADMIN_API_KEY...' },
   'login.apiKeySubmit': { zh: '验证进入', en: 'Verify & Enter' },

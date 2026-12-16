@@ -144,6 +144,20 @@
   color: var(--lp-ink);
 }
 
+.lp-btn-secondary {
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+  border-color: rgba(37, 99, 235, 0.28);
+  box-shadow: var(--lp-shadow-sm);
+}
+
+.lp-btn-secondary:hover {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: rgba(37, 99, 235, 0.45);
+  color: #1e40af;
+  transform: translateY(-1px);
+}
+
 .lp-btn-ghost {
   background: transparent;
   color: var(--lp-muted);

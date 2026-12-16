@@ -275,7 +275,7 @@ test('Remote sessions API: list, detail, filtering, subagent folding, and RBAC/m
     // Verify restricted 3-platform DOWNLOAD_PLATFORMS entries in /downloads/manifest.json
     const manifestRes = await apiJson(instance.url, '/downloads/manifest.json');
     assert.equal(manifestRes.status, 200);
-    assert.equal(manifestRes.body.version, '0.2.31');
+    assert.equal(manifestRes.body.version, '0.2.32');
     assert.deepEqual(Object.keys(manifestRes.body.binaries).sort(), [
       'linux-amd64',
       'macos-dmg',

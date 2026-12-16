@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AgentFlow · 跨 AI 编程工具的会话协作与分享桌面端</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64' fill='none'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='6' y1='58' x2='58' y2='6' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%230B132B'/%3E%3Cstop offset='38%25' stop-color='%231E3A8A'/%3E%3Cstop offset='72%25' stop-color='%232563EB'/%3E%3Cstop offset='100%25' stop-color='%2306B6D4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='4' y='4' width='56' height='56' rx='14' fill='url(%23g)'/%3E%3Cpath d='M40 17 A17 17 0 1 0 48 26' stroke='%23E0F2FE' stroke-width='2.6' stroke-linecap='round'/%3E%3Ccircle cx='45' cy='21' r='3.5' fill='%2367E8F9'/%3E%3Crect x='21' y='31' width='5.2' height='12' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='29.4' y='25' width='5.2' height='18' rx='2.6' fill='%23FFFFFF'/%3E%3Crect x='37.8' y='20' width='5.2' height='23' rx='2.6' fill='%23FFFFFF'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/styles.css?v=0.2.31" />
-  <link rel="stylesheet" href="/landing.css?v=0.2.31" />
+  <link rel="stylesheet" href="/styles.css?v=0.2.32" />
+  <link rel="stylesheet" href="/landing.css?v=0.2.32" />
 </head>
 <body>
   <!-- ==================== 未登录首页 (#landing-page · AgentFlow 协作与分享) ==================== -->
@@ -33,7 +33,7 @@
             <rect x="38.3" y="20" width="5.2" height="23.5" rx="2.6" fill="#FFFFFF" />
           </svg>
           <span>AgentFlow</span>
-          <span class="lp-version-chip lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志" data-i18n-title="nav.releaseNotesTitle">v0.2.31</span>
+          <span class="lp-version-chip lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志" data-i18n-title="nav.releaseNotesTitle">v0.2.32</span>
         </a>
 
         <nav class="lp-nav-links" aria-label="首页导航" data-i18n-aria-label="nav.aria">
@@ -71,7 +71,7 @@
             <span class="lp-pulse-dot" aria-hidden="true"></span>
             <span data-i18n="hero.eyebrow">AgentFlow Desktop · 跨 AI 编程工具的上下文协作、分享与 AI 助手桌面端</span>
             <span class="lp-eyebrow-sep" aria-hidden="true"></span>
-            <span class="lp-eyebrow-ver lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志" data-i18n-title="nav.releaseNotesTitle">v0.2.31</span>
+            <span class="lp-eyebrow-ver lp-version-btn" data-lp-version data-open-release-notes role="button" tabindex="0" title="查看更新日志" data-i18n-title="nav.releaseNotesTitle">v0.2.32</span>
           </div>
 
           <h1 class="lp-hero-title" data-i18n-html="hero.titleHtml">
@@ -93,6 +93,7 @@
               <span id="landing-primary-download-label" data-i18n="hero.primaryDownload">下载 macOS 客户端 (.dmg)</span>
             </a>
             <button type="button" id="btn-hero-login" class="lp-btn lp-btn-outline lp-btn-lg" data-i18n="hero.enterWorkspace">进入团队空间</button>
+            <button type="button" id="btn-hero-demo" class="lp-btn lp-btn-secondary lp-btn-lg is-hidden" data-i18n="hero.tryDemo">一键生成体验账号</button>
           </div>
 
           <div class="lp-hero-platforms">
@@ -139,7 +140,7 @@
                     </svg>
                     <div class="lp-sidebar-brand-text">
                       <strong>AgentFlow</strong>
-                      <span class="lp-sidebar-brand-ver" data-lp-version>v0.2.31</span>
+                      <span class="lp-sidebar-brand-ver" data-lp-version>v0.2.32</span>
                     </div>
                   </div>
 
@@ -471,7 +472,7 @@
 
                     <div class="lp-settings-bottom-bar">
                       <span data-i18n-html="showcase.set.bot1Html">开机自启动：<strong style="color:#059669;">默认开启</strong></span>
-                      <span data-i18n-html="showcase.set.bot2Html">版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.31</strong> · 检查更新</span>
+                      <span data-i18n-html="showcase.set.bot2Html">版本号：<strong class="lp-mono-inline" data-lp-version>v0.2.32</strong> · 检查更新</span>
                       <span data-i18n="showcase.set.bot3">退出客户端</span>
                     </div>
                   </div>
@@ -794,7 +795,7 @@
               <p class="lp-download-desc" data-i18n="dl.macDesc">原生 Cocoa 菜单栏桌面端，集成接力工作台、统一会话树、本地 AI 助手与定时日/周报，默认开机静默常驻并支持应用内一键更新。</p>
 
               <div class="lp-download-meta">
-                <span data-lp-version>v0.2.31</span>
+                <span data-lp-version>v0.2.32</span>
                 <span>·</span>
                 <span data-dl-size="macos-dmg">macOS 12+ (.dmg)</span>
               </div>
@@ -823,7 +824,7 @@
               <p class="lp-download-desc" data-i18n="dl.winDesc">单文件原生桌面应用，常驻系统托盘并自动记忆窗口尺寸，零命令行即可完成接力分享、本地 AI 助手问答与在线更新。</p>
 
               <div class="lp-download-meta">
-                <span data-lp-version>v0.2.31</span>
+                <span data-lp-version>v0.2.32</span>
                 <span>·</span>
                 <span data-dl-size="windows-amd64">Windows x64 (.exe)</span>
               </div>
@@ -853,13 +854,13 @@
               <p class="lp-download-desc" data-i18n="dl.linuxDesc">面向远程开发机与容器环境的零依赖二进制，支持浏览器授权登录与会话分享管理。</p>
 
               <div class="lp-download-meta">
-                <span data-lp-version>v0.2.31</span>
+                <span data-lp-version>v0.2.32</span>
                 <span>·</span>
                 <span data-dl-size="linux-amd64">linux-amd64</span>
               </div>
 
               <div class="lp-cli-box">
-                <pre><code id="landing-linux-cli-cmd">curl -fsSL https://agent-reporter.modelpk.cn/downloads/agent-flow-linux-amd64 -o agent-flow &amp;&amp; chmod +x agent-flow
+                <pre><code id="landing-linux-cli-cmd">curl -fsSL https://flow.joyangs.cn/downloads/agent-flow-linux-amd64 -o agent-flow &amp;&amp; chmod +x agent-flow
 ./agent-flow install --targets all &amp;&amp; ./agent-flow login</code></pre>
               </div>
 
@@ -1050,6 +1051,22 @@
         <div class="alert-actions">
           <button type="button" id="btn-error-auth" class="btn btn-sm btn-secondary is-hidden" data-i18n="ws.errConfigKey">配置访问密钥</button>
           <button type="button" id="btn-error-retry" class="btn btn-sm btn-secondary" data-i18n="ws.retry">重试</button>
+        </div>
+      </div>
+
+      <!-- 体验沙盒账号提示横幅 -->
+      <div id="demo-sandbox-banner" class="alert-banner alert-info is-hidden" role="status">
+        <div class="alert-content">
+          <svg class="icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10" />
+            <line x1="12" y1="16" x2="12" y2="12" />
+            <line x1="12" y1="8" x2="12.01" y2="8" />
+          </svg>
+          <span id="demo-sandbox-banner-text"></span>
+        </div>
+        <div class="alert-actions">
+          <button type="button" id="btn-copy-demo-creds" class="btn btn-sm btn-secondary" data-i18n="demo.copyCreds">复制账号密码</button>
+          <button type="button" id="btn-dismiss-demo-banner" class="btn btn-sm btn-ghost" data-i18n="demo.dismiss">关闭</button>
         </div>
       </div>
 
@@ -1532,6 +1549,11 @@
         <button type="submit" id="btn-login-submit" class="btn btn-primary btn-block" data-i18n="login.submit">登录管理看板</button>
       </form>
 
+      <div id="login-demo-section" class="login-demo-section is-hidden">
+        <p class="login-demo-hint" data-i18n="login.tryDemoHint">没有团队账号？可一键生成完全隔离的体验沙盒账号（含示例会话，7 天无操作自动清理）。</p>
+        <button type="button" id="btn-login-demo" class="btn btn-secondary btn-block" data-i18n="login.tryDemo">一键创建体验账号并登录</button>
+      </div>
+
       <div id="login-apikey-section" class="login-apikey-section is-hidden">
         <button type="button" id="btn-toggle-apikey-login" class="btn-link" data-i18n="login.toggleApiKey">使用 ADMIN_API_KEY 密钥访问</button>
         <form id="login-apikey-form" class="login-apikey-form is-hidden">
@@ -1777,7 +1799,7 @@
         <div class="form-group">
           <label class="field-label" for="upgrade-source-url" data-i18n="upg.sourceLabel">上游升级源地址</label>
           <div class="upgrade-input-row">
-            <input type="url" id="upgrade-source-url" class="text-input" placeholder="https://agent-reporter.modelpk.cn" autocomplete="off" />
+            <input type="url" id="upgrade-source-url" class="text-input" placeholder="https://flow.joyangs.cn" autocomplete="off" />
             <button type="button" id="btn-upgrade-check" class="btn btn-secondary" data-i18n="upg.checkBtn">检查更新</button>
           </div>
         </div>
@@ -1831,6 +1853,6 @@
   <!-- 轻量 Toast 提示 -->
   <div id="toast" class="toast is-hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js?v=0.2.31"></script>
+  <script type="module" src="/app.js?v=0.2.32"></script>
 </body>
 </html>

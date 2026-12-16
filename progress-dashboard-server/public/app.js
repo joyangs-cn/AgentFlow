@@ -9,7 +9,7 @@ import {
   translateWorkSummary,
   applyDomI18n,
   onLangChange
-} from "/i18n.js?v=0.2.31";
+} from "/i18n.js?v=0.2.32";
 
 const AGENT_META = {
   "claude-code": { label: "Claude Code", color: "#ea580c", cls: "agent-claude-code" },
@@ -34,6 +34,7 @@ function getShareStageLabel(stage, serverLabel = "") {
 
 const MODEL_COLORS = ["#2563eb", "#4f46e5", "#059669", "#d97706", "#0891b2", "#7c3aed", "#db2777"];
 const STORAGE_AUTH_KEY = "mr_admin_api_key";
+const STORAGE_DEMO_CREDS_KEY = "mr_demo_creds";
 
 function formatLocalYmd(d) {
   const y = d.getFullYear();
@@ -98,6 +99,9 @@ const state = {
   authRequired: false,
   loginRequired: true,
   authMethod: "none",
+  demoSandboxEnabled: false,
+  demoCredentials: null,
+  dismissedDemoBanner: false,
   currentUser: null,
   dismissedPwdWarn: false,
   activeView: "overview",
@@ -137,6 +141,7 @@ const el = {
   publicShareContent: document.getElementById("public-share-content"),
   btnOpenLogin: document.getElementById("btn-open-login"),
   btnHeroLogin: document.getElementById("btn-hero-login"),
+  btnHeroDemo: document.getElementById("btn-hero-demo"),
   btnFooterLogin: document.getElementById("btn-footer-login"),
   landingNavDownload: document.getElementById("landing-nav-download"),
   landingPrimaryDownload: document.getElementById("landing-primary-download"),
@@ -186,6 +191,10 @@ const el = {
   defaultPwdBanner: document.getElementById("default-pwd-banner"),
   btnBannerChangePwd: document.getElementById("btn-banner-change-pwd"),
   btnBannerDismiss: document.getElementById("btn-banner-dismiss"),
+  demoSandboxBanner: document.getElementById("demo-sandbox-banner"),
+  demoSandboxBannerText: document.getElementById("demo-sandbox-banner-text"),
+  btnCopyDemoCreds: document.getElementById("btn-copy-demo-creds"),
+  btnDismissDemoBanner: document.getElementById("btn-dismiss-demo-banner"),
 
   healthPill: document.getElementById("health-pill"),
   healthText: document.getElementById("health-text"),
@@ -260,6 +269,8 @@ const el = {
   loginPassword: document.getElementById("login-password"),
   loginError: document.getElementById("login-error"),
   btnLoginSubmit: document.getElementById("btn-login-submit"),
+  loginDemoSection: document.getElementById("login-demo-section"),
+  btnLoginDemo: document.getElementById("btn-login-demo"),
   loginApikeySection: document.getElementById("login-apikey-section"),
   btnToggleApikeyLogin: document.getElementById("btn-toggle-apikey-login"),
   loginApikeyForm: document.getElementById("login-apikey-form"),
@@ -551,7 +562,7 @@ function getServerOrigin() {
   if (window.location?.origin && window.location.origin !== "null") {
     return window.location.origin;
   }
-  return "https://agent-reporter.modelpk.cn";
+  return "https://flow.joyangs.cn";
 }
 
 function showToast(message) {
@@ -677,7 +688,7 @@ function hideErrorBanner() {
 function getLandingServerUrl() {
   const host = window.location.hostname;
   if (!host || host === "localhost" || host === "127.0.0.1") {
-    return "https://agent-reporter.modelpk.cn";
+    return "https://flow.joyangs.cn";
   }
   return window.location.origin;
 }
@@ -1512,6 +1523,75 @@ async function handleCliApprove() {
   }
 }
 
+function readStoredDemoCredentials() {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_DEMO_CREDS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.username && parsed.password) {
+      return { username: String(parsed.username), password: String(parsed.password) };
+    }
+  } catch {
+    // Ignore storage parse error
+  }
+  return null;
+}
+
+function saveStoredDemoCredentials(creds) {
+  state.demoCredentials = creds && creds.username && creds.password ? creds : null;
+  try {
+    if (state.demoCredentials) {
+      sessionStorage.setItem(STORAGE_DEMO_CREDS_KEY, JSON.stringify(state.demoCredentials));
+    } else {
+      sessionStorage.removeItem(STORAGE_DEMO_CREDS_KEY);
+    }
+  } catch {
+    // Ignore storage write error
+  }
+}
+
+function renderDemoSandboxBanner() {
+  if (!el.demoSandboxBanner || !el.demoSandboxBannerText) return;
+  const user = state.currentUser;
+  const isDemoUser = Boolean(
+    state.authMethod === "session" && user && user.enterprise_id === "ent-demo-sandbox"
+  );
+  if (!isDemoUser || state.dismissedDemoBanner) {
+    el.demoSandboxBanner.classList.add("is-hidden");
+    return;
+  }
+  const stored = state.demoCredentials || readStoredDemoCredentials();
+  const hasMatchingCreds = Boolean(stored && stored.username === user.username && stored.password);
+  if (hasMatchingCreds) {
+    state.demoCredentials = stored;
+    el.demoSandboxBannerText.textContent = tf(
+      "体验沙盒模式（与生产团队数据完全隔离）：当前账号 {username}，密码 {password}。",
+      "Demo Sandbox Mode (isolated from production teams): Username {username}, Password {password}.",
+      { username: stored.username, password: stored.password }
+    );
+  } else {
+    el.demoSandboxBannerText.textContent = tf(
+      "体验沙盒模式：当前账号 {username} 与其他体验访客及生产团队数据完全隔离。",
+      "Demo Sandbox Mode: Account {username} is isolated from other demo visitors and production teams.",
+      { username: user.username || user.display_name || "demo" }
+    );
+  }
+  if (el.btnCopyDemoCreds) {
+    el.btnCopyDemoCreds.classList.toggle("is-hidden", !hasMatchingCreds);
+  }
+  el.demoSandboxBanner.classList.remove("is-hidden");
+}
+
+function updateDemoSandboxEntryUI() {
+  const enabled = Boolean(state.demoSandboxEnabled && state.loginRequired);
+  if (el.btnHeroDemo) {
+    el.btnHeroDemo.classList.toggle("is-hidden", !enabled);
+  }
+  if (el.loginDemoSection) {
+    el.loginDemoSection.classList.toggle("is-hidden", !enabled);
+  }
+}
+
 function updateAccountAndScopeUI() {
   const user = state.currentUser;
   const showAccount = Boolean(user && (state.authMethod === "session" || state.authMethod === "api_key"));
@@ -1553,6 +1633,7 @@ function updateAccountAndScopeUI() {
     state.authMethod === "session" && user?.must_change_password && !state.dismissedPwdWarn
   );
   el.defaultPwdBanner.classList.toggle("is-hidden", !showPwdWarn);
+  renderDemoSandboxBanner();
 
   // 企业切换器仅 super_admin 可见
   el.enterpriseSwitcherWrap.classList.toggle("is-hidden", !isSuperAdmin());
@@ -4050,7 +4131,9 @@ async function bootstrapAuth() {
     const me = await apiFetch("/api/auth/me");
     state.loginRequired = Boolean(me?.login_required);
     state.authMethod = me?.auth_method || "none";
+    state.demoSandboxEnabled = Boolean(me?.demo_sandbox_enabled);
     state.currentUser = me?.user || null;
+    updateDemoSandboxEntryUI();
     el.loginApikeySection.classList.toggle("is-hidden", !me?.admin_api_key_configured);
 
     if (!me?.authenticated) {
@@ -4074,11 +4157,80 @@ async function bootstrapAuth() {
   }
 }
 
+async function handleDemoSandboxLogin(triggerBtn) {
+  if (triggerBtn) triggerBtn.disabled = true;
+  const origLabel = triggerBtn ? triggerBtn.textContent : "";
+  if (triggerBtn) triggerBtn.textContent = tr("正在生成体验账号...", "Creating demo account...");
+  if (el.loginError) el.loginError.classList.add("is-hidden");
+
+  try {
+    const demoRes = await apiFetch("/api/auth/demo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    });
+    if (demoRes?.credentials?.username && demoRes?.credentials?.password) {
+      saveStoredDemoCredentials(demoRes.credentials);
+    } else {
+      saveStoredDemoCredentials(null);
+    }
+    state.dismissedDemoBanner = false;
+
+    const me = await apiFetch("/api/auth/me");
+    state.loginRequired = Boolean(me?.login_required);
+    state.authMethod = me?.auth_method || "session";
+    state.demoSandboxEnabled = Boolean(me?.demo_sandbox_enabled);
+    state.currentUser = me?.user || null;
+    updateDemoSandboxEntryUI();
+    state.selectedEnterpriseId = "";
+    state.department = "";
+    state.departmentId = "";
+    state.employeeId = "";
+    state.orgFilterLabel = "";
+    state.orgFilterTrees = [];
+    state.orgFilterSearch = "";
+    state.model = "";
+    state.activeView = "overview";
+    state.enterprises = [];
+    state.orgTreeData = null;
+
+    closeModals();
+    showDashboardShell();
+    await loadDashboard();
+    renderDemoSandboxBanner();
+    if (state.pendingCliAuth) {
+      await openCliAuthModal();
+      if (state.pendingCliAuth && !el.btnCliApprove.disabled) {
+        await handleCliApprove();
+      }
+    }
+  } catch (err) {
+    const msg = err?.message || tr("创建体验账号失败", "Failed to create demo account");
+    if (el.loginModal && !el.loginModal.classList.contains("is-hidden") && el.loginError) {
+      el.loginError.textContent = msg;
+      el.loginError.classList.remove("is-hidden");
+    } else {
+      showToast(msg);
+    }
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origLabel;
+    }
+  }
+}
+
 /* ==================== 事件绑定 ==================== */
 function bindEvents() {
   // 首页与登录弹窗交互
   el.btnOpenLogin.addEventListener("click", () => openLoginModal());
   el.btnHeroLogin.addEventListener("click", () => openLoginModal());
+  if (el.btnHeroDemo) {
+    el.btnHeroDemo.addEventListener("click", () => void handleDemoSandboxLogin(el.btnHeroDemo));
+  }
+  if (el.btnLoginDemo) {
+    el.btnLoginDemo.addEventListener("click", () => void handleDemoSandboxLogin(el.btnLoginDemo));
+  }
   el.btnLoginClose.addEventListener("click", closeModals);
   initLandingInteractions();
 
@@ -4114,7 +4266,10 @@ function bindEvents() {
       const me = await apiFetch("/api/auth/me");
       state.loginRequired = Boolean(me?.login_required);
       state.authMethod = me?.auth_method || "session";
+      state.demoSandboxEnabled = Boolean(me?.demo_sandbox_enabled);
       state.currentUser = me?.user || null;
+      saveStoredDemoCredentials(null);
+      updateDemoSandboxEntryUI();
       state.selectedEnterpriseId = "";
       state.department = "";
       state.departmentId = "";
@@ -4243,6 +4398,8 @@ function bindEvents() {
     }
     state.adminApiKey = "";
     localStorage.removeItem(STORAGE_AUTH_KEY);
+    saveStoredDemoCredentials(null);
+    state.dismissedDemoBanner = false;
     state.currentUser = null;
     state.authMethod = "none";
     state.upgradeAutoChecked = false;
@@ -4450,6 +4607,22 @@ function bindEvents() {
     state.dismissedPwdWarn = true;
     el.defaultPwdBanner.classList.add("is-hidden");
   });
+  if (el.btnCopyDemoCreds) {
+    el.btnCopyDemoCreds.addEventListener("click", () => {
+      const creds = state.demoCredentials || readStoredDemoCredentials();
+      if (!creds) return;
+      copyText(
+        `Username: ${creds.username}\nPassword: ${creds.password}`,
+        tr("已复制体验账号与密码", "Demo credentials copied")
+      );
+    });
+  }
+  if (el.btnDismissDemoBanner) {
+    el.btnDismissDemoBanner.addEventListener("click", () => {
+      state.dismissedDemoBanner = true;
+      if (el.demoSandboxBanner) el.demoSandboxBanner.classList.add("is-hidden");
+    });
+  }
 
   el.passwordForm.addEventListener("submit", async (e) => {
     e.preventDefault();

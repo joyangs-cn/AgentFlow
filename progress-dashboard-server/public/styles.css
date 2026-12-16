@@ -341,6 +341,12 @@ body {
   flex-wrap: wrap;
 }
 
+.alert-banner.alert-info {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1e3a8a;
+}
+
 .alert-content {
   display: flex;
   align-items: center;
@@ -4055,6 +4061,22 @@ body {
   flex-direction: column;
   gap: 8px;
   align-items: flex-start;
+}
+
+.login-demo-section {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.login-demo-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
 }
 
 .login-apikey-form {
