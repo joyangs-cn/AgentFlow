@@ -2,6 +2,22 @@ import { getCurrentLang } from './i18n.js';
 
 export const RELEASE_NOTES = [
   {
+    version: '0.2.31',
+    date: '2026-12-16',
+    tag: 'v0.2.31',
+    summary: '优化桌面客户端界面语言切换入口，统一收口至「设置」页面',
+    summary_en:
+      'Streamlined desktop client language switching by consolidating manual language selection into Settings',
+    highlights: [
+      {
+        type: 'ux',
+        text: '桌面客户端移除左侧导航栏底部与登录引导弹窗顶部的快捷语言按钮，统一在「设置 → 界面语言」中切换（支持跟随系统 / 简体中文 / English）并增加保存提示，Web 网页版保持不变',
+        text_en:
+          'Removed quick language toggle buttons from the desktop sidebar footer and login onboarding header, consolidating manual switching into Settings -> Display Language (Auto / Simplified Chinese / English) with save toast feedback while keeping the Web UI unchanged'
+      }
+    ]
+  },
+  {
     version: '0.2.30',
     date: '2026-12-16',
     tag: 'v0.2.30',
@@ -589,7 +605,7 @@ export function getReleaseNotesPayload(latestVersion, lang = getCurrentLang()) {
       : []
   }));
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.30',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.31',
     releases
   };
 }
