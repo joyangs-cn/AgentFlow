@@ -561,61 +561,7 @@ body.mode-consent {
   gap: 4px;
   margin-top: 12px;
   flex: 1 1 auto;
-  padding-bottom: 10px;
-}
-
-.sidebar-footer {
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.sidebar-lang-btn {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-muted);
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.sidebar-lang-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.sidebar-lang-icon {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-}
-
-.sidebar-lang-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar-lang-pill {
-  margin-left: auto;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  font-size: 10.5px;
-  font-weight: 700;
-  color: var(--primary);
-  line-height: 1.3;
-  white-space: nowrap;
+  padding-bottom: 14px;
 }
 
 .sidebar-spacer {
@@ -1922,27 +1868,6 @@ body.mode-consent {
   border-bottom: 1px solid var(--border);
 }
 
-.onboarding-hero-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.lang-toggle-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.72);
-}
-
-.lang-toggle-btn:hover:not(:disabled) {
-  background: var(--surface);
-  border-color: var(--border-strong);
-}
-
 .onboarding-brand {
   display: flex;
   align-items: center;
@@ -2991,29 +2916,6 @@ body.mode-consent {
   }
   .sidebar-account-label {
     display: none;
-  }
-  .sidebar-footer {
-    width: 100%;
-    display: flex;
-    justify-content: center;
-  }
-  .sidebar-lang-btn {
-    width: 44px;
-    height: 34px;
-    padding: 0;
-    justify-content: center;
-    gap: 0;
-  }
-  .sidebar-lang-icon,
-  .sidebar-lang-name {
-    display: none;
-  }
-  .sidebar-lang-pill {
-    margin-left: 0;
-    border: 0;
-    background: transparent;
-    font-size: 11px;
-    padding: 0;
   }
   .nav-badges {
     position: absolute;

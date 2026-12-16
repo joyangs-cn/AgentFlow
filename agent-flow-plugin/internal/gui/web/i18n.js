@@ -389,7 +389,6 @@
     'nav.settings': { zh: '设置', en: 'Settings' },
     'nav.settings.title': { zh: '设置 (⌘5)', en: 'Settings (⌘5)' },
     'nav.updateNew': { zh: '新', en: 'New' },
-    'nav.langLabel': { zh: '语言', en: 'Language' },
 
     // SSE Banner
     'sse.disconnected': {

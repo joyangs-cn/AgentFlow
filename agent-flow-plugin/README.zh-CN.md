@@ -20,7 +20,7 @@
   - **macOS (`AgentFlow.app`)**：原生 Swift Cocoa 菜单栏应用（`LSUIElement=true`，不占 Dock 图标），内置 `WKWebView` 控制中心（`1120x760`）与置顶悬浮 `NSPanel`（`470x370`）用于实时 Hook 授权确认。
   - **Windows (`AgentFlow-windows-amd64.exe`)**：纯 Go Win32 `Shell_NotifyIconW` 系统托盘应用（`-H=windowsgui`），支持原生右键菜单、气泡通知、无边框 Edge/Chrome `--app=` 窗口，并内置 `hook`/`flush`/`doctor` CLI 子命令。
   - **隐私策略与治理（`~/.model-reporter/policy.json`）**：支持 `ask` / `auto` / `manual` 三种模式、暂停 1 小时、按项目配置放行/询问/拒绝规则、自定义字面量与 `re:` 正则脱敏词库、本地历史选择性扫描同步、云端会话删除、团队接力分享与只读分享外链。
-- **中英双语与自动适配（`zh-CN` / `en`）**：自动识别 macOS / Windows / Linux 操作系统区域设置，桌面 WebView 自适应当前语言，并在设置页（Settings）与侧边栏（Sidebar）提供手动切换开关。
+- **中英双语与自动适配（`zh-CN` / `en`）**：自动识别 macOS / Windows / Linux 操作系统区域设置，桌面 WebView 自适应当前语言，并在设置页（Settings）提供手动切换开关。
 
 ## 构建打包
 
@@ -143,7 +143,7 @@ go build -o dist/agent-flow ./cmd/agent-flow
 
 - **支持语言**：`zh-CN`（简体中文）与 `en`（English），默认模式为 `auto`。
 - **PC 操作系统自动检测**：当设为 `auto` 时，`agent-flow` 会自动读取宿主机系统语言——macOS 读取 `AppleLanguages`、Windows 读取 Win32 用户区域设置、Linux 依次读取 `LC_*` / `LANG` / `/etc/locale.conf`。
-- **桌面端 WebView 与手动切换**：桌面控制中心与授权弹窗 WebView 会自动跟随解析结果切换界面语言，同时可在**设置（Settings）**与**侧边栏（Sidebar）**中手动切换。
+- **桌面端 WebView 与手动切换**：桌面控制中心与授权弹窗 WebView 会自动跟随解析结果切换界面语言，同时可在**设置（Settings）**中手动切换。
 - **显式配置方式**：可通过环境变量 `MODEL_REPORTER_LANG`（`auto` | `zh-CN` | `en`）、`~/.model-reporter/config.json` 中的 `"language"` 字段，或运行 `agent-flow init --lang <auto|zh-CN|en>` 指定。
 
 ## 运行测试

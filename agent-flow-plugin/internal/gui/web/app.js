@@ -7773,11 +7773,6 @@
         openOnboardingModal();
       }
     });
-    document.querySelectorAll('[data-lang-toggle]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        I18N.toggleLang({ persistRemote: true });
-      });
-    });
 
     qs('paused-resume-btn')?.addEventListener('click', async () => {
       await apiFetch('/api/local/policy/resume', { method: 'POST', body: {} });
@@ -8880,7 +8875,12 @@
     });
 
     qs('set-language-select')?.addEventListener('change', async (ev) => {
-      await I18N.setLanguage(ev.target.value, { persistRemote: true });
+      const res = await I18N.setLanguage(ev.target.value, { persistRemote: true });
+      if (res && res.ok === false) {
+        showToast(I18N.tr('保存语言设置失败', 'Failed to save language setting'), 'error');
+        return;
+      }
+      showToast(I18N.tr('界面语言已更新', 'Display language updated'), 'success');
     });
     qs('set-autostart-toggle')?.addEventListener('change', (ev) => {
       toggleAutostart(ev.target.checked, ev.target);

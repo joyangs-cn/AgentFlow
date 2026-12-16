@@ -20,7 +20,7 @@
   - **macOS (`AgentFlow.app`)**: Native Swift Cocoa menu bar app (`LSUIElement=true`, Dock icon hidden) with `WKWebView` Control Center (`1120x760`) and topmost floating `NSPanel` (`470x370`) for real-time hook consent.
   - **Windows (`AgentFlow-windows-amd64.exe`)**: Pure Go Win32 `Shell_NotifyIconW` system tray app (`-H=windowsgui`) with native popup menu, balloon alerts, chromeless Edge/Chrome `--app=` windows, and built-in `hook`/`flush`/`doctor` CLI subcommands.
   - **Privacy & Governance (`~/.model-reporter/policy.json`)**: Supports `ask` / `auto` / `manual` modes, 1-hour pause, per-project allow/ask/deny rules, custom literal & `re:` redaction terms, selective local history scan & sync, remote session deletion, team relay handoff shares, and read-only share links.
-- **Bilingual Desktop & CLI (`zh-CN` / `en`)**: Automatically detects PC OS locale across macOS, Windows, and Linux, adapts the Desktop WebView automatically, and provides a manual language switcher in Settings and the Sidebar.
+- **Bilingual Desktop & CLI (`zh-CN` / `en`)**: Automatically detects PC OS locale across macOS, Windows, and Linux, adapts the Desktop WebView automatically, and provides a manual language switcher in Settings.
 
 ## Build
 
@@ -143,7 +143,7 @@ Ready-to-distribute native plugin manifests and hook definitions are also provid
 
 - **Supported Locales**: `zh-CN` (Simplified Chinese) and `en` (English). Defaults to `auto`.
 - **Automatic PC OS Detection**: When set to `auto`, `agent-flow` resolves the host OS language automatically via `AppleLanguages` on macOS, the Win32 user locale on Windows, and `LC_*` / `LANG` / `/etc/locale.conf` on Linux.
-- **Desktop WebView & Manual Switcher**: The Desktop Control Center and consent popup WebView adapt automatically to the active language and offer a manual language switcher in **Settings** and the **Sidebar**.
+- **Desktop WebView & Manual Switcher**: The Desktop Control Center and consent popup WebView adapt automatically to the active language and offer a manual language switcher in **Settings**.
 - **Explicit Configuration**: Set `MODEL_REPORTER_LANG` (`auto` | `zh-CN` | `en`), configure `"language"` in `~/.model-reporter/config.json`, or run `agent-flow init --lang <auto|zh-CN|en>`.
 
 ## Testing
