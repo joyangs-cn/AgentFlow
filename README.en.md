@@ -1,5 +1,12 @@
 # AgentFlow
 
+[![CI](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Node.js](https://img.shields.io/badge/Node.js-22+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#system-architecture)
+[![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%26_Stdio-7c3aed)](#mcp-collaboration--query-tools)
+
 **English** | [简体中文](./README.md)
 
 **AgentFlow** is a zero-external-dependency, team-wide AI context collaboration and sharing platform across 5 major AI coding agents. It consists of a desktop client and local engine [`agent-flow-plugin`](./agent-flow-plugin/README.md) (pure Go standard library) and a team collaboration server [`progress-dashboard-server`](./progress-dashboard-server/README.en.md) (Node.js 22 + built-in `node:sqlite`), supporting **Claude Code**, **Codex**, **Antigravity**, **WorkBuddy / CodeBuddy**, and **Cursor**—built around login-free read-only share links, cross-role AI handoffs, and per-project privacy boundaries under user control.
@@ -30,7 +37,7 @@
 ## Directory Structure
 
 ```text
-ModelReporter/
+AgentFlow/
 ├── README.md
 ├── README.en.md
 ├── .gitignore
@@ -165,3 +172,15 @@ cd agent-flow-plugin && go test -v ./...
 # Project 2: Server and MCP tests
 cd progress-dashboard-server && npm test
 ```
+
+## Contributing
+
+Contributions are welcome! Before submitting a PR, please check:
+
+- [Contributing Guide (`CONTRIBUTING.md`)](./CONTRIBUTING.md)
+- [Security Policy (`SECURITY.md`)](./SECURITY.md)
+- [Code of Conduct (`CODE_OF_CONDUCT.md`)](./CODE_OF_CONDUCT.md)
+
+## License
+
+This project is licensed under the [Apache License 2.0](./LICENSE).

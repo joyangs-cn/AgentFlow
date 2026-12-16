@@ -1,5 +1,12 @@
 # AgentFlow
 
+[![CI](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
+[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![Node.js](https://img.shields.io/badge/Node.js-22+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#系统架构)
+[![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%26_Stdio-7c3aed)](#mcp-协作与查询能力)
+
 [English](./README.en.md) | **简体中文**
 
 **AgentFlow** 是一个零外部依赖、跨 5 大 AI 编程智能体的团队级 AI 上下文协作与分享平台。它由桌面客户端与本地引擎 [`agent-flow-plugin`](./agent-flow-plugin/README.zh-CN.md)（纯 Go 标准库）以及团队协作服务端 [`progress-dashboard-server`](./progress-dashboard-server/README.md)（Node.js 22 + 内置 `node:sqlite`）组成，支持 **Claude Code**、**Codex**、**Antigravity**、**WorkBuddy / CodeBuddy** 与 **Cursor**，主打免登录只读分享外链、跨角色 AI 接力与按项目自主掌控的隐私边界。
@@ -30,7 +37,7 @@
 ## 目录结构
 
 ```text
-ModelReporter/
+AgentFlow/
 ├── README.md
 ├── README.en.md
 ├── .gitignore
@@ -165,3 +172,15 @@ cd agent-flow-plugin && go test -v ./...
 # 项目二：服务端与 MCP 测试
 cd progress-dashboard-server && npm test
 ```
+
+## 参与贡献
+
+欢迎提交 Issue 或 Pull Request！在开始前请先阅读：
+
+- [贡献指南 (`CONTRIBUTING.md`)](./CONTRIBUTING.md)
+- [安全策略 (`SECURITY.md`)](./SECURITY.md)
+- [行为准则 (`CODE_OF_CONDUCT.md`)](./CODE_OF_CONDUCT.md)
+
+## 开源协议
+
+本项目基于 [Apache License 2.0](./LICENSE) 开源协议发布。

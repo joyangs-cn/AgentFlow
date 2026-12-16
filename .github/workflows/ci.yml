@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-test:
+    name: Go Client & Engine (Go 1.22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent-flow-plugin
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache-dependency-path: agent-flow-plugin/go.mod
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run Go tests
+        run: go test -v -race ./...
+
+      - name: Cross-compile sanity check
+        run: |
+          GOOS=linux GOARCH=amd64 go build -o /tmp/agent-flow-linux-amd64 ./cmd/agent-flow
+          GOOS=darwin GOARCH=arm64 go build -o /tmp/agent-flow-darwin-arm64 ./cmd/agent-flow
+          GOOS=windows GOARCH=amd64 go build -o /tmp/agent-flow-windows-amd64.exe ./cmd/agent-flow
+
+  server-test:
+    name: Collaboration Server & MCP (Node.js 22)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: progress-dashboard-server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Server & MCP tests
+        run: npm test

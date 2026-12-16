@@ -1,0 +1,39 @@
+name: Feature Request
+description: Suggest an improvement or new capability for AgentFlow
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Target Component
+      options:
+        - agent-flow-plugin (Go CLI / Desktop)
+        - progress-dashboard-server (Node.js / Web UI)
+        - MCP Server
+        - Agent Adapter
+        - Documentation / Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What problem or workflow bottleneck are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, CLI flag, API, or UI you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternative designs you considered.
