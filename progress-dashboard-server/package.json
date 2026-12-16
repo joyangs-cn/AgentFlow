@@ -3,10 +3,10 @@
   "version": "0.2.31",
   "description": "AgentFlow AI coding collaboration, session sharing, and team workflow server (zero external dependencies, Node.js v22 ESM + node:sqlite)",
   "license": "Apache-2.0",
-  "homepage": "https://agent-reporter.modelpk.cn",
+  "homepage": "https://flow.joyangs.cn",
   "repository": {
     "type": "git",
-    "url": "https://github.com/yueying0083/AgentFlow.git",
+    "url": "https://github.com/joyangs-cn/AgentFlow.git",
     "directory": "progress-dashboard-server"
   },
   "type": "module",

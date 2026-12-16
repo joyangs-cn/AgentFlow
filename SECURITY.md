@@ -15,7 +15,7 @@ Security fixes are applied to the latest release on the `main` branch.
 
 Instead, please report them privately using one of the following methods:
 
-1. **GitHub Security Advisories** (preferred): Go to the **Security** tab of `yueying0083/AgentFlow` and click **Report a vulnerability**.
+1. **GitHub Security Advisories** (preferred): Go to the **Security** tab of `joyangs-cn/AgentFlow` and click **Report a vulnerability**.
 2. **Private Contact**: If Security Advisories are unavailable, open a minimal issue asking to establish a private channel without disclosing vulnerability details.
 
 Please include:

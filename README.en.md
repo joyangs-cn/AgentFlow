@@ -1,6 +1,6 @@
 # AgentFlow
 
-[![CI](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml)
+[![CI](https://github.com/joyangs-cn/AgentFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/joyangs-cn/AgentFlow/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Node.js](https://img.shields.io/badge/Node.js-22+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -103,10 +103,10 @@ cd agent-flow-plugin
 # Cross-compile darwin/arm64, darwin/amd64, linux/amd64, windows/amd64 and host binary
 ./scripts/build-all.sh
 
-# Initialize employee, enterprise, and server config (defaults to https://agent-reporter.modelpk.cn)
+# Initialize employee, enterprise, and server config (e.g., https://flow.joyangs.cn)
 # --org is the enterprise slug (e.g., geekcloud); --token is the enterprise ingest_key viewed/rotated in Org Management
 ./dist/agent-flow init \
-  --server https://agent-reporter.modelpk.cn \
+  --server https://flow.joyangs.cn \
   --org geekcloud \
   --token <ENTERPRISE_INGEST_KEY> \
   --employee-id emp-001 \

@@ -1,6 +1,6 @@
 # AgentFlow
 
-[![CI](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/yueying0083/AgentFlow/actions/workflows/ci.yml)
+[![CI](https://github.com/joyangs-cn/AgentFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/joyangs-cn/AgentFlow/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Node.js](https://img.shields.io/badge/Node.js-22+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
@@ -10,7 +10,7 @@
 [English](./README.en.md) | **简体中文**
 
 <p align="center">
-  <img src="./docs/assets/agentflow-banner.png" alt="AgentFlow — Zero-Dependency AI Coding Context Collaboration Platform" width="100%" />
+  <img src="./docs/assets/agentflow-banner-zh.png" alt="AgentFlow — 零外部依赖的 AI 编程上下文分享与团队接力平台" width="100%" />
 </p>
 
 **AgentFlow** 是一个零外部依赖、跨 5 大 AI 编程智能体的团队级 AI 上下文协作与分享平台。它由桌面客户端与本地引擎 [`agent-flow-plugin`](./agent-flow-plugin/README.zh-CN.md)（纯 Go 标准库）以及团队协作服务端 [`progress-dashboard-server`](./progress-dashboard-server/README.md)（Node.js 22 + 内置 `node:sqlite`）组成，支持 **Claude Code**、**Codex**、**Antigravity**、**WorkBuddy / CodeBuddy** 与 **Cursor**，主打免登录只读分享外链、跨角色 AI 接力与按项目自主掌控的隐私边界。
@@ -103,10 +103,10 @@ cd agent-flow-plugin
 # 交叉编译 darwin/arm64, darwin/amd64, linux/amd64, windows/amd64 及当前主机二进制
 ./scripts/build-all.sh
 
-# 初始化员工、所属企业与服务端配置（默认指向 https://agent-reporter.modelpk.cn）
+# 初始化员工、所属企业与服务端配置（示例指向 https://flow.joyangs.cn）
 # 其中 --org 为企业标识（如 geekcloud），--token 为管理员在“组织架构”中查看/轮换的企业级 ingest_key
 ./dist/agent-flow init \
-  --server https://agent-reporter.modelpk.cn \
+  --server https://flow.joyangs.cn \
   --org geekcloud \
   --token <ENTERPRISE_INGEST_KEY> \
   --employee-id emp-001 \
