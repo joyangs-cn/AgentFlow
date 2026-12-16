@@ -1,21 +1,49 @@
+<div align="center">
+
+<img src="./docs/assets/agentflow-banner.png" alt="AgentFlow — Zero-Dependency AI Coding Context Collaboration Platform" width="100%" />
+
 # AgentFlow
 
+**Zero-dependency AI coding context sharing & team relay platform across 5 major AI coding agents.**
+
 [![CI](https://github.com/joyangs-cn/AgentFlow/actions/workflows/ci.yml/badge.svg)](https://github.com/joyangs-cn/AgentFlow/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/joyangs-cn/AgentFlow?color=06b6d4)](https://github.com/joyangs-cn/AgentFlow/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](./LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![Node.js](https://img.shields.io/badge/Node.js-22+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#系统架构)
-[![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%26_Stdio-7c3aed)](#mcp-协作与查询能力)
+[![Dependencies](https://img.shields.io/badge/Dependencies-Zero-brightgreen)](#system-architecture)
+[![MCP](https://img.shields.io/badge/MCP-Streamable_HTTP_%26_Stdio-7c3aed)](#mcp-server)
 
-[English](./README.en.md) | **简体中文**
+**English** | [简体中文](./README.zh-CN.md) · [Live Demo](https://flow.joyangs.cn) · [Quick Start](#quick-start) · [MCP Server](#mcp-server) · [Contributing](./CONTRIBUTING.md)
 
-<p align="center">
-  <img src="./docs/assets/agentflow-banner-zh.png" alt="AgentFlow — 零外部依赖的 AI 编程上下文分享与团队接力平台" width="100%" />
-</p>
+</div>
 
-**AgentFlow** 是一个零外部依赖、跨 5 大 AI 编程智能体的团队级 AI 上下文协作与分享平台。它由桌面客户端与本地引擎 [`agent-flow-plugin`](./agent-flow-plugin/README.zh-CN.md)（纯 Go 标准库）以及团队协作服务端 [`progress-dashboard-server`](./progress-dashboard-server/README.md)（Node.js 22 + 内置 `node:sqlite`）组成，支持 **Claude Code**、**Codex**、**Antigravity**、**WorkBuddy / CodeBuddy** 与 **Cursor**，主打免登录只读分享外链、跨角色 AI 接力与按项目自主掌控的隐私边界。
+---
 
-## 系统架构
+## Why AgentFlow?
+
+AI coding sessions contain rich architectural decisions, debugging trails, and implementation context—yet they stay trapped inside individual terminals. Copying massive transcripts manually breaks momentum, while SaaS trackers often demand invasive cloud dependencies or expose sensitive local secrets.
+
+**AgentFlow** bridges this gap with a clean, self-hosted, **zero-external-dependency** architecture:
+
+- **Cross-Agent & Cross-Role Handoffs** — Seamlessly hand off full conversation context, deliverable artifacts, and memory briefs across PM, Design, Engineering, and QA—whether teammates use **Claude Code**, **Codex**, **Antigravity**, **WorkBuddy / CodeBuddy**, or **Cursor**.
+- **Login-Free Read-Only Share Links** — Generate scoped, revocable, expiring public URLs for sessions, projects, or multi-session bundles without requiring recipients to sign in.
+- **Privacy-First by Default** — No project is synced until you authorize it (`~/.model-reporter/policy.json`). API keys, tokens, PEM blocks, and custom sensitive terms are redacted locally before leaving your machine.
+- **Zero External Dependencies** — The local desktop client & engine (`agent-flow-plugin`) compiles purely with the **Go 1.22+ standard library**; the collaboration server (`progress-dashboard-server`) runs on **Node.js >= 22** with built-in **`node:sqlite`**—no `npm install` or external database required.
+
+---
+
+## Key Features
+
+- **5 Native AI Coding Agent Integrations**: Non-blocking hooks (`<20ms`) and incremental transcript parsers with lossless config merging and automatic `*.bak` backups.
+- **Desktop Collaboration Center & System Tray**: Native macOS menu bar app (`AgentFlow.app` via Cocoa + WKWebView) and Windows/Linux tray + loopback WebView (`agent-flow gui --open`) for per-project consent popups, local session curation, redaction preview, and team relay.
+- **Cross-Role AI Relay & Deliverable Artifacts**: Share sessions directly to teammates or downstream roles, attach deliverable artifacts, track relay states (`pending` → `acknowledged` → `handed_off`), and continue work inside another AI agent via MCP.
+- **4-Tier RBAC & Multi-Tenant Workspaces**: Supports Super Admin, Org Admin, Department Lead, and Member roles with enterprise isolation, personal PATs (`mr_pat_`), and enterprise ingest keys.
+- **Native Bilingual Experience (`en` / `zh-CN`)**: Automatic OS locale and browser language detection with instant UI switching across Desktop, Web Workspace, CLI, and REST/MCP responses.
+
+---
+
+## System Architecture
 
 ```text
 +-------------------------------------------------------------------+
@@ -25,166 +53,214 @@
                               | stdin JSON + transcript JSONL
                               v
 +-------------------------------------------------------------------+
-|  agent-flow-plugin (Go 1.22+, 零外部依赖, <20ms 非阻塞)            |
-|  按项目隐私授权 -> 本地脱敏 & 增量解析 -> ~/.model-reporter/queue/  |
-|                              | 后台分离进程 flush                  |
+|  agent-flow-plugin (Go 1.22+, zero dependencies, <20ms non-blocking)|
+|  Per-project consent -> local redaction & parsing -> ~/.model-reporter/queue/ |
+|                              | detached background flush          |
 +-----------------------------+-------------------------------------+
                               | POST /api/v1/events/batch
                               v
 +-------------------------------------------------------------------+
-|  progress-dashboard-server (Node.js 22 + node:sqlite WAL, 零依赖) |
-|  - REST API & 团队协作空间 (http://127.0.0.1:8787)                 |
-|  - 协作分享 MCP Server: Streamable HTTP (/mcp) & Stdio             |
+|  progress-dashboard-server (Node.js 22 + node:sqlite WAL, zero deps)|
+|  - REST API & Team Collaboration Workspace (http://127.0.0.1:8787)|
+|  - Collaboration & Sharing MCP Server: Streamable HTTP (/mcp) & Stdio |
 +-------------------------------------------------------------------+
 ```
 
-## 目录结构
+---
 
-```text
-AgentFlow/
-├── README.md
-├── README.en.md
-├── .gitignore
-├── agent-flow-plugin/              # 项目一：Go 桌面客户端、本地引擎与原生智能体适配器
-│   ├── cmd/
-│   │   ├── agent-flow/             # CLI + 桌面服务入口 (gui/hook/sync/flush/init/install/doctor)
-│   │   └── agent-flow-gui/         # Windows/桌面独立 GUI 入口 (-H=windowsgui)
-│   ├── internal/
-│   │   ├── autostart/              # macOS LaunchAgent / Windows HKCU Run / Linux .desktop
-│   │   ├── config/                 # ~/.model-reporter/config.json 与环境变量加载
-│   │   ├── gui/                    # 回环 HTTP+SSE 服务、嵌入式 Web UI、原生确认弹窗 fallback
-│   │   ├── installer/              # 5 大智能体配置无损合并安装器、卸载与诊断
-│   │   ├── model/                  # 统一事件模型
-│   │   ├── parser/                 # 5 大智能体 stdin & transcript 增量解析
-│   │   ├── policy/                 # ~/.model-reporter/policy.json 策略引擎与待确认暂存队列
-│   │   ├── project/                # 项目识别 (.model-reporter.json > git > 目录名)
-│   │   ├── queue/                  # 本地文件队列与跨平台文件锁
-│   │   ├── redact/                 # 密钥/Token/PEM/自定义词库脱敏
-│   │   ├── remote/                 # 服务端会话/团队接力分享/只读外链 REST 客户端
-│   │   ├── state/                  # transcript 字节偏移与 Codex 增量游标持久化
-│   │   ├── sync/                   # 5 端历史扫描、脱敏预览与按会话勾选同步
-│   │   ├── tray/                   # macOS 菜单栏代理 & Windows Win32 系统托盘
-│   │   └── uploader/               # 批量事件同步客户端
-│   ├── macos/                      # macOS 原生 Cocoa + WKWebView 菜单栏应用 (AgentFlow.app)
-│   ├── adapters/                   # 5 大智能体可直接分发的原生插件包与配置模板
-│   └── scripts/build-all.sh        # 跨平台交叉编译脚本 (含 windows-gui 与 AgentFlow.app)
-└── progress-dashboard-server/      # 项目二：团队协作服务端与 MCP Server
-    ├── src/                        # config, db (node:sqlite), api, mcp, mcp-stdio, server
-    ├── public/                     # 原生 HTML5/CSS3/ES6/SVG 首页与协作工作台前端
-    ├── scripts/seed-demo.js        # 演示数据写入脚本
-    └── test/                       # db / api / mcp 自动化测试
-```
+## Supported 5 AI Coding Agents
 
-## 快速开始
-
-### 1. 启动服务端与演示空间
-
-需要 **Node.js >= 22.0.0**（无需 `npm install`）：
-
-```bash
-cd progress-dashboard-server
-
-# 可选：写入覆盖 5 大智能体、多项目、研发/产品/运营角色的演示数据
-npm run seed
-
-# 启动 HTTP 协作空间 + REST API + Streamable HTTP MCP (默认 http://127.0.0.1:8787)
-npm start
-```
-
-打开浏览器访问 `http://127.0.0.1:8787` 查看首页与团队空间。
-
-### 2. 构建并安装客户端
-
-需要 **Go >= 1.22**（无需额外依赖）：
-
-```bash
-cd agent-flow-plugin
-
-# 交叉编译 darwin/arm64, darwin/amd64, linux/amd64, windows/amd64 及当前主机二进制
-./scripts/build-all.sh
-
-# 初始化员工、所属企业与服务端配置（示例指向 https://flow.joyangs.cn）
-# 其中 --org 为企业标识（如 geekcloud），--token 为管理员在“组织架构”中查看/轮换的企业级 ingest_key
-./dist/agent-flow init \
-  --server https://flow.joyangs.cn \
-  --org geekcloud \
-  --token <ENTERPRISE_INGEST_KEY> \
-  --employee-id emp-001 \
-  --employee-name "张伟" \
-  --email "zhangwei@example.com" \
-  --department "平台研发部"
-
-# 预览并无损接入本机已安装的智能体（自动备份原配置为 *.bak）
-./dist/agent-flow install --targets all --dry-run
-./dist/agent-flow install --targets all
-
-# 检查配置状态与队列健康（若已配置 --org 将同时展示 org=...）
-./dist/agent-flow doctor
-
-# 启动桌面端协作工作台与托盘常驻（支持按项目授权弹窗、本地会话整理、只读外链与团队接力）
-./dist/agent-flow gui --open
-```
-
-> 桌面端架构与 API 契约详见 [`docs/DESKTOP_FRONTEND_PLAN.md`](./docs/DESKTOP_FRONTEND_PLAN.md)。
-> 环境变量覆盖支持：`MODEL_REPORTER_ORG`（企业标识 `org_slug`）、`MODEL_REPORTER_API_KEY`（企业级 `ingest_key`）、`MODEL_REPORTER_SERVER_URL`、`MODEL_REPORTER_EMPLOYEE_ID`、`MODEL_REPORTER_LANG` 等，详见 [`agent-flow-plugin/README.zh-CN.md`](./agent-flow-plugin/README.zh-CN.md)。
-
-## 支持的 5 大智能体
-
-| 智能体 | 目标标识 | Hook 配置文件 | Hook 事件 | Stdout 契约 |
+| Agent | Target ID | Hook Config File | Hook Events | Stdout Contract |
 |---|---|---|---|---|
 | **Claude Code** | `claude-code` | `~/.claude/settings.json` | `UserPromptSubmit`, `Stop` | `{}` |
 | **Codex** | `codex` | `~/.codex/hooks.json` | `UserPromptSubmit`, `Stop` | `{}` |
 | **Antigravity** | `antigravity` | `~/.gemini/config/hooks.json` (`model-reporter`) | `PreInvocation`, `Stop` | `PreInvocation`: `{}`, `Stop`: `{"decision":"allow"}` |
 | **WorkBuddy / CodeBuddy** | `workbuddy` | `~/.codebuddy/settings.json` | `UserPromptSubmit`, `Stop`, `SessionEnd` | `{}` |
-| **Cursor** | `cursor` | `~/.cursor/hooks.json` | `beforeSubmitPrompt`, `afterAgentResponse`, `stop` | `beforeSubmitPrompt`: `{"continue":true}`, 其余: `{}` |
+| **Cursor** | `cursor` | `~/.cursor/hooks.json` | `beforeSubmitPrompt`, `afterAgentResponse`, `stop` | `beforeSubmitPrompt`: `{"continue":true}`, others: `{}` |
 
-原生插件包清单及手动分发说明见 [`agent-flow-plugin/adapters/`](./agent-flow-plugin/adapters/)。
+See [`agent-flow-plugin/adapters/`](./agent-flow-plugin/adapters/) for distributable native plugin packages and manual configuration templates.
 
-## MCP 协作与查询能力
+---
 
-`progress-dashboard-server` 同时提供 **Streamable HTTP (`POST /mcp`)** 与 **Stdio (`src/mcp-stdio.js`)** 两种 MCP 接入方式，支持跨角色会话接力与团队检索：
+## Quick Start
 
-1. `get_team_overview(days?)` — 团队总览与每日趋势
-2. `list_projects(days?)` — 各项目推进摘要、活跃人数与 Token 消耗
-3. `get_project_progress(project, days?, limit?)` — 某项目的推进阶段总结、成员分工、涉及文件与时间线
-4. `list_employees(days?, department?)` — 成员活跃列表与部门筛选
-5. `get_employee_activity(employee, days?, limit?)` — 查询某位成员近期工作动态与参与项目
-6. `get_token_usage(days?, group_by?)` — 按 `day | employee | project | agent | model` 维度统计消耗
-7. `search_work_logs(query?, project?, employee?, agent?, days?, limit?)` — 全文检索工作日志
+### 1. Start the Collaboration Server
 
-## 多语言支持
-
-AgentFlow 全链路支持 **简体中文（`zh-CN`）** 与 **English（`en`）** 双语体验：
-
-- **自动语言检测**：
-  - **PC 桌面端与 CLI**：自动识别操作系统区域设置（macOS `AppleLanguages`、Windows Win32 用户区域设置、Linux `LC_*` / `LANG` / `/etc/locale.conf`），Desktop WebView 自动同步适配。
-  - **Web 协作空间与服务端**：前端自动读取浏览器语言偏好（`navigator.languages` / `localStorage`），服务端 REST API 根据 `Accept-Language`、`?lang=` 与 `X-AgentFlow-Lang` 返回本地化响应。
-- **手动切换与配置**：
-  - Web 端右上角及桌面端**设置（Settings）**/ 侧边栏均支持一键切换 `EN` / `中文`。
-  - 可通过环境变量 `MODEL_REPORTER_LANG`（`auto` | `zh-CN` | `en`）、`~/.model-reporter/config.json` 中的 `"language"` 字段，或执行 `agent-flow init --lang <auto|zh-CN|en>` 指定语言偏好。
-- **双语文档**：
-  - 根目录：[`README.en.md`](./README.en.md) | [`README.md`](./README.md)
-  - 客户端与适配器：[`agent-flow-plugin/README.zh-CN.md`](./agent-flow-plugin/README.zh-CN.md) | [`agent-flow-plugin/README.md`](./agent-flow-plugin/README.md)
-  - 协作服务端：[`progress-dashboard-server/README.en.md`](./progress-dashboard-server/README.en.md) | [`progress-dashboard-server/README.md`](./progress-dashboard-server/README.md)
-
-## 运行全量测试
+#### Option A: Run Directly with Node.js >= 22.0.0 (no `npm install` needed)
 
 ```bash
-# 项目一：Go 客户端与引擎测试
-cd agent-flow-plugin && go test -v ./...
+cd progress-dashboard-server
 
-# 项目二：服务端与 MCP 测试
-cd progress-dashboard-server && npm test
+# Optional: seed realistic demo data covering all 5 agents and multiple roles
+npm run seed
+
+# Start Web Workspace + REST API + Streamable HTTP MCP (default http://127.0.0.1:8787)
+npm start
 ```
 
-## 参与贡献
+#### Option B: Run with Docker Compose
 
-欢迎提交 Issue 或 Pull Request！在开始前请先阅读：
+```bash
+cd progress-dashboard-server
+cp .env.example .env
+docker compose up -d
+```
 
-- [贡献指南 (`CONTRIBUTING.md`)](./CONTRIBUTING.md)
-- [安全策略 (`SECURITY.md`)](./SECURITY.md)
-- [行为准则 (`CODE_OF_CONDUCT.md`)](./CODE_OF_CONDUCT.md)
+Open `http://127.0.0.1:8787` in your browser (or visit the live deployment at [https://flow.joyangs.cn](https://flow.joyangs.cn)).
 
-## 开源协议
+### 2. Build & Install the Local Client
 
-本项目基于 [Apache License 2.0](./LICENSE) 开源协议发布。
+Requires **Go >= 1.22** (no external dependencies):
+
+```bash
+cd agent-flow-plugin
+
+# Cross-compile darwin/arm64, darwin/amd64, linux/amd64, windows/amd64 and host binary
+./scripts/build-all.sh
+
+# Initialize user, organization, and server config (or use browser login via Desktop GUI)
+# --org is your organization slug; --token is the enterprise ingest_key from Org Management
+./dist/agent-flow init \
+  --server https://flow.joyangs.cn \
+  --org acme \
+  --token <ENTERPRISE_INGEST_KEY> \
+  --employee-id emp-001 \
+  --employee-name "Alex Chen" \
+  --email "alex@example.com" \
+  --department "Platform Engineering"
+
+# Preview and losslessly integrate detected local AI coding agents (backups saved as *.bak)
+./dist/agent-flow install --targets all --dry-run
+./dist/agent-flow install --targets all
+
+# Verify hook health and local upload queue
+./dist/agent-flow doctor
+
+# Launch Desktop Collaboration Center & system tray icon
+./dist/agent-flow gui --open
+```
+
+> For desktop architecture and API contracts, see [`docs/DESKTOP_FRONTEND_PLAN.md`](./docs/DESKTOP_FRONTEND_PLAN.md).  
+> Environment overrides (`MODEL_REPORTER_ORG`, `MODEL_REPORTER_API_KEY`, `MODEL_REPORTER_SERVER_URL`, `MODEL_REPORTER_EMPLOYEE_ID`, `MODEL_REPORTER_LANG`, etc.) are documented in [`agent-flow-plugin/README.md`](./agent-flow-plugin/README.md).
+
+---
+
+## MCP Server
+
+`progress-dashboard-server` exposes **13 MCP tools** over both **Streamable HTTP (`POST /mcp`)** and **Stdio (`src/mcp-stdio.js`)** so AI coding agents can query team context and execute cross-role session handoffs directly.
+
+### Session Sharing & Cross-Role Relay (5 Tools)
+
+| Tool | Description |
+|---|---|
+| `list_shared_sessions` | List sessions shared with you or created by you, with relay status filters |
+| `get_shared_session` | Read full shared conversation turns, memory brief, and attached artifacts |
+| `acknowledge_shared_session` | Acknowledge a received handoff or update relay status (`acknowledged` / `ignored`) |
+| `share_session` | Share a session or subtree downstream to a teammate or role with handoff notes |
+| `get_shared_artifact` | Fetch deliverable artifact metadata or text preview from a shared session |
+
+### Team Analytics & Project Progress (8 Tools)
+
+| Tool | Description |
+|---|---|
+| `get_team_overview` | Team-wide activity summary and daily trends |
+| `list_projects` | Active projects, contributor counts, and token usage |
+| `get_project_progress` | Milestone summaries, member contributions, touched files, and timeline |
+| `list_employees` | Active members with optional department filtering |
+| `get_employee_activity` | Recent work logs and project involvement for a specific member |
+| `get_token_usage` | Token consumption grouped by `day`, `employee`, `project`, `agent`, or `model` |
+| `search_work_logs` | Full-text search across prompts, summaries, and files |
+| `get_org_tree` | Organization hierarchy and department structure |
+
+### Example MCP Client Config (Streamable HTTP)
+
+```json
+{
+  "mcpServers": {
+    "agentflow": {
+      "url": "https://flow.joyangs.cn/mcp",
+      "headers": {
+        "Authorization": "Bearer <YOUR_PERSONAL_MR_PAT_OR_ADMIN_KEY>"
+      }
+    }
+  }
+}
+```
+
+---
+
+## Privacy & Security
+
+- **Per-Project Consent Gate**: Unrecognized projects pause locally until explicitly approved or ignored via the native consent popup or Desktop UI (`~/.model-reporter/policy.json`).
+- **Local Redaction**: [`agent-flow-plugin/internal/redact`](./agent-flow-plugin/internal/redact) scrubs API keys, Bearer tokens, PEM private keys, and custom sensitive terms before payloads ever hit the queue.
+- **Vulnerability Reporting**: Please review [`SECURITY.md`](./SECURITY.md) and report security issues privately via GitHub Security Advisories.
+
+---
+
+## Multi-Language Support
+
+AgentFlow natively supports **English (`en`)** and **Simplified Chinese (`zh-CN`)**:
+
+- **Automatic Detection**: Desktop & CLI inspect OS locale (`AppleLanguages`, Win32 user locale, `LC_*` / `LANG`), while the Web UI & API inspect `navigator.languages`, `Accept-Language`, `?lang=`, and `X-AgentFlow-Lang`.
+- **Manual Override**: Switch between `EN` and `中文` in the Web header or Desktop **Settings**, or configure `MODEL_REPORTER_LANG` / `agent-flow init --lang <auto|en|zh-CN>`.
+- **Subproject Documentation**:
+  - Client & Adapters: [`agent-flow-plugin/README.md`](./agent-flow-plugin/README.md) | [`agent-flow-plugin/README.zh-CN.md`](./agent-flow-plugin/README.zh-CN.md)
+  - Collaboration Server: [`progress-dashboard-server/README.en.md`](./progress-dashboard-server/README.en.md) | [`progress-dashboard-server/README.md`](./progress-dashboard-server/README.md)
+
+---
+
+## Project Structure
+
+```text
+AgentFlow/
+├── README.md                         # English documentation (default)
+├── README.zh-CN.md                   # Simplified Chinese documentation
+├── CONTRIBUTING.md                   # Contribution guide & architecture principles
+├── SECURITY.md                       # Security policy & privacy boundaries
+├── CODE_OF_CONDUCT.md                # Contributor Covenant v2.1
+├── LICENSE                           # Apache License 2.0
+├── agent-flow-plugin/                # Project 1: Go desktop client, local engine & adapters
+│   ├── cmd/
+│   │   ├── agent-flow/               # CLI & desktop service entrypoint
+│   │   └── agent-flow-gui/           # Standalone Windows/desktop GUI entrypoint
+│   ├── internal/                     # config, gui, installer, parser, policy, redact, remote, sync, tray, uploader
+│   ├── macos/                        # Native macOS Cocoa + WKWebView menu bar app (AgentFlow.app)
+│   ├── adapters/                     # Native plugin bundles & hook templates for 5 agents
+│   └── scripts/build-all.sh          # Cross-platform build script
+└── progress-dashboard-server/        # Project 2: Team collaboration server & MCP Server
+    ├── src/                          # config, db (node:sqlite), api, mcp, mcp-stdio, server
+    ├── public/                       # Vanilla HTML5/CSS3/ES6/SVG landing page & workspace UI
+    ├── scripts/seed-demo.js          # Demo dataset seeder
+    └── test/                         # Automated tests (db / api / mcp / rbac / relay)
+```
+
+---
+
+## Development & Testing
+
+```bash
+# 1. Go client & local engine tests
+cd agent-flow-plugin
+go vet ./...
+go test -v ./...
+
+# 2. Collaboration server, REST API & MCP tests
+cd ../progress-dashboard-server
+npm test
+```
+
+---
+
+## Contributing
+
+Contributions are welcome! Before opening a Pull Request, please read:
+
+- [Contributing Guide (`CONTRIBUTING.md`)](./CONTRIBUTING.md)
+- [Code of Conduct (`CODE_OF_CONDUCT.md`)](./CODE_OF_CONDUCT.md)
+- [Security Policy (`SECURITY.md`)](./SECURITY.md)
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](./LICENSE).

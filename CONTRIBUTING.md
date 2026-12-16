@@ -13,7 +13,7 @@ Thank you for your interest in contributing to **AgentFlow**! Whether you are fi
 3. **Privacy-First by Default**:
    - Per-project consent boundaries and local secret redaction (`internal/redact`) happen before any event leaves the user's machine.
 4. **Bilingual Experience (`zh-CN` / `en`)**:
-   - AgentFlow supports both Simplified Chinese and English across the CLI, Desktop UI, Web Workspace, and documentation. Please keep user-facing strings and root READMEs aligned in both languages when adding features.
+   - AgentFlow supports both English (`README.md`) and Simplified Chinese (`README.zh-CN.md`) across the CLI, Desktop UI, Web Workspace, and documentation. Please keep user-facing strings and root READMEs aligned in both languages when adding features.
 
 ## Local Development Setup
 
