@@ -291,6 +291,7 @@
     },
     memory: {
       subTab: 'knowledge', // 'knowledge' | 'search'
+      ownerScope: 'mine', // 'mine' | 'team'
       query: '',
       category: '',
       tag: '',
@@ -6241,6 +6242,19 @@
     return `<span class="badge ${cls}">${escapeHtml(label || fallback[category] || category || 'Note')}</span>`;
   }
 
+  function renderMemoryOwnerScopeBar() {
+    const bar = qs('memory-owner-scope-bar');
+    if (!bar) return;
+    const admin = isAdminViewer();
+    bar.classList.toggle('is-hidden', !admin);
+    if (!admin && state.memory.ownerScope !== 'mine') {
+      state.memory.ownerScope = 'mine';
+    }
+    bar.querySelectorAll('[data-memory-owner-scope]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.memoryOwnerScope === state.memory.ownerScope);
+    });
+  }
+
   function syncMemoryToolbar() {
     const isSearch = state.memory.subTab === 'search';
     document.querySelectorAll('[data-memory-subtab]').forEach((btn) => {
@@ -6251,6 +6265,7 @@
     qs('memory-search-scopes')?.classList.toggle('is-hidden', !isSearch);
     qs('memory-knowledge-view')?.classList.toggle('is-hidden', isSearch);
     qs('memory-search-view')?.classList.toggle('is-hidden', !isSearch);
+    renderMemoryOwnerScopeBar();
 
     const engBadge = qs('memory-engine-badge');
     if (engBadge) {
@@ -6388,6 +6403,7 @@
       if (state.memory.agent) params.set('agent', state.memory.agent);
       params.set('days', String(state.memory.days || 30));
       params.set('limit', '20');
+      params.set('mine_only', state.memory.ownerScope === 'mine' ? '1' : '0');
 
       const res = await apiFetch(`/api/local/remote/search?${params.toString()}`);
       state.memory.searchResult = res;
@@ -10181,6 +10197,15 @@
       if (state.memory.subTab === 'search') runMemoryGlobalSearch();
     });
     qs('memory-search-scopes')?.addEventListener('change', () => {
+      if (state.memory.subTab === 'search') runMemoryGlobalSearch();
+    });
+    qs('memory-owner-scope-bar')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-memory-owner-scope]');
+      if (!btn) return;
+      const next = btn.dataset.memoryOwnerScope === 'team' ? 'team' : 'mine';
+      if (state.memory.ownerScope === next) return;
+      state.memory.ownerScope = next;
+      renderMemoryOwnerScopeBar();
       if (state.memory.subTab === 'search') runMemoryGlobalSearch();
     });
     qs('memory-knowledge-view')?.addEventListener('click', async (ev) => {

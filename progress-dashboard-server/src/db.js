@@ -3053,10 +3053,10 @@ export function openDatabase(dbPath, options = {}) {
     };
   }
 
-  function searchEvents({ q = '', project = '', employee = '', agent = '', department = '', model = '', days = 7, limit = 50, scope } = {}) {
+  function searchEvents({ q = '', project = '', employee = '', agent = '', department = '', model = '', days = 7, limit = 50, scope, mineOnly = false, user = null } = {}) {
     const { days: safeDays, cutoffIso } = getWindowCutoff(days);
     const safeLimit = clampInt(limit, 50, 1, 500);
-    const fc = buildAnalyticsFilterClause({ scope, department, model });
+    const fc = buildAnalyticsFilterClause({ scope, department, model, mineOnly, user });
     const qualifiedFcSql = fc.sql.replace(
       /\b(enterprise_id|department_id|department|employee_id|employee_name|employee_email|model|agent_type|project_key|project_name)\b/g,
       'events.$1'
@@ -3284,6 +3284,7 @@ export function openDatabase(dbPath, options = {}) {
     status = 'active',
     limit = 50,
     offset = 0,
+    mineOnly = false,
     user = null,
     scope = null
   } = {}) {
@@ -3295,7 +3296,41 @@ export function openDatabase(dbPath, options = {}) {
     const conditions = [];
     const params = [];
 
-    if (role !== 'super_admin') {
+    if (mineOnly && user) {
+      if (role !== 'super_admin') {
+        conditions.push('knowledge_notes.enterprise_id = ?');
+        params.push(entId);
+      } else if (scope?.enterpriseId) {
+        conditions.push('knowledge_notes.enterprise_id = ?');
+        params.push(scope.enterpriseId);
+      }
+      const viewerId = Number(user.id || -1);
+      const ancestorDepts = getUserAncestorDepartmentIds(entId, user.department_id);
+      const shareTargetChecks = ["(st.target_type = 'user' AND st.target_id = ?)"];
+      const shareParams = [viewerId, String(viewerId)];
+      if (ancestorDepts.length > 0) {
+        const ancPh = ancestorDepts.map(() => '?').join(', ');
+        shareTargetChecks.push(`(st.target_type = 'department' AND st.target_id IN (${ancPh}))`);
+        shareParams.push(...ancestorDepts);
+      }
+      conditions.push(
+        `(knowledge_notes.author_user_id = ? OR (knowledge_notes.visibility = 'share' AND EXISTS (
+          SELECT 1 FROM session_shares sh
+          WHERE sh.id = knowledge_notes.source_share_id
+            AND sh.enterprise_id = knowledge_notes.enterprise_id
+            AND sh.status = 'active'
+            AND (
+              sh.shared_by_user_id = ?
+              OR EXISTS (
+                SELECT 1 FROM session_share_targets st
+                WHERE st.share_id = sh.id
+                  AND (${shareTargetChecks.join(' OR ')})
+              )
+            )
+        )))`
+      );
+      params.push(viewerId, ...shareParams);
+    } else if (role !== 'super_admin') {
       conditions.push('knowledge_notes.enterprise_id = ?');
       params.push(entId);
       if (role !== 'org_admin') {
@@ -3664,6 +3699,7 @@ export function openDatabase(dbPath, options = {}) {
     category = '',
     days = 30,
     limit = 20,
+    mineOnly = false,
     scope = null,
     user = null
   } = {}) {
@@ -3687,6 +3723,7 @@ export function openDatabase(dbPath, options = {}) {
         category,
         status: 'active',
         limit: safeLimit,
+        mineOnly,
         user,
         scope
       });
@@ -3703,6 +3740,8 @@ export function openDatabase(dbPath, options = {}) {
         model,
         days,
         limit: safeLimit,
+        mineOnly,
+        user,
         scope
       });
     }
@@ -3716,6 +3755,7 @@ export function openDatabase(dbPath, options = {}) {
           project,
           q: qRaw,
           agent,
+          mineOnly,
           limit: safeLimit,
           enterpriseId: user.role === 'super_admin' ? (scope?.enterpriseId || '') : (user.enterprise_id || '')
         },
@@ -7156,6 +7196,7 @@ export function openDatabase(dbPath, options = {}) {
       q = '',
       unacknowledged_only = false,
       include_revoked = false,
+      mineOnly = false,
       enterpriseId = '',
       limit = 50
     } = {},
@@ -7215,6 +7256,9 @@ export function openDatabase(dbPath, options = {}) {
         return item.is_sharer;
       }
       // box === 'all'
+      if (mineOnly) {
+        return item.is_recipient || item.is_sharer;
+      }
       if (role === 'super_admin' || (role === 'org_admin' && user?.enterprise_id === item.enterprise_id)) {
         return true;
       }

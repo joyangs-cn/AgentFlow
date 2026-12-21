@@ -551,6 +551,58 @@ test('SQLite FTS5 global search, Team Memory CRUD, RBAC isolation, and MCP tools
     assert.equal(searchedStdio.total, 1);
     const globalStdio = JSON.parse(stdioLines[2].result.content[0].text);
     assert.equal(globalStdio.knowledge.total, 1);
+
+    // 14. Admin mine_only toggle in globalSearch ("我的" vs "团队全部")
+    repo.createOrgUser({
+      username: 'orgboss',
+      password: 'Password1!',
+      display_name: 'OrgBoss',
+      role: 'org_admin',
+      employee_id: 'orgboss',
+      enterprise_id: entA.id
+    });
+    const orgBoss = await loginAs(instance.url, 'orgboss', 'Password1!');
+    const bossNoteRes = await apiJson(instance.url, '/api/v1/knowledge', {
+      method: 'POST',
+      cookie: orgBoss.cookie,
+      body: { title: '管理员自己笔记', content: 'AgentFilterRelay', visibility: 'private' }
+    });
+    assert.equal(bossNoteRes.status, 201);
+
+    // Team all (mine_only=0): org_admin sees Alice->Eve relay, Alice's event, Alice's note, AND own note
+    const bossTeam = await apiJson(
+      instance.url,
+      `/api/v1/search?q=AgentFilterRelay&types=events,knowledge,shares&mine_only=0`,
+      { cookie: orgBoss.cookie }
+    );
+    assert.equal(bossTeam.status, 200);
+    assert.equal(bossTeam.body.shares.total, 1);
+    assert.equal(bossTeam.body.knowledge.total, 1);
+
+    const bossTeamEv = await apiJson(
+      instance.url,
+      `/api/v1/search?q=ERR_GATEWAY_TIMEOUT&types=events&mine_only=0`,
+      { cookie: orgBoss.cookie }
+    );
+    assert.equal(bossTeamEv.body.events.total, 1);
+
+    // Mine only (mine_only=1): org_admin ONLY sees own items / shares they participated in
+    const bossMine = await apiJson(
+      instance.url,
+      `/api/v1/search?q=AgentFilterRelay&types=events,knowledge,shares&mine_only=1`,
+      { cookie: orgBoss.cookie }
+    );
+    assert.equal(bossMine.status, 200);
+    assert.equal(bossMine.body.shares.total, 0);
+    assert.equal(bossMine.body.knowledge.total, 1);
+    assert.equal(bossMine.body.knowledge.items[0].id, bossNoteRes.body.note.id);
+
+    const bossMineEv = await apiJson(
+      instance.url,
+      `/api/v1/search?q=ERR_GATEWAY_TIMEOUT&types=events&mine_only=1`,
+      { cookie: orgBoss.cookie }
+    );
+    assert.equal(bossMineEv.body.events.total, 0);
   } finally {
     await instance.stop();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -1839,6 +1839,7 @@ export function createApiHandler({ config, repo }) {
 
         // Global FTS5 search across knowledge, events, and accessible shared relays
         if (method === 'GET' && pathname === '/api/v1/search') {
+          const mineRaw = sp.get('mine_only');
           return sendJson(
             res,
             200,
@@ -1853,6 +1854,7 @@ export function createApiHandler({ config, repo }) {
               category: sp.get('category') || '',
               days: sp.get('days') || 30,
               limit: sp.get('limit') || 20,
+              mineOnly: mineRaw === '1' || mineRaw === 'true',
               scope: getScope(),
               user: auth.user
             })

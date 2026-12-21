@@ -21,6 +21,8 @@ func (s *Server) handleRemoteGlobalSearch(w http.ResponseWriter, r *http.Request
 	q := r.URL.Query()
 	days, _ := strconv.Atoi(strings.TrimSpace(q.Get("days")))
 	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	mineRaw := strings.TrimSpace(q.Get("mine_only"))
+	mineOnly := mineRaw == "1" || strings.EqualFold(mineRaw, "true")
 	res, err := rc.GlobalSearch(r.Context(), remote.GlobalSearchOptions{
 		Query:    q.Get("q"),
 		Types:    q.Get("types"),
@@ -30,6 +32,7 @@ func (s *Server) handleRemoteGlobalSearch(w http.ResponseWriter, r *http.Request
 		Category: q.Get("category"),
 		Days:     days,
 		Limit:    limit,
+		MineOnly: mineOnly,
 	})
 	if err != nil {
 		writeRemoteError(w, err)

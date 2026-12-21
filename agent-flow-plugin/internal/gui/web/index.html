@@ -734,6 +734,12 @@
             <label class="memory-scope-chip"><input type="checkbox" data-memory-scope="knowledge" checked /> <span data-i18n="memory.scope.knowledge">团队知识</span></label>
             <label class="memory-scope-chip"><input type="checkbox" data-memory-scope="events" checked /> <span data-i18n="memory.scope.events">会话记录</span></label>
             <label class="memory-scope-chip"><input type="checkbox" data-memory-scope="shares" checked /> <span data-i18n="memory.scope.shares">协作接力</span></label>
+            <div id="memory-owner-scope-bar" class="owner-scope-bar is-hidden" style="margin-left:auto;">
+              <div class="segmented-control owner-scope-control" role="group" data-i18n-aria-label="memory.ownerScopeAria" aria-label="搜索视角">
+                <button type="button" class="seg-btn is-active" data-memory-owner-scope="mine" data-i18n="memory.ownerScopeMine">我的</button>
+                <button type="button" class="seg-btn" data-memory-owner-scope="team" data-i18n="memory.ownerScopeTeam">团队全部</button>
+              </div>
+            </div>
           </div>
         </div>
 

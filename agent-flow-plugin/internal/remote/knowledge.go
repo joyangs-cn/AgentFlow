@@ -96,6 +96,7 @@ type GlobalSearchOptions struct {
 	Category string
 	Days     int
 	Limit    int
+	MineOnly bool
 }
 
 // GlobalSearchResponse models the response of GET /api/v1/search.
@@ -142,6 +143,9 @@ func (c *Client) GlobalSearch(ctx context.Context, opts GlobalSearchOptions) (*G
 	}
 	if opts.Limit > 0 {
 		q.Set("limit", strconv.Itoa(opts.Limit))
+	}
+	if opts.MineOnly {
+		q.Set("mine_only", "1")
 	}
 	var out GlobalSearchResponse
 	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/search", q, nil, &out); err != nil {
