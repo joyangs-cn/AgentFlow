@@ -294,6 +294,34 @@ CREATE TABLE IF NOT EXISTS employee_id_sequences (
   last_num INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS knowledge_notes (
+  id TEXT PRIMARY KEY NOT NULL,
+  enterprise_id TEXT NOT NULL DEFAULT 'ent-default',
+  department_id TEXT NOT NULL DEFAULT '',
+  project_key TEXT NOT NULL DEFAULT '',
+  project_name TEXT NOT NULL DEFAULT '',
+  category TEXT NOT NULL DEFAULT 'note',
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL DEFAULT '',
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  source_session_id TEXT NOT NULL DEFAULT '',
+  source_share_id TEXT NOT NULL DEFAULT '',
+  source_agent_type TEXT NOT NULL DEFAULT '',
+  author_user_id INTEGER DEFAULT NULL,
+  author_name TEXT NOT NULL DEFAULT '',
+  author_department TEXT NOT NULL DEFAULT '',
+  visibility TEXT NOT NULL DEFAULT 'enterprise',
+  is_pinned INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'active',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_ent_status ON knowledge_notes(enterprise_id, status, is_pinned DESC, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_knowledge_project ON knowledge_notes(enterprise_id, project_key, status);
+CREATE INDEX IF NOT EXISTS idx_knowledge_category ON knowledge_notes(enterprise_id, category, status);
 `;
 
 const USER_SELECT_SQL = `
@@ -889,6 +917,174 @@ function runMigrations(db) {
 
   migrateLegacyGeneralEvents(db);
   migrateLegacyGenericCliProjectEvents(db);
+  return ensureFts5Tables(db);
+}
+
+function ensureFts5Tables(db) {
+  const caps = { eventsFts: false, knowledgeFts: false };
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+        event_uid UNINDEXED,
+        prompt,
+        response_summary,
+        work_summary,
+        project_name,
+        employee_name,
+        files_touched_json,
+        model,
+        tokenize = 'trigram'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS trg_events_fts_ai AFTER INSERT ON events BEGIN
+        INSERT INTO events_fts(event_uid, prompt, response_summary, work_summary, project_name, employee_name, files_touched_json, model)
+        VALUES (new.event_uid, new.prompt, new.response_summary, new.work_summary, new.project_name, new.employee_name, new.files_touched_json, new.model);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_events_fts_ad AFTER DELETE ON events BEGIN
+        DELETE FROM events_fts WHERE event_uid = old.event_uid;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_events_fts_au AFTER UPDATE ON events BEGIN
+        DELETE FROM events_fts WHERE event_uid = old.event_uid;
+        INSERT INTO events_fts(event_uid, prompt, response_summary, work_summary, project_name, employee_name, files_touched_json, model)
+        VALUES (new.event_uid, new.prompt, new.response_summary, new.work_summary, new.project_name, new.employee_name, new.files_touched_json, new.model);
+      END;
+    `);
+    const evFtsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM events_fts').get()?.cnt || 0);
+    if (evFtsCount === 0) {
+      const evCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM events').get()?.cnt || 0);
+      if (evCount > 0) {
+        db.exec(`
+          INSERT INTO events_fts(event_uid, prompt, response_summary, work_summary, project_name, employee_name, files_touched_json, model)
+          SELECT event_uid, prompt, response_summary, work_summary, project_name, employee_name, files_touched_json, model FROM events;
+        `);
+      }
+    }
+    caps.eventsFts = true;
+  } catch {
+    caps.eventsFts = false;
+  }
+
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_notes_fts USING fts5(
+        id UNINDEXED,
+        title,
+        summary,
+        content,
+        tags_json,
+        project_name,
+        tokenize = 'trigram'
+      );
+
+      CREATE TRIGGER IF NOT EXISTS trg_knowledge_fts_ai AFTER INSERT ON knowledge_notes BEGIN
+        INSERT INTO knowledge_notes_fts(id, title, summary, content, tags_json, project_name)
+        VALUES (new.id, new.title, new.summary, new.content, new.tags_json, new.project_name);
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_knowledge_fts_ad AFTER DELETE ON knowledge_notes BEGIN
+        DELETE FROM knowledge_notes_fts WHERE id = old.id;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_knowledge_fts_au AFTER UPDATE ON knowledge_notes BEGIN
+        DELETE FROM knowledge_notes_fts WHERE id = old.id;
+        INSERT INTO knowledge_notes_fts(id, title, summary, content, tags_json, project_name)
+        VALUES (new.id, new.title, new.summary, new.content, new.tags_json, new.project_name);
+      END;
+    `);
+    const knFtsCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM knowledge_notes_fts').get()?.cnt || 0);
+    if (knFtsCount === 0) {
+      const knCount = Number(db.prepare('SELECT COUNT(*) AS cnt FROM knowledge_notes').get()?.cnt || 0);
+      if (knCount > 0) {
+        db.exec(`
+          INSERT INTO knowledge_notes_fts(id, title, summary, content, tags_json, project_name)
+          SELECT id, title, summary, content, tags_json, project_name FROM knowledge_notes;
+        `);
+      }
+    }
+    caps.knowledgeFts = true;
+  } catch {
+    caps.knowledgeFts = false;
+  }
+
+  return caps;
+}
+
+function buildFts5TrigramQuery(raw) {
+  const tokens = String(raw || '')
+    .trim()
+    .split(/\s+/)
+    .map((t) => t.replace(/[\u0000-\u001f]/g, '').trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return null;
+  // SQLite trigram tokenizer requires >= 3 characters per token for reliable FTS5 matching.
+  if (tokens.some((t) => Array.from(t).length < 3)) return null;
+  return tokens.map((t) => `"${t.replace(/"/g, '""')}"`).join(' ');
+}
+
+function buildPlainSnippet(parts, query, maxLen = 180) {
+  const combined = parts
+    .map((p) => String(p || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join(' · ');
+  if (!combined) return '';
+  const needle = String(query || '').trim().split(/\s+/).find(Boolean) || '';
+  if (!needle) {
+    return combined.length > maxLen ? `${combined.slice(0, maxLen)}…` : combined;
+  }
+  const idx = combined.toLowerCase().indexOf(needle.toLowerCase());
+  if (idx < 0) {
+    return combined.length > maxLen ? `${combined.slice(0, maxLen)}…` : combined;
+  }
+  const half = Math.floor(maxLen / 2);
+  const start = Math.max(0, idx - half);
+  const end = Math.min(combined.length, idx + needle.length + half);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < combined.length ? '…' : '';
+  return `${prefix}${combined.slice(start, end)}${suffix}`;
+}
+
+const KNOWLEDGE_CATEGORIES = Object.freeze({
+  decision: { key: 'decision', label_zh: '架构决策', label_en: 'Decision (ADR)' },
+  sop: { key: 'sop', label_zh: '排查 SOP', label_en: 'SOP' },
+  troubleshooting: { key: 'troubleshooting', label_zh: '故障复盘', label_en: 'Troubleshooting' },
+  pattern: { key: 'pattern', label_zh: '最佳实践', label_en: 'Pattern' },
+  note: { key: 'note', label_zh: '经验笔记', label_en: 'Note' }
+});
+
+function normalizeKnowledgeCategory(raw) {
+  const key = String(raw || '').trim().toLowerCase();
+  return KNOWLEDGE_CATEGORIES[key] ? key : 'note';
+}
+
+function parseKnowledgeTags(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+    } else if (trimmed) {
+      list = trimmed.split(/[,，]/);
+    }
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const tag = String(item || '').trim().replace(/^#/, '');
+    if (!tag || seen.has(tag.toLowerCase())) continue;
+    seen.add(tag.toLowerCase());
+    out.push(tag.slice(0, 40));
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 /**
@@ -1082,7 +1278,7 @@ export function openDatabase(dbPath, options = {}) {
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA synchronous = NORMAL;');
   db.exec(BASE_SCHEMA_SQL);
-  runMigrations(db);
+  const ftsCaps = runMigrations(db) || { eventsFts: false, knowledgeFts: false };
 
   const insertStmt = db.prepare(`
     INSERT OR IGNORE INTO events (
@@ -2861,25 +3057,20 @@ export function openDatabase(dbPath, options = {}) {
     const { days: safeDays, cutoffIso } = getWindowCutoff(days);
     const safeLimit = clampInt(limit, 50, 1, 500);
     const fc = buildAnalyticsFilterClause({ scope, department, model });
+    const qualifiedFcSql = fc.sql.replace(
+      /\b(enterprise_id|department_id|department|employee_id|employee_name|employee_email|model|agent_type|project_key|project_name)\b/g,
+      'events.$1'
+    );
     const resolveAlias = loadProjectAliasLookup(scope);
 
-    const conditions = ['timestamp >= ?', fc.sql];
+    const conditions = ['events.timestamp >= ?', qualifiedFcSql];
     const params = [cutoffIso, ...fc.params];
-
-    const qTrim = String(q || '').trim().toLowerCase();
-    if (qTrim) {
-      const pat = `%${escapeLike(qTrim)}%`;
-      conditions.push(
-        `(lower(prompt) LIKE ? ESCAPE '\\' OR lower(response_summary) LIKE ? ESCAPE '\\' OR lower(work_summary) LIKE ? ESCAPE '\\' OR lower(project_name) LIKE ? ESCAPE '\\' OR lower(employee_name) LIKE ? ESCAPE '\\' OR lower(files_touched_json) LIKE ? ESCAPE '\\' OR lower(model) LIKE ? ESCAPE '\\')`
-      );
-      params.push(pat, pat, pat, pat, pat, pat, pat);
-    }
 
     const projectTrim = String(project || '').trim().toLowerCase();
     if (projectTrim) {
       const pat = `%${escapeLike(projectTrim)}%`;
       conditions.push(
-        `(lower(project_key) LIKE ? ESCAPE '\\' OR lower(project_name) LIKE ? ESCAPE '\\')`
+        `(lower(events.project_key) LIKE ? ESCAPE '\\' OR lower(events.project_name) LIKE ? ESCAPE '\\')`
       );
       params.push(pat, pat);
     }
@@ -2888,34 +3079,550 @@ export function openDatabase(dbPath, options = {}) {
     if (employeeTrim) {
       const pat = `%${escapeLike(employeeTrim)}%`;
       conditions.push(
-        `(lower(employee_id) LIKE ? ESCAPE '\\' OR lower(employee_name) LIKE ? ESCAPE '\\' OR lower(employee_email) LIKE ? ESCAPE '\\')`
+        `(lower(events.employee_id) LIKE ? ESCAPE '\\' OR lower(events.employee_name) LIKE ? ESCAPE '\\' OR lower(events.employee_email) LIKE ? ESCAPE '\\')`
       );
       params.push(pat, pat, pat);
     }
 
     const agentTrim = String(agent || '').trim();
     if (agentTrim) {
-      conditions.push('agent_type = ?');
+      conditions.push('events.agent_type = ?');
       params.push(agentTrim);
     }
 
-    const whereSql = conditions.join(' AND ');
-    const countRow = db
-      .prepare(`SELECT COUNT(*) AS total FROM events WHERE ${whereSql}`)
-      .get(...params);
+    const qRaw = String(q || '').trim();
+    const ftsQuery = qRaw && ftsCaps.eventsFts ? buildFts5TrigramQuery(qRaw) : null;
+    let searchEngine = 'like';
+    let countRow;
+    let rows;
 
-    const rows = db
-      .prepare(`SELECT * FROM events WHERE ${whereSql} ORDER BY timestamp DESC LIMIT ?`)
-      .all(...params, safeLimit);
+    if (ftsQuery) {
+      try {
+        searchEngine = 'fts5';
+        const ftsWhere = ['events_fts MATCH ?', ...conditions].join(' AND ');
+        const ftsParams = [ftsQuery, ...params];
+        countRow = db
+          .prepare(`SELECT COUNT(*) AS total FROM events_fts JOIN events ON events.event_uid = events_fts.event_uid WHERE ${ftsWhere}`)
+          .get(...ftsParams);
+        rows = db
+          .prepare(
+            `SELECT events.*, snippet(events_fts, -1, '', '', '…', 24) AS fts_snippet
+             FROM events_fts
+             JOIN events ON events.event_uid = events_fts.event_uid
+             WHERE ${ftsWhere}
+             ORDER BY bm25(events_fts), events.timestamp DESC
+             LIMIT ?`
+          )
+          .all(...ftsParams, safeLimit);
+      } catch {
+        searchEngine = 'like';
+      }
+    }
+
+    if (!rows) {
+      const likeConds = [...conditions];
+      const likeParams = [...params];
+      const qTrim = qRaw.toLowerCase();
+      if (qTrim) {
+        const pat = `%${escapeLike(qTrim)}%`;
+        likeConds.push(
+          `(lower(events.prompt) LIKE ? ESCAPE '\\' OR lower(events.response_summary) LIKE ? ESCAPE '\\' OR lower(events.work_summary) LIKE ? ESCAPE '\\' OR lower(events.project_name) LIKE ? ESCAPE '\\' OR lower(events.employee_name) LIKE ? ESCAPE '\\' OR lower(events.files_touched_json) LIKE ? ESCAPE '\\' OR lower(events.model) LIKE ? ESCAPE '\\')`
+        );
+        likeParams.push(pat, pat, pat, pat, pat, pat, pat);
+      }
+      const whereSql = likeConds.join(' AND ');
+      countRow = db
+        .prepare(`SELECT COUNT(*) AS total FROM events WHERE ${whereSql}`)
+        .get(...likeParams);
+      rows = db
+        .prepare(`SELECT * FROM events WHERE ${whereSql} ORDER BY events.timestamp DESC LIMIT ?`)
+        .all(...likeParams, safeLimit);
+    }
 
     return {
       days: safeDays,
+      search_engine: searchEngine,
       total: Number(countRow?.total || 0),
       events: rows.map((r) => {
         const ev = deserializeEventRow(r);
         ev.project_name = resolveAlias(ev.project_key, r.enterprise_id, ev.project_name);
+        ev.snippet =
+          String(r.fts_snippet || '').trim() ||
+          buildPlainSnippet([ev.work_summary, ev.prompt, ev.response_summary, (ev.files_touched || []).join(' ')], qRaw);
         return ev;
       })
+    };
+  }
+
+  function serializeKnowledgeRow(row) {
+    if (!row) return null;
+    const catKey = normalizeKnowledgeCategory(row.category);
+    const catMeta = KNOWLEDGE_CATEGORIES[catKey];
+    const tags = parseKnowledgeTags(row.tags_json);
+    const summary = String(row.summary || '').trim();
+    const content = String(row.content || '').trim();
+    return {
+      id: row.id,
+      enterprise_id: row.enterprise_id,
+      department_id: row.department_id || '',
+      project_key: row.project_key || '',
+      project_name: row.project_name || row.project_key || '',
+      category: catKey,
+      category_label: tr(catMeta.label_zh, catMeta.label_en),
+      title: row.title || '',
+      summary,
+      content,
+      tags,
+      source_session_id: row.source_session_id || '',
+      source_share_id: row.source_share_id || '',
+      source_agent_type: row.source_agent_type || '',
+      author_user_id: row.author_user_id ? Number(row.author_user_id) : null,
+      author_name: row.author_name || '',
+      author_department: row.author_department || '',
+      visibility: row.visibility === 'department' ? 'department' : 'enterprise',
+      is_pinned: Boolean(row.is_pinned),
+      status: row.status === 'archived' ? 'archived' : 'active',
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      mcp_prompt: tr(
+        `请调用 AgentFlow MCP 工具 search_team_knowledge(query="${row.title}") 读取团队知识「${row.title}」（ID: ${row.id}）作为本次任务上下文。`,
+        `Please call AgentFlow MCP tool search_team_knowledge(query="${row.title}") to read team knowledge "${row.title}" (ID: ${row.id}) as context for this task.`
+      )
+    };
+  }
+
+  function canAccessKnowledgeNote(row, user, scope) {
+    if (!row) return false;
+    const role = user?.role || (scope?.type === 'super_admin' ? 'super_admin' : 'employee');
+    if (role === 'super_admin') return true;
+    const entId = user?.enterprise_id || scope?.enterpriseId || 'ent-default';
+    if (row.enterprise_id !== entId) return false;
+    if (role === 'org_admin') return true;
+    if (row.visibility !== 'department') return true;
+    if (user?.id && row.author_user_id && Number(row.author_user_id) === Number(user.id)) return true;
+    if (user?.department_id && row.department_id && row.department_id === user.department_id) return true;
+    return false;
+  }
+
+  function canManageKnowledgeNote(row, user) {
+    if (!row || !user) return false;
+    if (user.role === 'super_admin') return true;
+    if (row.enterprise_id !== user.enterprise_id) return false;
+    if (user.role === 'org_admin') return true;
+    if (user.id && row.author_user_id && Number(row.author_user_id) === Number(user.id)) return true;
+    if (user.role === 'dept_admin' && user.department_id && row.department_id === user.department_id) return true;
+    return false;
+  }
+
+  function listKnowledgeNotes({
+    q = '',
+    project = '',
+    category = '',
+    tag = '',
+    status = 'active',
+    limit = 50,
+    offset = 0,
+    user = null,
+    scope = null
+  } = {}) {
+    const safeLimit = clampInt(limit, 50, 1, 200);
+    const safeOffset = Math.max(0, Number.parseInt(String(offset || 0), 10) || 0);
+    const role = user?.role || (scope?.type === 'super_admin' ? 'super_admin' : 'employee');
+    const entId = user?.enterprise_id || scope?.enterpriseId || 'ent-default';
+
+    const conditions = [];
+    const params = [];
+
+    if (role !== 'super_admin') {
+      conditions.push('knowledge_notes.enterprise_id = ?');
+      params.push(entId);
+      if (role !== 'org_admin') {
+        if (user?.department_id) {
+          conditions.push(
+            "(knowledge_notes.visibility != 'department' OR knowledge_notes.department_id = ? OR knowledge_notes.author_user_id = ?)"
+          );
+          params.push(user.department_id, Number(user.id || -1));
+        } else {
+          conditions.push(
+            "(knowledge_notes.visibility != 'department' OR knowledge_notes.author_user_id = ?)"
+          );
+          params.push(Number(user?.id || -1));
+        }
+      }
+    } else if (scope?.enterpriseId) {
+      conditions.push('knowledge_notes.enterprise_id = ?');
+      params.push(scope.enterpriseId);
+    }
+
+    const stTrim = String(status || 'active').trim().toLowerCase();
+    if (stTrim !== 'all') {
+      conditions.push('knowledge_notes.status = ?');
+      params.push(stTrim === 'archived' ? 'archived' : 'active');
+    }
+
+    const catTrim = String(category || '').trim().toLowerCase();
+    if (catTrim && KNOWLEDGE_CATEGORIES[catTrim]) {
+      conditions.push('knowledge_notes.category = ?');
+      params.push(catTrim);
+    }
+
+    const projTrim = String(project || '').trim().toLowerCase();
+    if (projTrim) {
+      const pat = `%${escapeLike(projTrim)}%`;
+      conditions.push("(lower(knowledge_notes.project_key) LIKE ? ESCAPE '\\' OR lower(knowledge_notes.project_name) LIKE ? ESCAPE '\\')");
+      params.push(pat, pat);
+    }
+
+    const tagTrim = String(tag || '').trim().replace(/^#/, '').toLowerCase();
+    if (tagTrim) {
+      conditions.push("lower(knowledge_notes.tags_json) LIKE ? ESCAPE '\\'");
+      params.push(`%${escapeLike(tagTrim)}%`);
+    }
+
+    const qRaw = String(q || '').trim();
+    const ftsQuery = qRaw && ftsCaps.knowledgeFts ? buildFts5TrigramQuery(qRaw) : null;
+    let searchEngine = 'like';
+    let countRow;
+    let rows;
+
+    if (ftsQuery) {
+      try {
+        searchEngine = 'fts5';
+        const ftsWhere = ['knowledge_notes_fts MATCH ?', ...conditions].join(' AND ');
+        const ftsParams = [ftsQuery, ...params];
+        countRow = db
+          .prepare(`SELECT COUNT(*) AS total FROM knowledge_notes_fts JOIN knowledge_notes ON knowledge_notes.id = knowledge_notes_fts.id WHERE ${ftsWhere}`)
+          .get(...ftsParams);
+        rows = db
+          .prepare(
+            `SELECT knowledge_notes.*, snippet(knowledge_notes_fts, -1, '', '', '…', 24) AS fts_snippet
+             FROM knowledge_notes_fts
+             JOIN knowledge_notes ON knowledge_notes.id = knowledge_notes_fts.id
+             WHERE ${ftsWhere}
+             ORDER BY knowledge_notes.is_pinned DESC, bm25(knowledge_notes_fts), knowledge_notes.updated_at DESC
+             LIMIT ? OFFSET ?`
+          )
+          .all(...ftsParams, safeLimit, safeOffset);
+      } catch {
+        searchEngine = 'like';
+      }
+    }
+
+    if (!rows) {
+      const likeConds = [...conditions];
+      const likeParams = [...params];
+      const qTrim = qRaw.toLowerCase();
+      if (qTrim) {
+        const pat = `%${escapeLike(qTrim)}%`;
+        likeConds.push(
+          `(lower(knowledge_notes.title) LIKE ? ESCAPE '\\' OR lower(knowledge_notes.summary) LIKE ? ESCAPE '\\' OR lower(knowledge_notes.content) LIKE ? ESCAPE '\\' OR lower(knowledge_notes.tags_json) LIKE ? ESCAPE '\\' OR lower(knowledge_notes.project_name) LIKE ? ESCAPE '\\')`
+        );
+        likeParams.push(pat, pat, pat, pat, pat);
+      }
+      const whereSql = likeConds.length ? likeConds.join(' AND ') : '1=1';
+      countRow = db
+        .prepare(`SELECT COUNT(*) AS total FROM knowledge_notes WHERE ${whereSql}`)
+        .get(...likeParams);
+      rows = db
+        .prepare(
+          `SELECT * FROM knowledge_notes WHERE ${whereSql} ORDER BY knowledge_notes.is_pinned DESC, knowledge_notes.updated_at DESC LIMIT ? OFFSET ?`
+        )
+        .all(...likeParams, safeLimit, safeOffset);
+    }
+
+    return {
+      total: Number(countRow?.total || 0),
+      search_engine: searchEngine,
+      items: rows.map((r) => {
+        const dto = serializeKnowledgeRow(r);
+        dto.snippet =
+          String(r.fts_snippet || '').trim() ||
+          buildPlainSnippet([dto.summary, dto.content, dto.tags.join(' ')], qRaw);
+        dto.can_manage = user ? canManageKnowledgeNote(r, user) : false;
+        return dto;
+      })
+    };
+  }
+
+  function getKnowledgeNote(id, { user = null, scope = null } = {}) {
+    const cleanId = String(id || '').trim();
+    if (!cleanId) {
+      throw createHttpError(tr('知识 ID 不能为空', 'Knowledge note ID cannot be empty'), 400);
+    }
+    const row = db.prepare('SELECT * FROM knowledge_notes WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row) {
+      throw createHttpError(tr(`未找到团队知识: ${cleanId}`, `Knowledge note not found: ${cleanId}`), 404);
+    }
+    if (!canAccessKnowledgeNote(row, user, scope)) {
+      throw createHttpError(tr('无权查看该团队知识', 'Not allowed to view this knowledge note'), 403);
+    }
+    const dto = serializeKnowledgeRow(row);
+    dto.can_manage = user ? canManageKnowledgeNote(row, user) : false;
+    return dto;
+  }
+
+  function createKnowledgeNote(input = {}, { user = null, scope = null } = {}) {
+    const entId = user?.enterprise_id || scope?.enterpriseId || 'ent-default';
+    const sourceShareId = String(input.source_share_id || '').trim();
+    let sourceSessionId = String(input.source_session_id || '').trim();
+    let projectKey = String(input.project_key || '').trim();
+    let projectName = String(input.project_name || '').trim();
+    let sourceAgentType = String(input.source_agent_type || '').trim();
+    let title = String(input.title || '').trim();
+    let summary = String(input.summary || '').trim();
+    let content = String(input.content || '').trim();
+
+    if (sourceShareId) {
+      const shRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(sourceShareId);
+      if (shRow) {
+        const shTargets = db.prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?').all(sourceShareId);
+        const authz = isUserAuthorizedForShare(shRow, user, shTargets);
+        if (!authz.allowed) {
+          throw createHttpError(tr('无权引用该会话分享', 'Not allowed to reference this shared session'), 403);
+        }
+        if (!title) title = shRow.title || '';
+        if (!projectKey) projectKey = shRow.project_key || '';
+        if (!projectName) projectName = shRow.project_name || shRow.project_key || '';
+        if (!sourceSessionId) sourceSessionId = shRow.session_id || '';
+        if (!content && shRow.handoff_note) content = shRow.handoff_note;
+        if (!sourceAgentType) {
+          const agents = resolveShareAgentTypes(shRow);
+          sourceAgentType = agents[0] || '';
+        }
+      }
+    }
+
+    if (sourceSessionId && (!projectKey || !sourceAgentType)) {
+      const evRow = db
+        .prepare(
+          'SELECT project_key, project_name, agent_type FROM events WHERE enterprise_id = ? AND session_id = ? ORDER BY timestamp DESC LIMIT 1'
+        )
+        .get(entId, sourceSessionId);
+      if (evRow) {
+        if (!projectKey) projectKey = evRow.project_key || '';
+        if (!projectName) projectName = evRow.project_name || evRow.project_key || '';
+        if (!sourceAgentType) sourceAgentType = evRow.agent_type || '';
+      }
+    }
+
+    if (!title) {
+      throw createHttpError(tr('标题不能为空', 'Title cannot be empty'), 400);
+    }
+    if (!summary && content) {
+      summary = content.replace(/\s+/g, ' ').slice(0, 160);
+    }
+
+    const now = new Date().toISOString();
+    const id = `kn_${crypto.randomBytes(8).toString('hex')}`;
+    const category = normalizeKnowledgeCategory(input.category);
+    const tags = parseKnowledgeTags(input.tags);
+    const visibility = input.visibility === 'department' && user?.department_id ? 'department' : 'enterprise';
+    const isPinned = input.is_pinned ? 1 : 0;
+
+    db.prepare(
+      `INSERT INTO knowledge_notes (
+        id, enterprise_id, department_id, project_key, project_name, category,
+        title, summary, content, tags_json, source_session_id, source_share_id, source_agent_type,
+        author_user_id, author_name, author_department, visibility, is_pinned, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+    ).run(
+      id,
+      entId,
+      user?.department_id || '',
+      projectKey,
+      projectName || projectKey,
+      category,
+      title.slice(0, 200),
+      summary.slice(0, 500),
+      content.slice(0, 50000),
+      JSON.stringify(tags),
+      sourceSessionId,
+      sourceShareId,
+      sourceAgentType,
+      user?.id ? Number(user.id) : null,
+      user?.display_name || user?.username || '',
+      user?.department_name || '',
+      visibility,
+      isPinned,
+      now,
+      now
+    );
+
+    const row = db.prepare('SELECT * FROM knowledge_notes WHERE id = ?').get(id);
+    const dto = serializeKnowledgeRow(row);
+    dto.can_manage = true;
+    return dto;
+  }
+
+  function updateKnowledgeNote(id, patch = {}, { user = null } = {}) {
+    const cleanId = String(id || '').trim();
+    const row = db.prepare('SELECT * FROM knowledge_notes WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row) {
+      throw createHttpError(tr(`未找到团队知识: ${cleanId}`, `Knowledge note not found: ${cleanId}`), 404);
+    }
+    if (!canManageKnowledgeNote(row, user)) {
+      throw createHttpError(tr('无权修改该团队知识', 'Not allowed to update this knowledge note'), 403);
+    }
+
+    const nextTitle = patch.title !== undefined ? String(patch.title || '').trim() : row.title;
+    if (!nextTitle) {
+      throw createHttpError(tr('标题不能为空', 'Title cannot be empty'), 400);
+    }
+    const nextSummary = patch.summary !== undefined ? String(patch.summary || '').trim() : row.summary;
+    const nextContent = patch.content !== undefined ? String(patch.content || '').trim() : row.content;
+    const nextCategory = patch.category !== undefined ? normalizeKnowledgeCategory(patch.category) : row.category;
+    const nextTags = patch.tags !== undefined ? parseKnowledgeTags(patch.tags) : parseKnowledgeTags(row.tags_json);
+    const nextProjectKey = patch.project_key !== undefined ? String(patch.project_key || '').trim() : row.project_key;
+    const nextProjectName =
+      patch.project_name !== undefined ? String(patch.project_name || '').trim() : row.project_name;
+    const nextVisibility =
+      patch.visibility !== undefined
+        ? patch.visibility === 'department' && (row.department_id || user?.department_id)
+          ? 'department'
+          : 'enterprise'
+        : row.visibility;
+    const nextPinned = patch.is_pinned !== undefined ? (patch.is_pinned ? 1 : 0) : row.is_pinned;
+    const nextStatus =
+      patch.status !== undefined ? (patch.status === 'archived' ? 'archived' : 'active') : row.status;
+    const now = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE knowledge_notes
+       SET title = ?, summary = ?, content = ?, category = ?, tags_json = ?,
+           project_key = ?, project_name = ?, visibility = ?, is_pinned = ?, status = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      nextTitle.slice(0, 200),
+      nextSummary.slice(0, 500),
+      nextContent.slice(0, 50000),
+      nextCategory,
+      JSON.stringify(nextTags),
+      nextProjectKey,
+      nextProjectName || nextProjectKey,
+      nextVisibility,
+      nextPinned,
+      nextStatus,
+      now,
+      cleanId
+    );
+
+    const updated = db.prepare('SELECT * FROM knowledge_notes WHERE id = ?').get(cleanId);
+    const dto = serializeKnowledgeRow(updated);
+    dto.can_manage = true;
+    return dto;
+  }
+
+  function deleteKnowledgeNote(id, { user = null, hard = false } = {}) {
+    const cleanId = String(id || '').trim();
+    const row = db.prepare('SELECT * FROM knowledge_notes WHERE id = ? LIMIT 1').get(cleanId);
+    if (!row) {
+      throw createHttpError(tr(`未找到团队知识: ${cleanId}`, `Knowledge note not found: ${cleanId}`), 404);
+    }
+    if (!canManageKnowledgeNote(row, user)) {
+      throw createHttpError(tr('无权删除该团队知识', 'Not allowed to delete this knowledge note'), 403);
+    }
+    if (hard) {
+      db.prepare('DELETE FROM knowledge_notes WHERE id = ?').run(cleanId);
+      return { ok: true, id: cleanId, deleted: true };
+    }
+    const now = new Date().toISOString();
+    db.prepare("UPDATE knowledge_notes SET status = 'archived', updated_at = ? WHERE id = ?").run(now, cleanId);
+    return { ok: true, id: cleanId, archived: true };
+  }
+
+  function globalSearch({
+    q = '',
+    types = 'events,knowledge,shares',
+    project = '',
+    employee = '',
+    agent = '',
+    department = '',
+    model = '',
+    category = '',
+    days = 30,
+    limit = 20,
+    scope = null,
+    user = null
+  } = {}) {
+    const safeLimit = clampInt(limit, 20, 1, 100);
+    const requested = new Set(
+      String(types || 'events,knowledge,shares')
+        .split(',')
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const includeKnowledge = requested.has('knowledge') || requested.has('all');
+    const includeEvents = requested.has('events') || requested.has('sessions') || requested.has('all');
+    const includeShares = requested.has('shares') || requested.has('relays') || requested.has('all');
+    const qRaw = String(q || '').trim();
+
+    let knowledgeRes = { total: 0, items: [], search_engine: 'like' };
+    if (includeKnowledge) {
+      knowledgeRes = listKnowledgeNotes({
+        q: qRaw,
+        project,
+        category,
+        status: 'active',
+        limit: safeLimit,
+        user,
+        scope
+      });
+    }
+
+    let eventsRes = { total: 0, events: [], search_engine: 'like' };
+    if (includeEvents) {
+      eventsRes = searchEvents({
+        q: qRaw,
+        project,
+        employee,
+        agent,
+        department,
+        model,
+        days,
+        limit: safeLimit,
+        scope
+      });
+    }
+
+    let sharesItems = [];
+    let sharesTotal = 0;
+    if (includeShares && user) {
+      const box = listSharedSessions({ user, box: 'all', limit: 100 });
+      const allShares = Array.isArray(box.shares) ? box.shares : [];
+      const qLow = qRaw.toLowerCase();
+      const projLow = String(project || '').trim().toLowerCase();
+      const filtered = allShares.filter((sh) => {
+        if (projLow) {
+          const pk = String(sh.project_key || '').toLowerCase();
+          const pn = String(sh.project_name || '').toLowerCase();
+          if (!pk.includes(projLow) && !pn.includes(projLow)) return false;
+        }
+        if (agent && !(sh.agent_types || []).includes(agent)) return false;
+        if (!qLow) return true;
+        const hay = [sh.title, sh.handoff_note, sh.project_name, sh.project_key, sh.shared_by_name]
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(qLow);
+      });
+      sharesTotal = filtered.length;
+      sharesItems = filtered.slice(0, safeLimit).map((sh) => ({
+        ...sh,
+        snippet: buildPlainSnippet([sh.handoff_note, sh.title, sh.project_name], qRaw)
+      }));
+    }
+
+    const activeEngine =
+      (includeEvents && eventsRes.search_engine === 'fts5') ||
+      (includeKnowledge && knowledgeRes.search_engine === 'fts5')
+        ? 'fts5'
+        : 'like';
+
+    return {
+      query: qRaw,
+      search_engine: activeEngine,
+      knowledge: { total: knowledgeRes.total, items: knowledgeRes.items },
+      events: { total: eventsRes.total, items: eventsRes.events },
+      shares: { total: sharesTotal, items: sharesItems }
     };
   }
 
@@ -6660,13 +7367,71 @@ export function openDatabase(dbPath, options = {}) {
       )
       .all(rootId);
 
+    const hydratedChain = hydrateShares(chainRows, user);
+    const hydratedById = new Map(hydratedChain.map((item) => [item.id, item]));
+    const chainRowById = new Map(chainRows.map((cr) => [cr.id, cr]));
+    const childrenByParent = new Map();
+    for (const cr of chainRows) {
+      if (cr.parent_share_id && chainRowById.has(cr.parent_share_id)) {
+        if (!childrenByParent.has(cr.parent_share_id)) {
+          childrenByParent.set(cr.parent_share_id, []);
+        }
+        childrenByParent.get(cr.parent_share_id).push(cr.id);
+      }
+    }
+    const roundMemo = new Map();
+    const resolveRound = (id, seen = new Set()) => {
+      if (roundMemo.has(id)) return roundMemo.get(id);
+      if (seen.has(id)) return 1;
+      const cur = chainRowById.get(id);
+      if (!cur || !cur.parent_share_id || !chainRowById.has(cur.parent_share_id)) {
+        roundMemo.set(id, 1);
+        return 1;
+      }
+      seen.add(id);
+      const val = resolveRound(cur.parent_share_id, seen) + 1;
+      seen.delete(id);
+      roundMemo.set(id, val);
+      return val;
+    };
+
     const chainMetaById = new Map();
     const relayChain = chainRows.map((cr) => {
-      const cTargets = db
-        .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
-        .all(cr.id);
+      const h = hydratedById.get(cr.id) || {};
+      const cTargets = Array.isArray(h.targets)
+        ? h.targets
+        : db
+            .prepare('SELECT target_type, target_id, target_name, target_sublabel FROM session_share_targets WHERE share_id = ?')
+            .all(cr.id);
       const cAuthz = isUserAuthorizedForShare(cr, user, cTargets);
       const stageMeta = SHARE_STAGES[cr.stage] || SHARE_STAGES.general;
+      const parentRow = cr.parent_share_id ? chainRowById.get(cr.parent_share_id) : null;
+      let elapsedSinceParentMs = null;
+      if (parentRow) {
+        const curMs = Date.parse(cr.created_at);
+        const parMs = Date.parse(parentRow.created_at);
+        if (Number.isFinite(curMs) && Number.isFinite(parMs) && curMs >= parMs) {
+          elapsedSinceParentMs = curMs - parMs;
+        }
+      }
+      const rawReceipts = Array.isArray(h.receipts) ? h.receipts : [];
+      const absorptionNotes = rawReceipts
+        .filter((r) => String(r.memory_note || '').trim() !== '')
+        .sort((a, b) => {
+          const ta = Date.parse(a.acknowledged_at || a.last_viewed_at || '') || 0;
+          const tb = Date.parse(b.acknowledged_at || b.last_viewed_at || '') || 0;
+          return tb - ta;
+        })
+        .slice(0, 5)
+        .map((r) => ({
+          display_name: r.display_name || r.username || '',
+          username: r.username || '',
+          status: r.status || 'viewed',
+          memory_note: String(r.memory_note || '').trim(),
+          acknowledged_at: r.acknowledged_at || null,
+          last_viewed_at: r.last_viewed_at || null
+        }));
+      const roundNumber = resolveRound(cr.id);
       chainMetaById.set(cr.id, {
         title: cr.title,
         stage_label: stageMeta.label,
@@ -6675,8 +7440,11 @@ export function openDatabase(dbPath, options = {}) {
       return {
         id: cr.id,
         parent_share_id: cr.parent_share_id || null,
+        children_ids: childrenByParent.get(cr.id) || [],
+        round_number: roundNumber,
+        depth: roundNumber,
         stage: stageMeta.key,
-        stage_label: stageMeta.label,
+        stage_label: h.stage_label || stageMeta.label,
         title: cr.title,
         handoff_note: cr.handoff_note || '',
         shared_by_name: cr.shared_by_name || cr.shared_by_username || '',
@@ -6684,9 +7452,27 @@ export function openDatabase(dbPath, options = {}) {
         project_key: cr.project_key,
         project_name: cr.project_name || cr.project_key,
         session_id: cr.session_id,
+        session_count: Number(h.session_count || 1),
+        agent_types: Array.isArray(h.agent_types) ? h.agent_types : [],
+        targets: cTargets.map((t) => ({
+          target_type: t.target_type,
+          target_id: t.target_id,
+          target_name: t.target_name || ''
+        })),
+        receipt_summary: {
+          viewed_count: Number(h.viewed_count || 0),
+          acknowledged_count: Number(h.acknowledged_count || 0),
+          handed_off_count: Number(h.handed_off_count || 0),
+          ignored_count: Number(h.ignored_count || 0),
+          downstream_count: Number(h.downstream_count || (childrenByParent.get(cr.id) || []).length)
+        },
+        absorption_notes: absorptionNotes,
+        latest_memory_note: absorptionNotes[0]?.memory_note || '',
+        elapsed_since_parent_ms: elapsedSinceParentMs,
         created_at: cr.created_at,
         is_current: cr.id === row.id,
         can_view_detail: cAuthz.allowed,
+        artifact_count: 0,
         artifacts: []
       };
     });
@@ -6722,6 +7508,7 @@ export function openDatabase(dbPath, options = {}) {
     }
     for (const step of relayChain) {
       step.artifacts = chainArtsByShareId.get(step.id) || [];
+      step.artifact_count = step.artifacts.length;
     }
     const artifacts = chain_artifacts.filter((a) => a.share_id === row.id);
 
@@ -8787,6 +9574,12 @@ export function openDatabase(dbPath, options = {}) {
     deleteShareArtifact,
     createShareLinkArtifact,
     getPublicShareLinkArtifactForDownload,
-    deleteShareLinkArtifact
+    deleteShareLinkArtifact,
+    listKnowledgeNotes,
+    getKnowledgeNote,
+    createKnowledgeNote,
+    updateKnowledgeNote,
+    deleteKnowledgeNote,
+    globalSearch
   };
 }

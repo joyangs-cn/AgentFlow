@@ -86,6 +86,7 @@ type Policy struct {
 	AutoStartConfigured    bool                       `json:"auto_start_configured,omitempty"`
 	OnboardingCompleted    bool                       `json:"onboarding_completed,omitempty"`
 	InitialConnectDone     bool                       `json:"initial_connect_done,omitempty"`
+	MCPPromptDismissed     bool                       `json:"mcp_prompt_dismissed,omitempty"`
 	CustomRedactTerms      []string                   `json:"custom_redact_terms,omitempty"`
 	ProjectRules           []ProjectRule              `json:"project_rules,omitempty"`
 	SessionDecisions       map[string]SessionDecision `json:"session_decisions,omitempty"`

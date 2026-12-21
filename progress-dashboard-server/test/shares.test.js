@@ -517,7 +517,45 @@ test('Session sharing supports full PM -> Design -> Dev(subtree) -> PM+QA relay 
       qaRead.data.relay_chain.map((s) => s.stage),
       ['product', 'design', 'dev']
     );
+    assert.deepEqual(
+      qaRead.data.relay_chain.map((s) => s.round_number),
+      [1, 2, 3]
+    );
+    assert.deepEqual(qaRead.data.relay_chain[0].children_ids, [share2.id]);
+    assert.deepEqual(qaRead.data.relay_chain[1].children_ids, [share3.id]);
+    assert.equal(qaRead.data.relay_chain[0].elapsed_since_parent_ms, null);
+    assert.equal(typeof qaRead.data.relay_chain[1].elapsed_since_parent_ms, 'number');
+    assert.ok(qaRead.data.relay_chain[1].elapsed_since_parent_ms >= 0);
+    assert.equal(
+      qaRead.data.relay_chain[1].latest_memory_note,
+      '已读取设计 tokens，开始编码实现'
+    );
+    assert.equal(qaRead.data.relay_chain[1].absorption_notes.length, 1);
+    assert.ok(qaRead.data.relay_chain[1].receipt_summary.acknowledged_count >= 1);
+    assert.ok(Array.isArray(qaRead.data.relay_chain[1].agent_types));
+    assert.ok(Array.isArray(qaRead.data.relay_chain[1].targets));
+    assert.equal(qaRead.data.relay_chain[1].artifact_count, 0);
     assert.equal(qaRead.data.events[0].event_uid, 'evt-dev-1');
+
+    // Parallel branch from share1 directly to QA gives round_number=2 and multiple children on root
+    const branchRelay = await mcpCall(instance.url, designAuth.pat, 10, 'share_session', {
+      session_id: 'sess-design-checkout',
+      stage: 'qa',
+      title: '并行测试分支',
+      handoff_note: '同步给 QA 预检',
+      parent_share_id: share1.id,
+      recipients: ['qa@nebula.test']
+    });
+    assert.equal(branchRelay.isError, false);
+    const branchRead = await mcpCall(instance.url, qaAuth.pat, 11, 'get_shared_session', {
+      share_id: branchRelay.data.id
+    });
+    assert.equal(branchRead.isError, false);
+    const rootNode = branchRead.data.relay_chain.find((s) => s.id === share1.id);
+    const branchNode = branchRead.data.relay_chain.find((s) => s.id === branchRelay.data.id);
+    assert.equal(rootNode.children_ids.length, 2);
+    assert.equal(branchNode.round_number, 2);
+    assert.equal(branchNode.depth, 2);
   } finally {
     await instance.stop();
     fs.rmSync(dir, { recursive: true, force: true });

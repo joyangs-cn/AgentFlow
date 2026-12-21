@@ -92,6 +92,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, deps appDeps)
 		return runUninstall(args[1:], stdout, stderr, deps)
 	case "doctor":
 		return runDoctor(args[1:], stdout, stderr, deps)
+	case "mcp":
+		return runMCP(args[1:], stdout, stderr, deps)
 	case "update":
 		return runUpdate(args[1:], stdout, stderr, deps)
 	case "version", "--version", "-v":
@@ -555,6 +557,10 @@ func runDoctor(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	return gui.ExecuteDoctorCommand(args, stdout, stderr, deps.toCLIDeps())
 }
 
+func runMCP(args []string, stdout, stderr io.Writer, deps appDeps) int {
+	return gui.ExecuteMCPCommand(args, stdout, stderr, deps.toCLIDeps())
+}
+
 func runUpdate(args []string, stdout, stderr io.Writer, deps appDeps) int {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -642,6 +648,7 @@ func printUsage(w io.Writer) {
   install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
   uninstall      [--targets all|...] [--dry-run]
   doctor         [--targets all|...]
+  mcp            [status|install|uninstall] [--targets all|...] [--dry-run] [--force]
   update         [--server <url>] [--check] [--force] [--binary <path>]
   init           --server <url> [--token <t>] [--org <slug>] [--employee-id <id>] [--employee-name <name>] [--email <e>] [--department <d>]
   hook           --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]
@@ -660,6 +667,7 @@ Commands:
   install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
   uninstall      [--targets all|...] [--dry-run]
   doctor         [--targets all|...]
+  mcp            [status|install|uninstall] [--targets all|...] [--dry-run] [--force]
   update         [--server <url>] [--check] [--force] [--binary <path>]
   init           --server <url> [--token <t>] [--org <slug>] [--employee-id <id>] [--employee-name <name>] [--email <e>] [--department <d>]
   hook           --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]

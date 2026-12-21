@@ -23,12 +23,13 @@
 
   const AGENT_LABEL_MAP = Object.fromEntries(AGENTS.map((a) => [a.id, a.label]));
 
-  const VALID_TABS = new Set(['relay', 'sessions', 'overview', 'assistant', 'settings']);
+  const VALID_TABS = new Set(['relay', 'sessions', 'memory', 'overview', 'assistant', 'settings']);
 
   function normalizeTabName(raw) {
     const t = String(raw || '').trim();
     if (t === 'sync' || t === 'remote') return 'sessions';
     if (t === 'shares') return 'relay';
+    if (t === 'knowledge' || t === 'search') return 'memory';
     if (t === 'privacy') return 'privacy';
     return VALID_TABS.has(t) ? t : 'relay';
   }
@@ -186,6 +187,20 @@
       loadedOnce: false,
       badgeFetching: false,
       autoArtifactJobs: new Map(),
+      chainViewMode: 'dag', // 'dag' | 'timeline'
+      launchModal: {
+        open: false,
+        share: null,
+        workspacePath: '',
+        targets: [],
+        selectedAgent: '',
+        selectedMode: 'cli',
+        projectDir: '',
+        projectSource: 'none',
+        candidateDirs: [],
+        loading: false,
+        busy: false,
+      },
     },
     sessions: {
       days: 7,
@@ -269,6 +284,32 @@
       showServerEdit: false,
       showExchange: false,
       exchanging: false,
+    },
+    mcpPrompt: {
+      shownThisSession: false,
+      busy: false,
+    },
+    memory: {
+      subTab: 'knowledge', // 'knowledge' | 'search'
+      query: '',
+      category: '',
+      tag: '',
+      agent: '',
+      days: 30,
+      items: [],
+      searchResult: null,
+      searchEngine: '',
+      loading: false,
+      loadedOnce: false,
+      modal: {
+        open: false,
+        editId: '',
+        sourceSessionId: '',
+        sourceShareId: '',
+        sourceAgentType: '',
+        projectKey: '',
+        busy: false,
+      },
     },
     serverConfig: {
       setDirty: false,
@@ -1182,6 +1223,8 @@
       if (!state.sessions.loaded && !state.sessions.loading) {
         loadUnifiedSessions();
       }
+    } else if (nextTab === 'memory') {
+      loadMemoryTab();
     } else if (nextTab === 'overview') {
       refreshStatusAndPending();
       if (!state.overview7d) loadOverview7dStats();
@@ -1227,6 +1270,7 @@
     if (isAccountLoggedIn(st) && !state.policy?.onboarding_completed) {
       markOnboardingCompleted();
     }
+    maybeAutoOpenMCPPrompt();
     refreshRelayUnreadBadge();
     if (state.activeTab === 'relay') {
       const loggedIn = isAccountLoggedIn(st);
@@ -1488,6 +1532,185 @@
     if (isSetupNeeded(state.status)) {
       state.onboarding.autoPrompted = true;
       openOnboardingModal();
+    }
+  }
+
+  function getPendingMCPTargets(mcpTargets) {
+    if (!Array.isArray(mcpTargets)) return [];
+    return mcpTargets.filter((item) => item && item.detected && !item.agent_disabled && item.status !== 'configured');
+  }
+
+  function renderMCPPromptList() {
+    const listEl = qs('mcp-prompt-list');
+    if (!listEl) return;
+    const pending = getPendingMCPTargets(state.status?.mcp_targets);
+    if (pending.length === 0) {
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('所有检测到的 AI 工具均已配置 AgentFlow MCP。', 'All detected AI tools already have AgentFlow MCP configured.'))}</div>`;
+      return;
+    }
+    listEl.innerHTML = pending
+      .map((item) => {
+        const target = escapeHtml(item.target);
+        const label = escapeHtml(agentLabel(item.target));
+        const statusBadge = item.status === 'outdated'
+          ? `<span class="badge badge-warn">${escapeHtml(I18N.tr('需要更新', 'Needs Update'))}</span>`
+          : `<span class="badge badge-primary">${escapeHtml(I18N.tr('未配置', 'Not Configured'))}</span>`;
+        const cfgText = Array.isArray(item.config_paths) && item.config_paths.length > 1
+          ? item.config_paths.join(' ; ')
+          : item.config_path || '-';
+        return `
+          <label class="mcp-prompt-item">
+            <input type="checkbox" class="mcp-prompt-checkbox" value="${target}" checked />
+            <div class="mcp-prompt-item-body">
+              <div class="row-between">
+                <span class="row-gap">${agentBadgeHtml(item.target)} <strong>${label}</strong></span>
+                ${statusBadge}
+              </div>
+              <div class="mono muted-meta" style="word-break:break-all;">${escapeHtml(cfgText)}</div>
+            </div>
+          </label>
+        `;
+      })
+      .join('');
+  }
+
+  function openMCPPromptModal() {
+    renderMCPPromptList();
+    const backdrop = qs('mcp-prompt-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeMCPPromptModal(persistDismiss = false) {
+    state.mcpPrompt.shownThisSession = true;
+    const backdrop = qs('mcp-prompt-backdrop');
+    if (backdrop) {
+      backdrop.classList.add('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+    if (persistDismiss && !state.policy?.mcp_prompt_dismissed) {
+      savePolicyPatch({ mcp_prompt_dismissed: true }, '');
+    }
+  }
+
+  function maybeAutoOpenMCPPrompt() {
+    if (state.mode !== 'control' || !state.status) return;
+    if (!isAccountLoggedIn(state.status)) return;
+    if (state.policy?.mcp_prompt_dismissed || state.mcpPrompt.shownThisSession) return;
+    if (hasAnyOpenOverlay() || isOverlayOpen('onboarding-backdrop')) return;
+    if (getPendingMCPTargets(state.status.mcp_targets).length === 0) return;
+    state.mcpPrompt.shownThisSession = true;
+    openMCPPromptModal();
+  }
+
+  async function installSelectedMCPFromPrompt() {
+    if (state.mcpPrompt.busy) return;
+    const checks = Array.from(document.querySelectorAll('#mcp-prompt-list .mcp-prompt-checkbox:checked'));
+    const targets = checks.map((el) => el.value).filter(Boolean);
+    if (targets.length === 0) {
+      showToast(I18N.tr('请至少选择一个要配置 MCP 的 AI 工具', 'Select at least one AI tool to configure MCP'), 'error');
+      return;
+    }
+    const btn = qs('mcp-prompt-install-btn');
+    state.mcpPrompt.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      const ok = await installMCPTargets(targets, btn, { dismissPrompt: true });
+      if (ok) {
+        closeMCPPromptModal(false);
+      }
+    } finally {
+      state.mcpPrompt.busy = false;
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function installMCPTargets(targets = [], triggerBtn = null, opts = {}) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await apiFetch('/api/local/mcp/install', {
+        method: 'POST',
+        body: {
+          targets,
+          force: Boolean(opts.force),
+          dismiss_prompt: Boolean(opts.dismissPrompt),
+        },
+      });
+      const results = Array.isArray(res?.results) ? res.results : [];
+      const failed = results.filter((r) => r.status === 'error');
+      const applied = results.filter((r) => r.status === 'installed' || r.status === 'updated');
+      if (failed.length > 0 && applied.length === 0) {
+        showToast(failed.map((r) => `${agentLabel(r.target)}: ${r.message || 'failed'}`).join('; '), 'error');
+        return false;
+      }
+      if (failed.length > 0) {
+        showToast(
+          I18N.tf('部分完成（成功 {ok}，失败 {err}）：{detail}', 'Partially configured ({ok} ok, {err} failed): {detail}', {
+            ok: applied.length,
+            err: failed.length,
+            detail: failed.map((r) => agentLabel(r.target)).join('、'),
+          }),
+          'info'
+        );
+      } else if (applied.length > 0) {
+        showToast(
+          I18N.tf('已为 {count} 个 AI 工具配置 AgentFlow MCP', 'Configured AgentFlow MCP for {count} AI tool(s)', { count: applied.length }),
+          'success'
+        );
+      } else {
+        showToast(I18N.tr('MCP 配置已是最新状态', 'MCP configuration is already up to date'), 'success');
+      }
+      await refreshStatusAndPending();
+      return true;
+    } catch (err) {
+      showToast(I18N.tf('配置 MCP 失败: {err}', 'Failed to configure MCP: {err}', { err: err.message }), 'error');
+      return false;
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  async function uninstallMCPTarget(target, triggerBtn = null) {
+    if (!target) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      await apiFetch('/api/local/mcp/uninstall', {
+        method: 'POST',
+        body: { targets: [target] },
+      });
+      showToast(
+        I18N.tf('已移除 {name} 的 AgentFlow MCP 配置', 'Removed AgentFlow MCP for {name}', { name: agentLabel(target) }),
+        'success'
+      );
+      await refreshStatusAndPending();
+    } catch (err) {
+      showToast(I18N.tf('移除 MCP 失败: {err}', 'Failed to remove MCP: {err}', { err: err.message }), 'error');
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  async function testMCPConnectionUI(triggerBtn = null) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await apiFetch('/api/local/mcp/test', { method: 'POST', body: {} });
+      if (res?.ok) {
+        showToast(
+          I18N.tf('MCP 服务连接正常（可用工具 {count} 个）', 'MCP connection OK ({count} tool(s) available)', { count: res.tool_count || 0 }),
+          'success'
+        );
+      } else {
+        showToast(
+          I18N.tf('MCP 连接检测失败: {err}', 'MCP connectivity check failed: {err}', { err: res?.error || 'unknown error' }),
+          'error'
+        );
+      }
+    } catch (err) {
+      showToast(I18N.tf('MCP 连接检测失败: {err}', 'MCP connectivity check failed: {err}', { err: err.message }), 'error');
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
     }
   }
 
@@ -4538,35 +4761,186 @@
     });
   }
 
+  function formatElapsedDuration(ms) {
+    const val = Number(ms);
+    if (!Number.isFinite(val) || val < 0) return '';
+    if (val < 60 * 1000) return I18N.tr('<1 分钟', '<1m');
+    const totalMin = Math.round(val / 60000);
+    if (totalMin < 60) return I18N.tf('{m} 分钟', '{m}m', { m: totalMin });
+    const totalHours = Math.floor(totalMin / 60);
+    const remMin = totalMin % 60;
+    if (totalHours < 48) {
+      return remMin > 0
+        ? I18N.tf('{h} 小时 {m} 分', '{h}h {m}m', { h: totalHours, m: remMin })
+        : I18N.tf('{h} 小时', '{h}h', { h: totalHours });
+    }
+    const days = Math.floor(totalHours / 24);
+    const remHours = totalHours % 24;
+    return remHours > 0
+      ? I18N.tf('{d} 天 {h} 时', '{d}d {h}h', { d: days, h: remHours })
+      : I18N.tf('{d} 天', '{d}d', { d: days });
+  }
+
   function renderRelayChainTimeline(chain) {
     if (!Array.isArray(chain) || chain.length === 0) return '';
-    const stepsHtml = chain
-      .map((step, idx) => {
-        const roundNum = Number(step.round_number || idx + 1);
-        const label = stageLabel(step.stage, step.stage_label);
-        const artCount = Array.isArray(step.artifacts) ? step.artifacts.length : Number(step.artifact_count || 0);
-        return `
-          <div class="relay-chain-step ${step.is_current ? 'is-current' : ''}">
-            <div class="relay-chain-step-head">
-              <div class="row-gap">
-                <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">${escapeHtml(I18N.tf('第 {r} 轮 · {stage}', 'Round {r} · {stage}', { r: roundNum, stage: label }))}</span>
-                <strong>${escapeHtml(step.title || step.id || '')}</strong>
-                ${step.is_current ? `<span class="badge badge-info">${escapeHtml(I18N.tr('当前节点', 'Current'))}</span>` : ''}
+    const mode = state.relay.chainViewMode === 'timeline' ? 'timeline' : 'dag';
+    const byId = new Map(chain.map((s) => [s.id, s]));
+    const roundLevels = new Map();
+    let maxRound = 1;
+    let totalArtifacts = 0;
+    let minTs = Infinity;
+    let maxTs = -Infinity;
+
+    chain.forEach((step, idx) => {
+      const round = Number(step.round_number || step.depth || idx + 1);
+      if (round > maxRound) maxRound = round;
+      if (!roundLevels.has(round)) roundLevels.set(round, []);
+      roundLevels.get(round).push(step);
+      totalArtifacts += Array.isArray(step.artifacts) ? step.artifacts.length : Number(step.artifact_count || 0);
+      const t = Date.parse(step.created_at || '');
+      if (Number.isFinite(t)) {
+        if (t < minTs) minTs = t;
+        if (t > maxTs) maxTs = t;
+      }
+    });
+
+    const totalElapsed = Number.isFinite(minTs) && Number.isFinite(maxTs) && maxTs > minTs
+      ? formatElapsedDuration(maxTs - minTs)
+      : '';
+    const hasBranch = Array.from(roundLevels.values()).some((arr) => arr.length > 1);
+
+    const buildReceiptPills = (step) => {
+      const rs = step.receipt_summary || {};
+      const pills = [];
+      const acked = Number(rs.acknowledged_count || 0);
+      const handed = Number(rs.handed_off_count || 0);
+      const viewed = Number(rs.viewed_count || 0);
+      if (acked > 0) pills.push(`<span class="badge badge-success">${escapeHtml(I18N.tf('已接收 {n}', 'Accepted {n}', { n: acked }))}</span>`);
+      if (handed > 0) pills.push(`<span class="badge badge-primary">${escapeHtml(I18N.tf('已移交 {n}', 'Handed Off {n}', { n: handed }))}</span>`);
+      if (acked === 0 && handed === 0 && viewed > 0) {
+        pills.push(`<span class="badge badge-muted">${escapeHtml(I18N.tf('已查看 {n}', 'Viewed {n}', { n: viewed }))}</span>`);
+      }
+      return pills.join('');
+    };
+
+    const buildTargetNames = (step) => {
+      const tgts = Array.isArray(step.targets) ? step.targets : [];
+      return tgts.map((t) => t.target_name).filter(Boolean).join('、');
+    };
+
+    const buildAgentBadges = (step) => {
+      const ags = Array.isArray(step.agent_types) ? step.agent_types : [];
+      return ags.map((ag) => agentBadgeHtml(ag)).join('');
+    };
+
+    const renderDag = () => {
+      const rounds = Array.from(roundLevels.keys()).sort((a, b) => a - b);
+      const cols = rounds.map((r) => {
+        const nodes = roundLevels.get(r) || [];
+        const nodesHtml = nodes.map((step) => {
+          const stageText = stageLabel(step.stage, step.stage_label);
+          const artCount = Array.isArray(step.artifacts) ? step.artifacts.length : Number(step.artifact_count || 0);
+          const parentStep = step.parent_share_id ? byId.get(step.parent_share_id) : null;
+          const elapsed = formatElapsedDuration(step.elapsed_since_parent_ms);
+          const targetNames = buildTargetNames(step);
+          const clickable = Boolean(step.can_view_detail && !step.is_current);
+          const noteText = step.latest_memory_note || '';
+          const childCount = Array.isArray(step.children_ids) ? step.children_ids.length : 0;
+          return `
+            <div class="relay-dag-node ${step.is_current ? 'is-current' : ''} ${clickable ? 'is-clickable' : ''}" ${clickable ? `data-relay-jump-share="${escapeHtml(step.id)}" title="${escapeHtml(I18N.tr('点击查看此节点详情', 'Click to view this node'))}"` : ''}>
+              <div class="row-between" style="gap:6px;">
+                <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">${escapeHtml(stageText)}</span>
+                <div class="row-gap" style="gap:4px;">
+                  ${step.is_current ? `<span class="badge badge-info">${escapeHtml(I18N.tr('当前', 'Current'))}</span>` : ''}
+                  ${childCount > 1 ? `<span class="relay-dag-branch-tag">${escapeHtml(I18N.tf('{n} 分支', '{n} branches', { n: childCount }))}</span>` : ''}
+                </div>
               </div>
-              <div class="row-gap">
-                ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', '{n} artifacts', { n: artCount }))}</span>` : ''}
-                <span class="muted-meta">${escapeHtml(step.shared_by_name || '-')} · ${formatTime(step.created_at)}</span>
+              <div class="relay-dag-node-title">${escapeHtml(step.title || step.id || '')}</div>
+              <div class="relay-dag-node-meta">
+                ${buildAgentBadges(step)}
+                <span>${escapeHtml(step.shared_by_name || '-')}${targetNames ? ` → ${escapeHtml(targetNames)}` : ''}</span>
               </div>
+              <div class="relay-dag-node-meta">
+                ${elapsed ? `<span class="relay-elapsed-pill">+${escapeHtml(elapsed)}</span>` : ''}
+                ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', '{n} art.', { n: artCount }))}</span>` : ''}
+                ${buildReceiptPills(step)}
+              </div>
+              ${parentStep && nodes.length > 1 ? `<div class="muted-meta" style="font-size:10.5px;">↳ ${escapeHtml(I18N.tf('来自：{title}', 'From: {title}', { title: parentStep.title || stageLabel(parentStep.stage, parentStep.stage_label) }))}</div>` : ''}
+              ${noteText ? `<div class="relay-chain-absorption" style="margin-top:2px;"><strong>${escapeHtml(I18N.tr('吸收：', 'Note: '))}</strong>${escapeHtml(noteText)}</div>` : ''}
             </div>
-            ${step.handoff_note ? `<div class="relay-chain-step-note">${escapeHtml(step.handoff_note)}</div>` : ''}
+          `;
+        }).join('');
+        return `
+          <div class="relay-dag-col">
+            <div class="relay-dag-col-label">
+              <span>${escapeHtml(I18N.tf('第 {r} 轮', 'Round {r}', { r: r }))}</span>
+              <span>${escapeHtml(I18N.tf('{n} 节点', '{n} node(s)', { n: nodes.length }))}</span>
+            </div>
+            ${nodesHtml}
           </div>
         `;
-      })
-      .join('');
+      }).join('');
+      return `<div class="relay-chain-dag">${cols}</div>`;
+    };
+
+    const renderTimeline = () => {
+      const stepsHtml = chain
+        .map((step, idx) => {
+          const roundNum = Number(step.round_number || step.depth || idx + 1);
+          const label = stageLabel(step.stage, step.stage_label);
+          const artCount = Array.isArray(step.artifacts) ? step.artifacts.length : Number(step.artifact_count || 0);
+          const elapsed = formatElapsedDuration(step.elapsed_since_parent_ms);
+          const targetNames = buildTargetNames(step);
+          const clickable = Boolean(step.can_view_detail && !step.is_current);
+          const notes = Array.isArray(step.absorption_notes) ? step.absorption_notes : [];
+          return `
+            <div class="relay-chain-step ${step.is_current ? 'is-current' : ''} ${clickable ? 'is-clickable' : ''}" ${clickable ? `data-relay-jump-share="${escapeHtml(step.id)}" title="${escapeHtml(I18N.tr('点击查看此节点详情', 'Click to view this node'))}"` : ''}>
+              <div class="relay-chain-step-head">
+                <div class="row-gap" style="flex-wrap:wrap;">
+                  <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">${escapeHtml(I18N.tf('第 {r} 轮 · {stage}', 'Round {r} · {stage}', { r: roundNum, stage: label }))}</span>
+                  ${buildAgentBadges(step)}
+                  <strong>${escapeHtml(step.title || step.id || '')}</strong>
+                  ${step.is_current ? `<span class="badge badge-info">${escapeHtml(I18N.tr('当前节点', 'Current'))}</span>` : ''}
+                  ${elapsed ? `<span class="relay-elapsed-pill">+${escapeHtml(elapsed)}</span>` : ''}
+                </div>
+                <div class="row-gap">
+                  ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', '{n} artifacts', { n: artCount }))}</span>` : ''}
+                  <span class="muted-meta">${escapeHtml(step.shared_by_name || '-')}${targetNames ? ` → ${escapeHtml(targetNames)}` : ''} · ${formatTime(step.created_at)}</span>
+                </div>
+              </div>
+              ${step.handoff_note ? `<div class="relay-chain-step-note">${escapeHtml(step.handoff_note)}</div>` : ''}
+              ${notes.length > 0 ? `<div class="relay-chain-absorption">${notes.map((n) => `<div><strong>${escapeHtml(n.display_name || n.username || I18N.tr('接收方', 'Recipient'))}：</strong>${escapeHtml(n.memory_note)}</div>`).join('')}</div>` : ''}
+              <div class="relay-chain-receipts">
+                ${buildReceiptPills(step)}
+                ${clickable ? `<span class="muted-meta">${escapeHtml(I18N.tr('点击查看该节点 →', 'Open node →'))}</span>` : ''}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+      return `<div class="relay-chain-timeline">${stepsHtml}</div>`;
+    };
+
+    const summaryParts = [
+      I18N.tf('{r} 轮 · {n} 个节点', '{r} rounds · {n} nodes', { r: maxRound, n: chain.length }),
+    ];
+    if (hasBranch) summaryParts.push(I18N.tr('含并行分支', 'branching'));
+    if (totalArtifacts > 0) summaryParts.push(I18N.tf('{n} 份产物', '{n} artifacts', { n: totalArtifacts }));
+    if (totalElapsed) summaryParts.push(I18N.tf('跨度 {t}', 'span {t}', { t: totalElapsed }));
+
     return `
       <div class="card" style="padding:12px;">
-        <div class="turn-block-label" style="margin-top:0;margin-bottom:8px;">${escapeHtml(I18N.tf('协作接力链（共 {n} 轮）', 'Relay Chain ({n} rounds)', { n: chain.length }))}</div>
-        <div class="relay-chain-timeline">${stepsHtml}</div>
+        <div class="relay-chain-head">
+          <div class="relay-chain-summary">
+            <span class="turn-block-label" style="margin:0;">${escapeHtml(I18N.tr('协作接力链', 'Relay Chain'))}</span>
+            <span class="muted-meta">${escapeHtml(summaryParts.join(' · '))}</span>
+          </div>
+          <div class="relay-chain-mode-toggle" role="group">
+            <button type="button" class="relay-chain-mode-btn ${mode === 'dag' ? 'is-active' : ''}" data-relay-chain-mode="dag">${escapeHtml(I18N.tr('图谱', 'DAG'))}</button>
+            <button type="button" class="relay-chain-mode-btn ${mode === 'timeline' ? 'is-active' : ''}" data-relay-chain-mode="timeline">${escapeHtml(I18N.tr('时间线', 'Timeline'))}</button>
+          </div>
+        </div>
+        ${mode === 'dag' ? renderDag() : renderTimeline()}
       </div>
     `;
   }
@@ -5022,20 +5396,23 @@
           let actionsHtml = '';
           if (myStatus === 'pending') {
             actionsHtml = `
-              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
+              <button type="button" class="btn btn-primary btn-xs" data-relay-launch="${safeId}">${escapeHtml(I18N.tr('用 Agent 续跑', 'Resume in Agent'))}</button>
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
               <button type="button" class="btn btn-secondary btn-xs" data-relay-ack="${safeId}">${escapeHtml(I18N.tr('确认接力', 'Accept'))}</button>
               <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">${escapeHtml(I18N.tr('继续移交', 'Hand Off'))}</button>
               <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">${escapeHtml(I18N.tr('忽略', 'Ignore'))}</button>
             `;
           } else if (myStatus === 'acknowledged') {
             actionsHtml = `
-              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
+              <button type="button" class="btn btn-primary btn-xs" data-relay-launch="${safeId}">${escapeHtml(I18N.tr('用 Agent 续跑', 'Resume in Agent'))}</button>
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
               <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">${escapeHtml(I18N.tr('继续移交', 'Hand Off'))}</button>
               <button type="button" class="btn btn-ghost btn-xs" data-relay-ignore="${safeId}">${escapeHtml(I18N.tr('忽略', 'Ignore'))}</button>
             `;
           } else if (myStatus === 'handed_off') {
             actionsHtml = `
-              ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
+              <button type="button" class="btn btn-primary btn-xs" data-relay-launch="${safeId}">${escapeHtml(I18N.tr('用 Agent 续跑', 'Resume in Agent'))}</button>
+              ${sh.mcp_prompt ? `<button type="button" class="btn btn-secondary btn-xs" data-relay-copy-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
               <button type="button" class="btn btn-secondary btn-xs" data-relay-next="${safeId}">${escapeHtml(I18N.tr('再次移交', 'Hand Off Again'))}</button>
               <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">${escapeHtml(I18N.tr('详情', 'Details'))}</button>
             `;
@@ -5139,6 +5516,7 @@
               </div>
             </div>
             <div class="relay-card-actions">
+              <button type="button" class="btn btn-secondary btn-xs" data-relay-launch-sent="${safeId}">${escapeHtml(I18N.tr('打开续跑', 'Open in Agent'))}</button>
               ${sh.mcp_prompt ? `<button type="button" class="btn btn-primary btn-xs" data-relay-copy-sent-mcp="${safeId}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>` : ''}
               <button type="button" class="btn btn-secondary btn-xs" data-relay-detail="${safeId}">${escapeHtml(I18N.tr('详情', 'Details'))}</button>
               <button type="button" class="btn btn-danger-outline btn-xs" data-relay-revoke-share="${safeId}">${escapeHtml(I18N.tr('撤销', 'Revoke'))}</button>
@@ -5291,7 +5669,7 @@
         </div>
       `;
 
-      const chainHtml = renderRelayChainTimeline(chain);
+      const chainHtml = `<div id="drawer-relay-chain-wrap">${renderRelayChainTimeline(chain)}</div>`;
       const artifactsHtml = renderArtifactsSection(shareId, artifacts);
 
       let detailContentHtml = '';
@@ -5327,6 +5705,8 @@
       }
 
       const footer = `
+        <button type="button" class="btn btn-primary btn-sm" id="drawer-launch-agent-btn">${escapeHtml(I18N.tr('用 Agent 续跑', 'Resume in Agent'))}</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="drawer-save-knowledge-btn">${escapeHtml(I18N.tr('沉淀为知识', 'Save to Memory'))}</button>
         ${sh.mcp_prompt ? `<button type="button" class="btn btn-secondary btn-sm" id="drawer-copy-mcp-btn">${escapeHtml(I18N.tr('复制 MCP 提示词', 'Copy MCP Prompt'))}</button>` : ''}
         <button type="button" class="btn btn-secondary btn-sm" id="drawer-relay-next-btn">${escapeHtml(I18N.tr('继续向下游接力分享', 'Hand Off Downstream'))}</button>
         ${sh.my_status !== 'acknowledged' && sh.is_recipient !== false ? `<button type="button" class="btn btn-primary btn-sm" id="drawer-ack-share-btn">${escapeHtml(I18N.tr('确认接收', 'Accept Relay'))}</button>` : ''}
@@ -5497,6 +5877,50 @@
         });
       });
 
+      const bindChainControls = () => {
+        const wrap = qs('drawer-relay-chain-wrap');
+        if (!wrap) return;
+        wrap.querySelectorAll('[data-relay-chain-mode]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nextMode = btn.dataset.relayChainMode === 'timeline' ? 'timeline' : 'dag';
+            if (state.relay.chainViewMode !== nextMode) {
+              state.relay.chainViewMode = nextMode;
+              wrap.innerHTML = renderRelayChainTimeline(chain);
+              bindChainControls();
+            }
+          });
+        });
+        wrap.querySelectorAll('[data-relay-jump-share]').forEach((nodeEl) => {
+          nodeEl.addEventListener('click', () => {
+            const jumpId = nodeEl.dataset.relayJumpShare;
+            if (jumpId && jumpId !== shareId) {
+              openShareDetailDrawer(jumpId);
+            }
+          });
+        });
+      };
+      bindChainControls();
+      qs('drawer-launch-agent-btn')?.addEventListener('click', () => {
+        openRelayLaunchModal(sh, res.session?.workspace_path || '');
+      });
+      qs('drawer-save-knowledge-btn')?.addEventListener('click', () => {
+        const latestNote = Array.isArray(chain)
+          ? (chain.find((c) => c.id === sh.id)?.latest_memory_note || '')
+          : '';
+        const contentParts = [];
+        if (sh.handoff_note) contentParts.push(sh.handoff_note);
+        if (latestNote) contentParts.push(`\n**${I18N.tr('吸收摘要', 'Absorption Note')}:** ${latestNote}`);
+        openKnowledgeModal({
+          title: sh.title || '',
+          project_key: sh.project_key || '',
+          project_name: sh.project_name || sh.project_key || '',
+          content: contentParts.join('\n'),
+          category: sh.stage === 'qa' ? 'troubleshooting' : sh.stage === 'product' ? 'decision' : 'note',
+          source_share_id: sh.id || '',
+          source_session_id: sh.session_id || '',
+          source_agent_type: (sh.agent_types && sh.agent_types[0]) || '',
+        });
+      });
       qs('drawer-copy-mcp-btn')?.addEventListener('click', () => copyToClipboard(sh.mcp_prompt, I18N.tr('已复制 MCP 提示词', 'MCP prompt copied')));
       qs('drawer-relay-next-btn')?.addEventListener('click', () => {
         closeDrawer();
@@ -5508,6 +5932,602 @@
       });
     } catch (err) {
       openDrawer(drawerTitle, shareId, `<div class="empty-state">${escapeHtml(I18N.tf('加载失败：{msg}', 'Load failed: {msg}', { msg: err.message }))}</div>`);
+    }
+  }
+
+  async function openRelayLaunchModal(share, workspacePath = '') {
+    if (!share) return;
+    const m = state.relay.launchModal;
+    m.open = true;
+    m.share = share;
+    m.workspacePath = workspacePath || share.workspace_path || '';
+    m.loading = true;
+    m.busy = false;
+    m.targets = [];
+    m.projectDir = '';
+    m.projectSource = 'none';
+    m.candidateDirs = [];
+
+    const backdrop = qs('relay-launch-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+    const ackWrap = qs('relay-launch-ack-wrap');
+    const ackBox = qs('relay-launch-ack-checkbox');
+    const showAck = share.is_recipient !== false && normalizeRelayMyStatus(share) === 'pending';
+    if (ackWrap) ackWrap.classList.toggle('is-hidden', !showAck);
+    if (ackBox) ackBox.checked = showAck;
+
+    renderRelayLaunchModal();
+
+    try {
+      const res = await apiFetch('/api/local/relay/launch/options', {
+        method: 'POST',
+        body: {
+          share_id: share.id || '',
+          project_key: share.project_key || '',
+          project_name: share.project_name || '',
+          workspace_path: m.workspacePath,
+        },
+      });
+      m.targets = Array.isArray(res?.targets) ? res.targets : [];
+      const proj = res?.project || {};
+      m.projectDir = proj.dir || '';
+      m.projectSource = proj.source || 'none';
+      m.candidateDirs = Array.isArray(proj.candidate_dirs) ? proj.candidate_dirs : [];
+
+      const dirInput = qs('relay-launch-dir-input');
+      if (dirInput) dirInput.value = m.projectDir;
+
+      const firstAvail = m.targets.find((t) => t.available && t.mcp_configured) || m.targets.find((t) => t.available) || m.targets[0];
+      if (firstAvail) {
+        m.selectedAgent = firstAvail.id;
+        m.selectedMode = firstAvail.default_mode || (firstAvail.cli_available ? 'cli' : 'ide');
+      }
+    } catch (err) {
+      showToast(I18N.tf('检测本地 AI 工具失败: {err}', 'Failed to detect local AI tools: {err}', { err: err.message }), 'error');
+    } finally {
+      m.loading = false;
+      renderRelayLaunchModal();
+    }
+  }
+
+  function closeRelayLaunchModal() {
+    state.relay.launchModal.open = false;
+    const backdrop = qs('relay-launch-backdrop');
+    if (backdrop) {
+      backdrop.classList.add('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  function renderRelayLaunchModal() {
+    const m = state.relay.launchModal;
+    const sh = m.share;
+    const summaryEl = qs('relay-launch-summary');
+    if (summaryEl && sh) {
+      const stageText = getStageLabel(sh.stage, sh.stage_label);
+      const agentsHtml = Array.isArray(sh.agent_types) ? sh.agent_types.map((ag) => agentBadgeHtml(ag)).join('') : '';
+      summaryEl.innerHTML = `
+        <div class="row-gap" style="flex-wrap:wrap;">
+          <span class="badge badge-primary">${escapeHtml(stageText)}</span>
+          ${agentsHtml}
+          <strong>${escapeHtml(sh.title || sh.id || '')}</strong>
+        </div>
+        <div class="muted-meta">${escapeHtml(I18N.tr('来自', 'From'))} ${escapeHtml(sh.shared_by_name || '-')} · ${escapeHtml(I18N.translateProjectName(sh.project_name || sh.project_key) || I18N.tr('未绑定项目', 'Unbound project'))}</div>
+      `;
+    }
+
+    const hintEl = qs('relay-launch-dir-hint');
+    if (hintEl) {
+      if (m.projectSource === 'policy_rule') {
+        hintEl.textContent = I18N.tr('已自动匹配本地项目规则目录。', 'Auto-matched from local project rules.');
+      } else if (m.projectSource === 'workspace_path') {
+        hintEl.textContent = I18N.tr('已自动定位该会话的本地原始工作目录。', 'Auto-matched from original local workspace path.');
+      } else if (!m.loading) {
+        hintEl.textContent = I18N.tr('未自动找到本地对应目录，可点击「浏览目录」手动选择或留空。', 'No local match found; browse manually or leave empty.');
+      } else {
+        hintEl.textContent = I18N.tr('正在检测本地项目目录与可用工具...', 'Detecting local project directory and tools...');
+      }
+    }
+
+    const chipsEl = qs('relay-launch-dir-candidates');
+    if (chipsEl) {
+      if (m.candidateDirs.length > 0) {
+        chipsEl.classList.remove('is-hidden');
+        chipsEl.innerHTML = m.candidateDirs.slice(0, 6).map((dir) => {
+          const base = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
+          return `<button type="button" class="relay-launch-chip" data-relay-launch-dir="${escapeHtml(dir)}" title="${escapeHtml(dir)}">${escapeHtml(base)}</button>`;
+        }).join('');
+      } else {
+        chipsEl.classList.add('is-hidden');
+        chipsEl.innerHTML = '';
+      }
+    }
+
+    const listEl = qs('relay-launch-targets');
+    if (listEl) {
+      if (m.loading) {
+        listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('正在检测本机 AI 工具...', 'Detecting local AI tools...'))}</div>`;
+      } else if (m.targets.length === 0) {
+        listEl.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('未获取到可启动的 AI 工具列表。', 'No launchable AI tools found.'))}</div>`;
+      } else {
+        listEl.innerHTML = m.targets.map((t) => {
+          const selected = m.selectedAgent === t.id;
+          const availBadge = t.available
+            ? `<span class="badge badge-success">${escapeHtml(t.cli_available ? (t.ide_available ? I18N.tr('CLI + IDE', 'CLI + IDE') : 'CLI') : 'IDE')}</span>`
+            : `<span class="badge badge-muted">${escapeHtml(I18N.tr('未检测到', 'Not Found'))}</span>`;
+          const mcpBadge = t.mcp_configured
+            ? `<span class="badge badge-success">${escapeHtml(I18N.tr('MCP 就绪', 'MCP Ready'))}</span>`
+            : `<span class="badge badge-warn">${escapeHtml(t.mcp_status === 'outdated' ? I18N.tr('MCP 待更新', 'MCP Outdated') : I18N.tr('MCP 未配置', 'MCP Missing'))}</span>`;
+          const modeRow = selected && t.cli_available && t.ide_available
+            ? `<div class="row-gap" style="margin-top:2px;">
+                <button type="button" class="btn ${m.selectedMode === 'cli' ? 'btn-primary' : 'btn-ghost'} btn-xs" data-relay-launch-mode="cli">${escapeHtml(I18N.tr('终端 CLI', 'Terminal CLI'))}</button>
+                <button type="button" class="btn ${m.selectedMode === 'ide' ? 'btn-primary' : 'btn-ghost'} btn-xs" data-relay-launch-mode="ide">${escapeHtml(I18N.tr('IDE 窗口', 'IDE Window'))}</button>
+              </div>`
+            : '';
+          const mcpFixBtn = !t.mcp_configured && t.available
+            ? `<button type="button" class="btn btn-ghost btn-xs" data-relay-launch-install-mcp="${escapeHtml(t.id)}">${escapeHtml(I18N.tr('一键配 MCP', 'Setup MCP'))}</button>`
+            : '';
+          return `
+            <div class="relay-launch-target-card ${selected ? 'is-selected' : ''} ${!t.available ? 'is-unavailable' : ''}" data-relay-launch-agent="${escapeHtml(t.id)}">
+              <div class="row-between" style="gap:6px;">
+                <span class="row-gap">${agentBadgeHtml(t.id)} <strong>${escapeHtml(t.name)}</strong></span>
+                ${availBadge}
+              </div>
+              <div class="row-between" style="gap:6px;flex-wrap:wrap;">
+                ${mcpBadge}
+                ${mcpFixBtn}
+              </div>
+              ${modeRow}
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    const confirmBtn = qs('relay-launch-confirm-btn');
+    if (confirmBtn) {
+      const curTarget = m.targets.find((t) => t.id === m.selectedAgent);
+      confirmBtn.disabled = m.loading || m.busy || !curTarget || !curTarget.available;
+    }
+  }
+
+  async function submitRelayLaunch() {
+    const m = state.relay.launchModal;
+    if (m.busy || !m.share || !m.selectedAgent) return;
+    const dirInput = qs('relay-launch-dir-input');
+    const ackBox = qs('relay-launch-ack-checkbox');
+    const ackWrap = qs('relay-launch-ack-wrap');
+    const projectDir = (dirInput?.value || '').trim();
+    const ackOnLaunch = Boolean(ackWrap && !ackWrap.classList.contains('is-hidden') && ackBox?.checked);
+
+    m.busy = true;
+    renderRelayLaunchModal();
+    try {
+      const res = await apiFetch('/api/local/relay/launch', {
+        method: 'POST',
+        body: {
+          share_id: m.share.id || '',
+          title: m.share.title || '',
+          agent: m.selectedAgent,
+          mode: m.selectedMode,
+          project_dir: projectDir,
+          mcp_prompt: m.share.mcp_prompt || '',
+          ack_on_launch: ackOnLaunch,
+        },
+      });
+      const promptText = res?.mcp_prompt || m.share.mcp_prompt || '';
+      if (promptText) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(promptText);
+          }
+        } catch {
+          // ignore clipboard errors when backgrounded
+        }
+      }
+      const msg = res?.prompt_injected
+        ? I18N.tf('已在 {launcher} 打开 {name} 并自动注入接力提示词', 'Opened {name} in {launcher} with relay prompt injected', {
+            launcher: res.launcher || 'terminal',
+            name: res.agent_name || res.agent,
+          })
+        : I18N.tf('已在 {launcher} 打开 {name}（接力提示词已复制，直接粘贴即可）', 'Opened {name} in {launcher} (prompt copied — paste to continue)', {
+            launcher: res.launcher || 'app',
+            name: res.agent_name || res.agent,
+          });
+      showToast(msg, 'success');
+      closeRelayLaunchModal();
+      if (res?.acked) {
+        await loadRelayReceivedShares();
+      }
+    } catch (err) {
+      showToast(I18N.tf('启动续跑失败: {err}', 'Failed to launch agent: {err}', { err: err.message }), 'error');
+    } finally {
+      m.busy = false;
+      renderRelayLaunchModal();
+    }
+  }
+
+  // =========================================================
+  // Team Memory & Global FTS5 Search Tab
+  // =========================================================
+  function highlightSnippetHtml(snippet, query) {
+    const safe = escapeHtml(String(snippet || ''));
+    const tokens = String(query || '')
+      .trim()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2);
+    if (!safe || tokens.length === 0) return safe;
+    const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(${tokens.map(escRe).join('|')})`, 'gi');
+    return safe.replace(pattern, '<mark>$1</mark>');
+  }
+
+  function knowledgeCategoryBadge(category, label) {
+    const map = {
+      decision: 'badge-primary',
+      sop: 'badge-info',
+      troubleshooting: 'badge-warn',
+      pattern: 'badge-success',
+      note: 'badge-muted',
+    };
+    const cls = map[category] || 'badge-muted';
+    const fallback = {
+      decision: I18N.tr('架构决策', 'ADR'),
+      sop: I18N.tr('排查 SOP', 'SOP'),
+      troubleshooting: I18N.tr('故障复盘', 'Troubleshooting'),
+      pattern: I18N.tr('最佳实践', 'Pattern'),
+      note: I18N.tr('经验笔记', 'Note'),
+    };
+    return `<span class="badge ${cls}">${escapeHtml(label || fallback[category] || category || 'Note')}</span>`;
+  }
+
+  function syncMemoryToolbar() {
+    const isSearch = state.memory.subTab === 'search';
+    document.querySelectorAll('[data-memory-subtab]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.memorySubtab === state.memory.subTab);
+    });
+    qs('memory-search-agent')?.classList.toggle('is-hidden', !isSearch);
+    qs('memory-search-days')?.classList.toggle('is-hidden', !isSearch);
+    qs('memory-search-scopes')?.classList.toggle('is-hidden', !isSearch);
+    qs('memory-knowledge-view')?.classList.toggle('is-hidden', isSearch);
+    qs('memory-search-view')?.classList.toggle('is-hidden', !isSearch);
+
+    const engBadge = qs('memory-engine-badge');
+    if (engBadge) {
+      if (state.memory.searchEngine) {
+        engBadge.textContent = state.memory.searchEngine === 'fts5' ? 'SQLite FTS5' : 'LIKE';
+        engBadge.classList.remove('is-hidden');
+      } else {
+        engBadge.classList.add('is-hidden');
+      }
+    }
+  }
+
+  async function loadMemoryTab() {
+    syncMemoryToolbar();
+    if (!isAccountLoggedIn(state.status)) {
+      const targetEl = state.memory.subTab === 'search' ? qs('memory-search-view') : qs('memory-knowledge-view');
+      if (targetEl) {
+        targetEl.innerHTML = `
+          <div class="empty-state">
+            <div>${escapeHtml(I18N.tr('登录团队账号后即可使用 SQLite FTS5 全局检索与团队知识库。', 'Sign in to use SQLite FTS5 global search and Team Memory.'))}</div>
+            <div class="empty-state-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="memory-login-cta">${escapeHtml(I18N.tr('立即登录', 'Sign In'))}</button>
+            </div>
+          </div>
+        `;
+        qs('memory-login-cta')?.addEventListener('click', () => openOnboardingModal());
+      }
+      return;
+    }
+    if (state.memory.subTab === 'search') {
+      await runMemoryGlobalSearch();
+    } else {
+      await loadKnowledgeList();
+    }
+  }
+
+  async function loadKnowledgeList() {
+    const view = qs('memory-knowledge-view');
+    if (!view) return;
+    state.memory.loading = true;
+    view.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('加载团队知识中...', 'Loading team knowledge...'))}</div>`;
+    try {
+      const params = new URLSearchParams();
+      if (state.memory.query) params.set('q', state.memory.query);
+      if (state.memory.category) params.set('category', state.memory.category);
+      if (state.memory.tag) params.set('tag', state.memory.tag);
+      params.set('limit', '60');
+      const res = await apiFetch(`/api/local/remote/knowledge?${params.toString()}`);
+      state.memory.items = Array.isArray(res?.items) ? res.items : [];
+      state.memory.searchEngine = res?.search_engine || '';
+      state.memory.loadedOnce = true;
+      syncMemoryToolbar();
+      renderKnowledgeList();
+    } catch (err) {
+      view.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tf('加载失败：{msg}', 'Load failed: {msg}', { msg: err.message }))}</div>`;
+    } finally {
+      state.memory.loading = false;
+    }
+  }
+
+  function renderKnowledgeList() {
+    const view = qs('memory-knowledge-view');
+    if (!view) return;
+    const items = state.memory.items || [];
+    if (items.length === 0) {
+      view.innerHTML = `
+        <div class="empty-state">
+          <div>${escapeHtml(state.memory.query || state.memory.category || state.memory.tag
+            ? I18N.tr('没有匹配的团队知识记录。', 'No matching team knowledge notes.')
+            : I18N.tr('团队知识库还是空的，可以把高价值会话/接力或架构决策沉淀下来。', 'Team Memory is empty. Save ADRs, SOPs, or lessons learned from sessions and relays.'))}</div>
+          <div class="empty-state-actions">
+            ${state.memory.tag ? `<button type="button" class="btn btn-secondary btn-sm" id="memory-clear-tag-btn">${escapeHtml(I18N.tr('清除标签筛选', 'Clear Tag Filter'))}</button>` : ''}
+            <button type="button" class="btn btn-primary btn-sm" id="memory-empty-new-btn">${escapeHtml(I18N.tr('+ 新建知识', '+ New Note'))}</button>
+          </div>
+        </div>
+      `;
+      qs('memory-clear-tag-btn')?.addEventListener('click', () => {
+        state.memory.tag = '';
+        loadKnowledgeList();
+      });
+      qs('memory-empty-new-btn')?.addEventListener('click', () => openKnowledgeModal());
+      return;
+    }
+
+    view.innerHTML = items.map((note) => {
+      const id = escapeHtml(note.id);
+      const tags = Array.isArray(note.tags) ? note.tags : [];
+      const excerpt = note.snippet || note.summary || note.content || '';
+      return `
+        <article class="memory-card ${note.is_pinned ? 'is-pinned' : ''}" data-kn-card="${id}">
+          <div class="row-between" style="gap:8px;flex-wrap:wrap;">
+            <div class="row-gap" style="gap:5px;flex-wrap:wrap;">
+              ${knowledgeCategoryBadge(note.category, note.category_label)}
+              ${note.is_pinned ? `<span class="badge badge-warn">${escapeHtml(I18N.tr('置顶', 'Pinned'))}</span>` : ''}
+              ${note.project_name ? `<span class="chip-muted" style="font-size:11px;padding:1px 7px;border-radius:999px;">${escapeHtml(note.project_name)}</span>` : ''}
+            </div>
+            <span class="muted-meta">${escapeHtml(formatTime(note.updated_at || note.created_at))}</span>
+          </div>
+          <div class="memory-card-title">${escapeHtml(note.title)}</div>
+          ${excerpt ? `<div class="memory-card-summary">${highlightSnippetHtml(excerpt, state.memory.query)}</div>` : ''}
+          ${tags.length > 0 ? `<div class="memory-tags">${tags.map((tg) => `<span class="memory-tag" data-kn-tag="${escapeHtml(tg)}">#${escapeHtml(tg)}</span>`).join('')}</div>` : ''}
+          <div class="row-between" style="margin-top:auto;padding-top:4px;gap:6px;flex-wrap:wrap;">
+            <span class="muted-meta">${escapeHtml(note.author_name || '-')}</span>
+            <div class="row-gap" style="gap:4px;">
+              <button type="button" class="btn btn-secondary btn-xs" data-kn-copy-mcp="${id}">${escapeHtml(I18N.tr('复制 MCP 提示词', 'Copy Prompt'))}</button>
+              ${note.can_manage ? `<button type="button" class="btn btn-ghost btn-xs" data-kn-pin="${id}">${escapeHtml(note.is_pinned ? I18N.tr('取消置顶', 'Unpin') : I18N.tr('置顶', 'Pin'))}</button>` : ''}
+              ${note.can_manage ? `<button type="button" class="btn btn-ghost btn-xs" data-kn-edit="${id}">${escapeHtml(I18N.tr('编辑', 'Edit'))}</button>` : ''}
+              ${note.can_manage ? `<button type="button" class="btn btn-ghost btn-xs" data-kn-delete="${id}">${escapeHtml(I18N.tr('归档', 'Archive'))}</button>` : ''}
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
+  async function runMemoryGlobalSearch() {
+    const view = qs('memory-search-view');
+    if (!view) return;
+    const scopes = Array.from(document.querySelectorAll('#memory-search-scopes [data-memory-scope]:checked'))
+      .map((el) => el.dataset.memoryScope)
+      .filter(Boolean);
+    if (scopes.length === 0) {
+      view.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('请至少勾选一个搜索范围。', 'Select at least one search scope.'))}</div>`;
+      return;
+    }
+
+    state.memory.loading = true;
+    view.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('正在检索...', 'Searching...'))}</div>`;
+    try {
+      const params = new URLSearchParams();
+      if (state.memory.query) params.set('q', state.memory.query);
+      params.set('types', scopes.join(','));
+      if (state.memory.category) params.set('category', state.memory.category);
+      if (state.memory.agent) params.set('agent', state.memory.agent);
+      params.set('days', String(state.memory.days || 30));
+      params.set('limit', '20');
+
+      const res = await apiFetch(`/api/local/remote/search?${params.toString()}`);
+      state.memory.searchResult = res;
+      state.memory.searchEngine = res?.search_engine || '';
+      syncMemoryToolbar();
+      renderMemorySearchResults();
+    } catch (err) {
+      view.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tf('搜索失败：{msg}', 'Search failed: {msg}', { msg: err.message }))}</div>`;
+    } finally {
+      state.memory.loading = false;
+    }
+  }
+
+  function renderMemorySearchResults() {
+    const view = qs('memory-search-view');
+    const res = state.memory.searchResult;
+    if (!view || !res) return;
+    const q = state.memory.query;
+    const knItems = Array.isArray(res.knowledge?.items) ? res.knowledge.items : [];
+    const evItems = Array.isArray(res.events?.items) ? res.events.items : [];
+    const shItems = Array.isArray(res.shares?.items) ? res.shares.items : [];
+
+    if (knItems.length === 0 && evItems.length === 0 && shItems.length === 0) {
+      view.innerHTML = `<div class="empty-state">${escapeHtml(I18N.tr('未检索到匹配结果，请尝试更换关键词或放宽时间范围。', 'No matching results found. Try different keywords or a wider time range.'))}</div>`;
+      return;
+    }
+
+    const parts = [];
+    if (knItems.length > 0) {
+      parts.push(`
+        <div>
+          <div class="memory-search-group-head">
+            <span>${escapeHtml(I18N.tf('团队知识（{n}）', 'Team Knowledge ({n})', { n: Number(res.knowledge?.total || knItems.length) }))}</span>
+          </div>
+          ${knItems.map((note) => `
+            <div class="memory-hit-card">
+              <div class="row-between" style="gap:6px;flex-wrap:wrap;">
+                <div class="row-gap">${knowledgeCategoryBadge(note.category, note.category_label)} <strong>${escapeHtml(note.title)}</strong></div>
+                <div class="row-gap">
+                  <span class="muted-meta">${escapeHtml(note.project_name || '')}</span>
+                  <button type="button" class="btn btn-secondary btn-xs" data-kn-copy-mcp="${escapeHtml(note.id)}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>
+                </div>
+              </div>
+              <div class="memory-hit-snippet">${highlightSnippetHtml(note.snippet || note.summary || note.content, q)}</div>
+            </div>
+          `).join('')}
+        </div>
+      `);
+    }
+    if (shItems.length > 0) {
+      parts.push(`
+        <div>
+          <div class="memory-search-group-head">
+            <span>${escapeHtml(I18N.tf('协作接力（{n}）', 'Shared Relays ({n})', { n: Number(res.shares?.total || shItems.length) }))}</span>
+          </div>
+          ${shItems.map((sh) => `
+            <div class="memory-hit-card">
+              <div class="row-between" style="gap:6px;flex-wrap:wrap;">
+                <div class="row-gap">
+                  <span class="badge badge-primary">${escapeHtml(getStageLabel(sh.stage, sh.stage_label))}</span>
+                  <strong>${escapeHtml(sh.title || sh.id)}</strong>
+                </div>
+                <button type="button" class="btn btn-secondary btn-xs" data-memory-open-share="${escapeHtml(sh.id)}">${escapeHtml(I18N.tr('查看接力', 'Open Relay'))}</button>
+              </div>
+              <div class="memory-hit-snippet">${highlightSnippetHtml(sh.snippet || sh.handoff_note || '', q)}</div>
+            </div>
+          `).join('')}
+        </div>
+      `);
+    }
+    if (evItems.length > 0) {
+      parts.push(`
+        <div>
+          <div class="memory-search-group-head">
+            <span>${escapeHtml(I18N.tf('会话工作记录（{n}）', 'Work Log Events ({n})', { n: Number(res.events?.total || evItems.length) }))}</span>
+          </div>
+          ${evItems.map((ev, idx) => `
+            <div class="memory-hit-card">
+              <div class="row-between" style="gap:6px;flex-wrap:wrap;">
+                <div class="row-gap">
+                  ${agentBadgeHtml(ev.agent_type)}
+                  <strong>${escapeHtml(ev.project_name || ev.project_key || '-')}</strong>
+                  <span class="muted-meta">${escapeHtml(ev.employee_name || '')} · ${formatTime(ev.timestamp)}</span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-xs" data-memory-distill-event="${idx}">${escapeHtml(I18N.tr('沉淀为知识', 'Save to Memory'))}</button>
+              </div>
+              <div class="memory-hit-snippet">${highlightSnippetHtml(ev.snippet || ev.work_summary || ev.prompt || ev.response_summary || '', q)}</div>
+            </div>
+          `).join('')}
+        </div>
+      `);
+    }
+    view.innerHTML = parts.join('');
+  }
+
+  function openKnowledgeModal(prefill = null) {
+    const m = state.memory.modal;
+    const isEdit = Boolean(prefill && prefill.id);
+    m.open = true;
+    m.editId = isEdit ? prefill.id : '';
+    m.sourceSessionId = prefill?.source_session_id || '';
+    m.sourceShareId = prefill?.source_share_id || '';
+    m.sourceAgentType = prefill?.source_agent_type || '';
+    m.projectKey = prefill?.project_key || '';
+    m.busy = false;
+
+    const titleEl = qs('knowledge-modal-title');
+    if (titleEl) {
+      titleEl.textContent = isEdit
+        ? I18N.tr('编辑团队知识', 'Edit Team Knowledge')
+        : I18N.tr('沉淀团队知识', 'Save Team Knowledge');
+    }
+    if (qs('kn-title-input')) qs('kn-title-input').value = prefill?.title || '';
+    if (qs('kn-category-select')) qs('kn-category-select').value = prefill?.category || 'note';
+    if (qs('kn-project-input')) qs('kn-project-input').value = prefill?.project_name || prefill?.project_key || '';
+    if (qs('kn-tags-input')) {
+      qs('kn-tags-input').value = Array.isArray(prefill?.tags) ? prefill.tags.join(', ') : (prefill?.tags || '');
+    }
+    if (qs('kn-summary-input')) qs('kn-summary-input').value = prefill?.summary || '';
+    if (qs('kn-content-input')) qs('kn-content-input').value = prefill?.content || '';
+    if (qs('kn-pinned-checkbox')) qs('kn-pinned-checkbox').checked = Boolean(prefill?.is_pinned);
+    const srcHint = qs('kn-source-hint');
+    if (srcHint) {
+      if (m.sourceShareId) srcHint.textContent = I18N.tf('关联接力：{id}', 'Linked relay: {id}', { id: m.sourceShareId });
+      else if (m.sourceSessionId) srcHint.textContent = I18N.tf('关联会话：{id}', 'Linked session: {id}', { id: m.sourceSessionId.slice(0, 16) });
+      else srcHint.textContent = '';
+    }
+
+    const backdrop = qs('knowledge-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+    requestAnimationFrame(() => qs('kn-title-input')?.focus());
+  }
+
+  function closeKnowledgeModal() {
+    state.memory.modal.open = false;
+    const backdrop = qs('knowledge-modal-backdrop');
+    if (backdrop) {
+      backdrop.classList.add('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  async function saveKnowledgeFromModal() {
+    const m = state.memory.modal;
+    if (m.busy) return;
+    const title = (qs('kn-title-input')?.value || '').trim();
+    if (!title) {
+      showToast(I18N.tr('请输入知识标题', 'Please enter a title'), 'error');
+      return;
+    }
+    const tags = (qs('kn-tags-input')?.value || '')
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const projectName = (qs('kn-project-input')?.value || '').trim();
+    const payload = {
+      title,
+      category: qs('kn-category-select')?.value || 'note',
+      project_name: projectName,
+      project_key: m.projectKey || projectName,
+      tags,
+      summary: (qs('kn-summary-input')?.value || '').trim(),
+      content: (qs('kn-content-input')?.value || '').trim(),
+      is_pinned: Boolean(qs('kn-pinned-checkbox')?.checked),
+    };
+
+    const btn = qs('knowledge-modal-save-btn');
+    m.busy = true;
+    if (btn) btn.disabled = true;
+    try {
+      if (m.editId) {
+        await apiFetch(`/api/local/remote/knowledge/detail?id=${encodeURIComponent(m.editId)}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        showToast(I18N.tr('已更新团队知识', 'Knowledge note updated'), 'success');
+      } else {
+        payload.source_session_id = m.sourceSessionId;
+        payload.source_share_id = m.sourceShareId;
+        payload.source_agent_type = m.sourceAgentType;
+        await apiFetch('/api/local/remote/knowledge', {
+          method: 'POST',
+          body: payload,
+        });
+        showToast(I18N.tr('已沉淀到团队知识库', 'Saved to Team Memory'), 'success');
+      }
+      closeKnowledgeModal();
+      if (state.activeTab === 'memory') {
+        await loadMemoryTab();
+      }
+    } catch (err) {
+      showToast(I18N.tf('保存知识失败: {err}', 'Failed to save note: {err}', { err: err.message }), 'error');
+    } finally {
+      m.busy = false;
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -7640,6 +8660,28 @@
     renderSettingsUpdateCard();
 
     const targets = Array.isArray(st.hook_targets) ? st.hook_targets : [];
+    const mcpTargets = Array.isArray(st.mcp_targets) ? st.mcp_targets : [];
+    const mcpByTarget = Object.fromEntries(mcpTargets.map((item) => [item.target, item]));
+    const pendingMCP = getPendingMCPTargets(mcpTargets);
+    const detectedMCP = mcpTargets.filter((item) => item && item.detected && !item.agent_disabled);
+    const installAllMCPBtn = qs('set-install-all-mcp-btn');
+    if (installAllMCPBtn) {
+      installAllMCPBtn.disabled = !isAccountLoggedIn(st) || detectedMCP.length === 0;
+    }
+    const mcpBanner = qs('set-mcp-banner');
+    const mcpBannerText = qs('set-mcp-banner-text');
+    if (mcpBanner && mcpBannerText) {
+      if (pendingMCP.length > 0) {
+        const names = pendingMCP.map((item) => agentLabel(item.target)).join('、');
+        mcpBannerText.textContent = isAccountLoggedIn(st)
+          ? I18N.tf('检测到 {names} 尚未配置或需要更新 AgentFlow MCP，可一键写入。', 'Detected {names} without up-to-date AgentFlow MCP config.', { names })
+          : I18N.tf('检测到 {names} 尚未配置 AgentFlow MCP（完成账号登录后可一键写入）。', 'Detected {names} without AgentFlow MCP (sign in to configure).', { names });
+        mcpBanner.classList.remove('is-hidden');
+      } else {
+        mcpBanner.classList.add('is-hidden');
+      }
+    }
+
     renderNewAgentsBanner(targets);
     const listEl = qs('set-hooks-list');
     if (targets.length === 0) {
@@ -7658,6 +8700,26 @@
           const cfgText = Array.isArray(item.config_paths) && item.config_paths.length > 1
             ? item.config_paths.join(' ; ')
             : item.config_path || '-';
+          const mcpItem = mcpByTarget[item.target] || null;
+          const mcpStatus = mcpItem?.status || 'not_installed';
+          const mcpBadge = mcpStatus === 'configured'
+            ? `<span class="badge badge-success">${escapeHtml(I18N.tr('MCP 已配置', 'MCP Configured'))}</span>`
+            : mcpStatus === 'outdated'
+              ? `<span class="badge badge-warn">${escapeHtml(I18N.tr('MCP 待更新', 'MCP Outdated'))}</span>`
+              : `<span class="badge badge-muted">${escapeHtml(I18N.tr('MCP 未配置', 'MCP Not Configured'))}</span>`;
+          const mcpCfgText = mcpItem
+            ? (Array.isArray(mcpItem.config_paths) && mcpItem.config_paths.length > 1
+                ? mcpItem.config_paths.join(' ; ')
+                : mcpItem.config_path || '-')
+            : '-';
+          const mcpForce = !(mcpItem?.detected || detected);
+          const mcpInstallLabel = mcpStatus === 'configured'
+            ? I18N.tr('重新同步 MCP', 'Sync MCP')
+            : mcpStatus === 'outdated'
+              ? I18N.tr('更新 MCP', 'Update MCP')
+              : mcpForce
+                ? I18N.tr('强制写入 MCP', 'Force Install MCP')
+                : I18N.tr('配置 MCP', 'Install MCP');
           return `
             <div class="hook-card">
               <div class="row-between">
@@ -7682,8 +8744,19 @@
                   <span class="hook-card-path-label">${escapeHtml(I18N.tr('配置', 'Config'))}</span>
                   <span class="mono" style="word-break:break-all;">${escapeHtml(cfgText)}</span>
                 </div>
+                <div class="hook-card-path-row">
+                  <span class="hook-card-path-label">MCP</span>
+                  <span class="mono" style="word-break:break-all;">${escapeHtml(mcpCfgText)}</span>
+                </div>
               </div>
               ${item.warning ? `<div class="muted-meta" style="color: var(--amber); font-weight: 500;">${escapeHtml(item.warning)}</div>` : ''}
+              <div class="mcp-status-row">
+                ${mcpBadge}
+                <div class="row-gap">
+                  <button type="button" class="btn btn-secondary btn-xs" data-mcp-install="${target}" data-mcp-force="${mcpForce ? 'true' : 'false'}">${escapeHtml(mcpInstallLabel)}</button>
+                  ${mcpItem?.installed ? `<button type="button" class="btn btn-ghost btn-xs" data-mcp-uninstall="${target}">${escapeHtml(I18N.tr('移除 MCP', 'Remove MCP'))}</button>` : ''}
+                </div>
+              </div>
               <div class="hook-card-actions">
                 <button type="button" class="btn btn-ghost btn-xs" data-config-agent-path="${target}">${escapeHtml(detected ? I18N.tr('修改位置', 'Change Path') : I18N.tr('指定位置', 'Set Path'))}</button>
                 ${item.is_custom ? `<button type="button" class="btn btn-ghost btn-xs" data-reset-agent-path="${target}">${escapeHtml(I18N.tr('恢复默认', 'Reset Default'))}</button>` : ''}
@@ -7737,6 +8810,9 @@
       ['template-save-modal-backdrop', closeTemplateSaveModal],
       ['engine-login-modal-backdrop', closeEngineLoginModal],
       ['engine-install-modal-backdrop', closeEngineInstallModal],
+      ['knowledge-modal-backdrop', closeKnowledgeModal],
+      ['relay-launch-backdrop', closeRelayLaunchModal],
+      ['mcp-prompt-backdrop', () => closeMCPPromptModal(true)],
       ['delete-modal-backdrop', closeDeleteModal],
       ['share-modal-backdrop', closeShareModal],
       ['onboarding-backdrop', () => closeOnboardingModal(true)],
@@ -7964,6 +9040,18 @@
       if (copyMcpBtn) {
         const sh = (state.relay.receivedShares || []).find((x) => x.id === copyMcpBtn.dataset.relayCopyMcp);
         if (sh?.mcp_prompt) copyToClipboard(sh.mcp_prompt, I18N.tr('已复制 MCP 接力提示词', 'MCP relay prompt copied'));
+        return;
+      }
+      const launchBtn = ev.target.closest('[data-relay-launch]');
+      if (launchBtn) {
+        const sh = (state.relay.receivedShares || []).find((x) => x.id === launchBtn.dataset.relayLaunch);
+        if (sh) openRelayLaunchModal(sh);
+        return;
+      }
+      const launchSentBtn = ev.target.closest('[data-relay-launch-sent]');
+      if (launchSentBtn) {
+        const sh = (state.relay.sentShares || []).find((x) => x.id === launchSentBtn.dataset.relayLaunchSent);
+        if (sh) openRelayLaunchModal(sh);
         return;
       }
       const nextBtn = ev.target.closest('[data-relay-next]');
@@ -8862,7 +9950,229 @@
       toggleHookTarget(sw.dataset.setHookSwitch, sw.checked, sw);
     });
 
+    qs('set-test-mcp-btn')?.addEventListener('click', (ev) => {
+      testMCPConnectionUI(ev.currentTarget);
+    });
+    qs('set-install-all-mcp-btn')?.addEventListener('click', (ev) => {
+      const mcpTargets = Array.isArray(state.status?.mcp_targets) ? state.status.mcp_targets : [];
+      const pending = getPendingMCPTargets(mcpTargets);
+      const targets = (pending.length > 0
+        ? pending
+        : mcpTargets.filter((item) => item && item.detected && !item.disabled)
+      ).map((item) => item.target);
+      installMCPTargets(targets, ev.currentTarget);
+    });
+    qs('set-install-mcp-banner-btn')?.addEventListener('click', (ev) => {
+      if (!isAccountLoggedIn(state.status)) {
+        showToast(I18N.tr('请先登录账号，再一键配置 MCP', 'Sign in first to configure MCP'), 'info');
+        openOnboardingModal();
+        return;
+      }
+      const targets = getPendingMCPTargets(state.status?.mcp_targets).map((item) => item.target);
+      installMCPTargets(targets, ev.currentTarget);
+    });
+    qs('mcp-prompt-close-btn')?.addEventListener('click', () => closeMCPPromptModal(true));
+    qs('mcp-prompt-later-btn')?.addEventListener('click', () => closeMCPPromptModal(true));
+    qs('mcp-prompt-install-btn')?.addEventListener('click', () => installSelectedMCPFromPrompt());
+
+    qs('knowledge-modal-close-btn')?.addEventListener('click', closeKnowledgeModal);
+    qs('knowledge-modal-cancel-btn')?.addEventListener('click', closeKnowledgeModal);
+    qs('knowledge-modal-save-btn')?.addEventListener('click', () => saveKnowledgeFromModal());
+    qs('memory-new-btn')?.addEventListener('click', () => openKnowledgeModal());
+    document.querySelectorAll('[data-memory-subtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.memory.subTab = btn.dataset.memorySubtab === 'search' ? 'search' : 'knowledge';
+        loadMemoryTab();
+      });
+    });
+    qs('memory-search-btn')?.addEventListener('click', () => {
+      state.memory.query = (qs('memory-search-input')?.value || '').trim();
+      loadMemoryTab();
+    });
+    qs('memory-search-input')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        state.memory.query = (ev.currentTarget.value || '').trim();
+        loadMemoryTab();
+      }
+    });
+    qs('memory-category-filter')?.addEventListener('change', (ev) => {
+      state.memory.category = ev.currentTarget.value || '';
+      loadMemoryTab();
+    });
+    qs('memory-search-agent')?.addEventListener('change', (ev) => {
+      state.memory.agent = ev.currentTarget.value || '';
+      if (state.memory.subTab === 'search') runMemoryGlobalSearch();
+    });
+    qs('memory-search-days')?.addEventListener('change', (ev) => {
+      state.memory.days = Number(ev.currentTarget.value || 30);
+      if (state.memory.subTab === 'search') runMemoryGlobalSearch();
+    });
+    qs('memory-search-scopes')?.addEventListener('change', () => {
+      if (state.memory.subTab === 'search') runMemoryGlobalSearch();
+    });
+    qs('memory-knowledge-view')?.addEventListener('click', async (ev) => {
+      const tagEl = ev.target.closest('[data-kn-tag]');
+      if (tagEl) {
+        state.memory.tag = tagEl.dataset.knTag || '';
+        loadKnowledgeList();
+        return;
+      }
+      const copyBtn = ev.target.closest('[data-kn-copy-mcp]');
+      if (copyBtn) {
+        const note = (state.memory.items || []).find((n) => n.id === copyBtn.dataset.knCopyMcp);
+        if (note?.mcp_prompt) copyToClipboard(note.mcp_prompt, I18N.tr('已复制 MCP 提示词', 'MCP prompt copied'));
+        return;
+      }
+      const pinBtn = ev.target.closest('[data-kn-pin]');
+      if (pinBtn) {
+        const note = (state.memory.items || []).find((n) => n.id === pinBtn.dataset.knPin);
+        if (!note) return;
+        await apiFetch(`/api/local/remote/knowledge/detail?id=${encodeURIComponent(note.id)}`, {
+          method: 'PATCH',
+          body: { is_pinned: !note.is_pinned },
+        });
+        loadKnowledgeList();
+        return;
+      }
+      const editBtn = ev.target.closest('[data-kn-edit]');
+      if (editBtn) {
+        const note = (state.memory.items || []).find((n) => n.id === editBtn.dataset.knEdit);
+        if (note) openKnowledgeModal(note);
+        return;
+      }
+      const delBtn = ev.target.closest('[data-kn-delete]');
+      if (delBtn) {
+        const note = (state.memory.items || []).find((n) => n.id === delBtn.dataset.knDelete);
+        if (!note) return;
+        openConfirmModal({
+          title: I18N.tr('归档团队知识', 'Archive Knowledge Note'),
+          desc: I18N.tf('确定要归档「{title}」吗？', 'Archive "{title}"?', { title: note.title }),
+          confirmText: I18N.tr('确认归档', 'Archive'),
+          confirmDanger: true,
+          onConfirm: async () => {
+            await apiFetch(`/api/local/remote/knowledge/detail?id=${encodeURIComponent(note.id)}`, { method: 'DELETE' });
+            showToast(I18N.tr('已归档团队知识', 'Knowledge note archived'), 'success');
+            loadKnowledgeList();
+          },
+        });
+      }
+    });
+    qs('memory-search-view')?.addEventListener('click', (ev) => {
+      const copyBtn = ev.target.closest('[data-kn-copy-mcp]');
+      if (copyBtn) {
+        const note = (state.memory.searchResult?.knowledge?.items || []).find((n) => n.id === copyBtn.dataset.knCopyMcp);
+        if (note?.mcp_prompt) copyToClipboard(note.mcp_prompt, I18N.tr('已复制 MCP 提示词', 'MCP prompt copied'));
+        return;
+      }
+      const shBtn = ev.target.closest('[data-memory-open-share]');
+      if (shBtn) {
+        openShareDetailDrawer(shBtn.dataset.memoryOpenShare);
+        return;
+      }
+      const evBtn = ev.target.closest('[data-memory-distill-event]');
+      if (evBtn) {
+        const evItem = (state.memory.searchResult?.events?.items || [])[Number(evBtn.dataset.memoryDistillEvent)];
+        if (evItem) {
+          openKnowledgeModal({
+            title: (evItem.work_summary || evItem.prompt || evItem.project_name || '').slice(0, 60),
+            project_key: evItem.project_key || '',
+            project_name: evItem.project_name || evItem.project_key || '',
+            content: [evItem.work_summary, evItem.prompt, evItem.response_summary].filter(Boolean).join('\n\n'),
+            source_session_id: evItem.session_id || '',
+            source_agent_type: evItem.agent_type || '',
+          });
+        }
+      }
+    });
+
+    qs('relay-launch-close-btn')?.addEventListener('click', closeRelayLaunchModal);
+    qs('relay-launch-cancel-btn')?.addEventListener('click', closeRelayLaunchModal);
+    qs('relay-launch-confirm-btn')?.addEventListener('click', () => submitRelayLaunch());
+    qs('relay-launch-copy-btn')?.addEventListener('click', () => {
+      const prompt = state.relay.launchModal.share?.mcp_prompt || '';
+      if (prompt) copyToClipboard(prompt, I18N.tr('已复制 MCP 接力提示词', 'MCP relay prompt copied'));
+      else showToast(I18N.tr('当前接力暂无 MCP 提示词', 'No MCP prompt available'), 'info');
+    });
+    qs('relay-launch-browse-btn')?.addEventListener('click', async () => {
+      try {
+        const res = await apiFetch('/api/local/agents/pick-path', {
+          method: 'POST',
+          body: { kind: 'dir', title: I18N.tr('选择本地项目目录', 'Select Local Project Directory') },
+        });
+        if (!res?.cancelled && res?.path) {
+          const dirInput = qs('relay-launch-dir-input');
+          if (dirInput) dirInput.value = res.path;
+          state.relay.launchModal.projectDir = res.path;
+          state.relay.launchModal.projectSource = 'manual';
+        }
+      } catch (err) {
+        showToast(I18N.tf('选择目录失败: {err}', 'Directory picker failed: {err}', { err: err.message }), 'error');
+      }
+    });
+    qs('relay-launch-dir-candidates')?.addEventListener('click', (ev) => {
+      const chip = ev.target.closest('[data-relay-launch-dir]');
+      if (!chip) return;
+      const dir = chip.dataset.relayLaunchDir || '';
+      const dirInput = qs('relay-launch-dir-input');
+      if (dirInput) dirInput.value = dir;
+      state.relay.launchModal.projectDir = dir;
+    });
+    qs('relay-launch-targets')?.addEventListener('click', async (ev) => {
+      const fixBtn = ev.target.closest('[data-relay-launch-install-mcp]');
+      if (fixBtn) {
+        ev.stopPropagation();
+        const target = fixBtn.dataset.relayLaunchInstallMcp;
+        const ok = await installMCPTargets([target], fixBtn, { force: false });
+        if (ok && state.relay.launchModal.share) {
+          const optsRes = await apiFetch('/api/local/relay/launch/options', {
+            method: 'POST',
+            body: {
+              share_id: state.relay.launchModal.share.id || '',
+              project_key: state.relay.launchModal.share.project_key || '',
+              project_name: state.relay.launchModal.share.project_name || '',
+              workspace_path: state.relay.launchModal.workspacePath,
+            },
+          });
+          if (Array.isArray(optsRes?.targets)) state.relay.launchModal.targets = optsRes.targets;
+          renderRelayLaunchModal();
+        }
+        return;
+      }
+      const modeBtn = ev.target.closest('[data-relay-launch-mode]');
+      if (modeBtn) {
+        ev.stopPropagation();
+        state.relay.launchModal.selectedMode = modeBtn.dataset.relayLaunchMode === 'ide' ? 'ide' : 'cli';
+        renderRelayLaunchModal();
+        return;
+      }
+      const card = ev.target.closest('[data-relay-launch-agent]');
+      if (!card) return;
+      const agentId = card.dataset.relayLaunchAgent;
+      const target = state.relay.launchModal.targets.find((t) => t.id === agentId);
+      if (!target) return;
+      state.relay.launchModal.selectedAgent = agentId;
+      state.relay.launchModal.selectedMode = target.default_mode || (target.cli_available ? 'cli' : 'ide');
+      renderRelayLaunchModal();
+    });
+
     qs('set-hooks-list')?.addEventListener('click', (ev) => {
+      const mcpInstallBtn = ev.target.closest('[data-mcp-install]');
+      if (mcpInstallBtn) {
+        if (!isAccountLoggedIn(state.status)) {
+          showToast(I18N.tr('请先登录账号，再配置 MCP', 'Sign in first to configure MCP'), 'info');
+          openOnboardingModal();
+          return;
+        }
+        installMCPTargets([mcpInstallBtn.dataset.mcpInstall], mcpInstallBtn, {
+          force: mcpInstallBtn.dataset.mcpForce === 'true',
+        });
+        return;
+      }
+      const mcpUninstallBtn = ev.target.closest('[data-mcp-uninstall]');
+      if (mcpUninstallBtn) {
+        uninstallMCPTarget(mcpUninstallBtn.dataset.mcpUninstall, mcpUninstallBtn);
+        return;
+      }
       const cfgBtn = ev.target.closest('[data-config-agent-path]');
       if (cfgBtn) {
         openAgentPathDrawer(cfgBtn.dataset.configAgentPath);
@@ -8989,6 +10299,9 @@
       ['onboarding-backdrop', () => closeOnboardingModal(true)],
       ['engine-login-modal-backdrop', closeEngineLoginModal],
       ['engine-install-modal-backdrop', closeEngineInstallModal],
+      ['knowledge-modal-backdrop', closeKnowledgeModal],
+      ['relay-launch-backdrop', closeRelayLaunchModal],
+      ['mcp-prompt-backdrop', () => closeMCPPromptModal(true)],
     ].forEach(([backdropId, closeFn]) => {
       const el = qs(backdropId);
       el?.addEventListener('click', (ev) => {
@@ -9023,9 +10336,10 @@
         const shortcutTabs = {
           '1': 'relay',
           '2': 'sessions',
-          '3': 'overview',
-          '4': 'assistant',
-          '5': 'settings',
+          '3': 'memory',
+          '4': 'overview',
+          '5': 'assistant',
+          '6': 'settings',
         };
         if (shortcutTabs[ev.key]) {
           ev.preventDefault();
@@ -9040,6 +10354,10 @@
             el?.select?.();
           } else if (state.activeTab === 'sessions') {
             const el = qs('sessions-search-input');
+            el?.focus();
+            el?.select?.();
+          } else if (state.activeTab === 'memory') {
+            const el = qs('memory-search-input');
             el?.focus();
             el?.select?.();
           } else if (state.activeTab === 'assistant' && state.assistant.subTab === 'chat') {
@@ -11228,6 +12546,12 @@
     renderRelayList();
     renderSettingsTab();
     renderAssistantHeader();
+    if (isOverlayOpen('mcp-prompt-backdrop')) {
+      renderMCPPromptList();
+    }
+    if (state.relay.launchModal?.open) {
+      renderRelayLaunchModal();
+    }
     renderAssistantEngineSelectors();
     renderAssistantTemplates();
     renderAssistantScheduleForm();

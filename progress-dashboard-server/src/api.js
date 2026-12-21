@@ -1837,6 +1837,74 @@ export function createApiHandler({ config, repo }) {
           );
         }
 
+        // Global FTS5 search across knowledge, events, and accessible shared relays
+        if (method === 'GET' && pathname === '/api/v1/search') {
+          return sendJson(
+            res,
+            200,
+            repo.globalSearch({
+              q: sp.get('q') || '',
+              types: sp.get('types') || 'events,knowledge,shares',
+              project: sp.get('project') || '',
+              employee: sp.get('employee') || '',
+              agent: sp.get('agent') || '',
+              department: sp.get('department') || '',
+              model: sp.get('model') || '',
+              category: sp.get('category') || '',
+              days: sp.get('days') || 30,
+              limit: sp.get('limit') || 20,
+              scope: getScope(),
+              user: auth.user
+            })
+          );
+        }
+
+        // Team Memory (Knowledge Notes) endpoints
+        if (method === 'GET' && pathname === '/api/v1/knowledge') {
+          return sendJson(
+            res,
+            200,
+            repo.listKnowledgeNotes({
+              q: sp.get('q') || '',
+              project: sp.get('project') || '',
+              category: sp.get('category') || '',
+              tag: sp.get('tag') || '',
+              status: sp.get('status') || 'active',
+              limit: sp.get('limit') || 50,
+              offset: sp.get('offset') || 0,
+              user: auth.user,
+              scope: getScope()
+            })
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/v1/knowledge') {
+          const body = await readJsonBody(req, 256 * 1024);
+          const note = repo.createKnowledgeNote(body, { user: auth.user, scope: getScope() });
+          return sendJson(res, 201, { ok: true, note });
+        }
+
+        const knowledgeDetailMatch = pathname.match(/^\/api\/v1\/knowledge\/([^/]+)$/);
+        if (knowledgeDetailMatch) {
+          const noteId = decodeURIComponent(knowledgeDetailMatch[1]);
+          if (method === 'GET') {
+            return sendJson(
+              res,
+              200,
+              { note: repo.getKnowledgeNote(noteId, { user: auth.user, scope: getScope() }) }
+            );
+          }
+          if (method === 'PATCH') {
+            const body = await readJsonBody(req, 256 * 1024);
+            const note = repo.updateKnowledgeNote(noteId, body, { user: auth.user });
+            return sendJson(res, 200, { ok: true, note });
+          }
+          if (method === 'DELETE') {
+            const hard = sp.get('hard') === 'true' || sp.get('hard') === '1';
+            return sendJson(res, 200, repo.deleteKnowledgeNote(noteId, { user: auth.user, hard }));
+          }
+        }
+
         if (method === 'GET' && pathname === '/api/v1/mcp/config') {
           return sendJson(res, 200, buildMcpConfigPayload(req, config));
         }

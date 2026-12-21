@@ -349,6 +349,136 @@ export const MCP_TOOLS = [
       required: ['share_id', 'artifact_id'],
       additionalProperties: false
     }
+  },
+  {
+    name: 'global_search',
+    description: '基于 SQLite FTS5 全局检索：同时跨团队知识库（Team Memory）、历史工作会话日志与可访问的协作接力返回高亮摘要结果。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: '检索关键词（支持中英文、文件名、报错信息等）'
+        },
+        types: {
+          type: 'string',
+          description: '可选：逗号分隔的检索范围，如 knowledge,events,shares（默认全部）'
+        },
+        project: {
+          type: 'string',
+          description: '可选：项目名或 project_key 过滤'
+        },
+        agent: {
+          type: 'string',
+          description: '可选：AI 工具过滤（claude-code | codex | antigravity | workbuddy | cursor）'
+        },
+        category: {
+          type: 'string',
+          description: '可选：知识分类过滤（decision | sop | troubleshooting | pattern | note）'
+        },
+        days: {
+          type: 'integer',
+          description: '可选：会话日志时间范围（默认 30 天，1-365）',
+          minimum: 1,
+          maximum: 365
+        },
+        limit: {
+          type: 'integer',
+          description: '可选：每类返回条数上限（默认 20，1-100）',
+          minimum: 1,
+          maximum: 100
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'search_team_knowledge',
+    description: '检索团队知识库（Team Memory / ADR / 排查 SOP / 故障复盘 / 最佳实践），用于开工前吸收团队历史决策与踩坑经验。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: '搜索关键词'
+        },
+        project: {
+          type: 'string',
+          description: '可选：按项目名或 project_key 过滤'
+        },
+        category: {
+          type: 'string',
+          description: '可选：分类过滤（decision | sop | troubleshooting | pattern | note）'
+        },
+        tag: {
+          type: 'string',
+          description: '可选：按标签过滤'
+        },
+        limit: {
+          type: 'integer',
+          description: '可选：返回条数上限（默认 20，1-100）',
+          minimum: 1,
+          maximum: 100
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'save_knowledge_note',
+    description: '将架构决策（ADR）、排查 SOP、故障复盘或经验笔记沉淀到团队知识库（Team Memory），支持关联来源会话或接力分享。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: '知识标题（必填）'
+        },
+        content: {
+          type: 'string',
+          description: '正文内容（支持 Markdown）'
+        },
+        summary: {
+          type: 'string',
+          description: '可选：一句话摘要'
+        },
+        category: {
+          type: 'string',
+          description: '可选：decision | sop | troubleshooting | pattern | note（默认 note）'
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选：标签列表'
+        },
+        project_key: {
+          type: 'string',
+          description: '可选：关联项目 project_key'
+        },
+        project_name: {
+          type: 'string',
+          description: '可选：关联项目名'
+        },
+        source_session_id: {
+          type: 'string',
+          description: '可选：来源会话 ID'
+        },
+        source_share_id: {
+          type: 'string',
+          description: '可选：来源接力分享 ID'
+        },
+        visibility: {
+          type: 'string',
+          description: '可选：enterprise（全企业可见，默认）或 department（仅本部门）'
+        },
+        is_pinned: {
+          type: 'boolean',
+          description: '可选：是否置顶'
+        }
+      },
+      required: ['title'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -697,6 +827,136 @@ export const MCP_TOOLS_EN = [
       required: ['share_id', 'artifact_id'],
       additionalProperties: false
     }
+  },
+  {
+    name: 'global_search',
+    description: 'SQLite FTS5 global search across Team Memory knowledge notes, historical work logs, and accessible shared relays with highlighted snippets.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Search query (supports English/CJK, filenames, errors, etc.)'
+        },
+        types: {
+          type: 'string',
+          description: 'Optional comma-separated scopes: knowledge,events,shares (default: all)'
+        },
+        project: {
+          type: 'string',
+          description: 'Optional project name or project_key filter'
+        },
+        agent: {
+          type: 'string',
+          description: 'Optional AI tool filter (claude-code | codex | antigravity | workbuddy | cursor)'
+        },
+        category: {
+          type: 'string',
+          description: 'Optional knowledge category filter (decision | sop | troubleshooting | pattern | note)'
+        },
+        days: {
+          type: 'integer',
+          description: 'Optional lookback days for work logs (default 30, range 1-365)',
+          minimum: 1,
+          maximum: 365
+        },
+        limit: {
+          type: 'integer',
+          description: 'Optional max results per bucket (default 20, range 1-100)',
+          minimum: 1,
+          maximum: 100
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'search_team_knowledge',
+    description: 'Search Team Memory (ADRs, troubleshooting SOPs, postmortems, patterns, notes) to recall team decisions and lessons learned before starting work.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Search keyword(s)'
+        },
+        project: {
+          type: 'string',
+          description: 'Optional project name or project_key filter'
+        },
+        category: {
+          type: 'string',
+          description: 'Optional category filter (decision | sop | troubleshooting | pattern | note)'
+        },
+        tag: {
+          type: 'string',
+          description: 'Optional tag filter'
+        },
+        limit: {
+          type: 'integer',
+          description: 'Optional max results (default 20, range 1-100)',
+          minimum: 1,
+          maximum: 100
+        }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: 'save_knowledge_note',
+    description: 'Save an ADR, troubleshooting SOP, postmortem, pattern, or note into Team Memory, optionally linked to a source session or shared relay.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: 'Note title (required)'
+        },
+        content: {
+          type: 'string',
+          description: 'Body content (Markdown supported)'
+        },
+        summary: {
+          type: 'string',
+          description: 'Optional one-line summary'
+        },
+        category: {
+          type: 'string',
+          description: 'Optional: decision | sop | troubleshooting | pattern | note (default: note)'
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of tags'
+        },
+        project_key: {
+          type: 'string',
+          description: 'Optional associated project_key'
+        },
+        project_name: {
+          type: 'string',
+          description: 'Optional associated project name'
+        },
+        source_session_id: {
+          type: 'string',
+          description: 'Optional source session ID'
+        },
+        source_share_id: {
+          type: 'string',
+          description: 'Optional source relay share ID'
+        },
+        visibility: {
+          type: 'string',
+          description: 'Optional: enterprise (default) or department'
+        },
+        is_pinned: {
+          type: 'boolean',
+          description: 'Optional: pin this note to the top'
+        }
+      },
+      required: ['title'],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -995,6 +1255,63 @@ export function createMcpHandler(service) {
             });
             return res;
           }
+          return toolTextResponse(data);
+        } catch (err) {
+          if (err?.statusCode && err.statusCode < 500) {
+            return toolTextResponse(err.message, true);
+          }
+          throw err;
+        }
+      }
+      case 'global_search': {
+        const data = await service.globalSearch({
+          q: args.query ?? '',
+          types: args.types ?? 'events,knowledge,shares',
+          project: args.project ?? '',
+          agent: args.agent ?? '',
+          category: args.category ?? '',
+          days: args.days ?? 30,
+          limit: args.limit ?? 20,
+          scope,
+          user: context?.user
+        });
+        return toolTextResponse(data);
+      }
+      case 'search_team_knowledge': {
+        const data = await service.listKnowledgeNotes({
+          q: args.query ?? '',
+          project: args.project ?? '',
+          category: args.category ?? '',
+          tag: args.tag ?? '',
+          status: 'active',
+          limit: args.limit ?? 20,
+          user: context?.user,
+          scope
+        });
+        return toolTextResponse(data);
+      }
+      case 'save_knowledge_note': {
+        const title = String(args.title ?? '').trim();
+        if (!title) {
+          return toolTextResponse(tr('参数 title 不能为空', 'Parameter title cannot be empty'), true);
+        }
+        try {
+          const data = await service.createKnowledgeNote(
+            {
+              title,
+              content: args.content ?? '',
+              summary: args.summary ?? '',
+              category: args.category ?? 'note',
+              tags: Array.isArray(args.tags) ? args.tags : [],
+              project_key: args.project_key ?? '',
+              project_name: args.project_name ?? '',
+              source_session_id: args.source_session_id ?? '',
+              source_share_id: args.source_share_id ?? '',
+              visibility: args.visibility ?? 'enterprise',
+              is_pinned: Boolean(args.is_pinned)
+            },
+            { user: context?.user, scope }
+          );
           return toolTextResponse(data);
         } catch (err) {
           if (err?.statusCode && err.statusCode < 500) {

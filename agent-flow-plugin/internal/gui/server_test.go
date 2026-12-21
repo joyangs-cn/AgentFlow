@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"modelreporter/agent-flow/internal/assistant"
 	"modelreporter/agent-flow/internal/authcli"
 	"modelreporter/agent-flow/internal/autostart"
 	"modelreporter/agent-flow/internal/config"
@@ -3274,5 +3275,421 @@ func TestLanguageAPIOfflinePersistencePendingDetailAndAuthPreservation(t *testin
 	}
 	if _, pdBody2 := doReq(http.MethodGet, "/api/local/pending/detail?session_key=claude-code:sess-lang-1", nil); pdBody2["language"] != "" || pdBody2["resolved_language"] != "en" {
 		t.Fatalf("pending/detail after auto mismatch: %v", pdBody2)
+	}
+}
+
+func TestMCPHTTPHandlersAndReLoginSync(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, key := range []string{
+		"CLAUDE_CONFIG_DIR",
+		"CODEX_HOME",
+		"ANTIGRAVITY_CONFIG_DIR",
+		"GEMINI_CONFIG_DIR",
+		"CURSOR_CONFIG_DIR",
+		"WORKBUDDY_CONFIG_DIR",
+		"CODEBUDDY_CONFIG_DIR",
+	} {
+		t.Setenv(key, "")
+	}
+
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	for _, dir := range []string{
+		filepath.Join(userHome, ".claude", "projects"),
+		filepath.Join(userHome, ".codex", "sessions"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer remoteSrv.Close()
+
+	srv, ts := newTestServer(t, homeDir, userHome, &mockTray{})
+
+	doHTTP := func(method, path string, body any) (int, map[string]any, string) {
+		var bodyReader io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			bodyReader = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, bodyReader)
+		if err != nil {
+			t.Fatalf("NewRequest %s %s: %v", method, path, err)
+		}
+		req.Header.Set("X-Local-Token", "test-local-token-abc123")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		rawBytes, _ := io.ReadAll(resp.Body)
+		rawText := string(rawBytes)
+		var decoded map[string]any
+		_ = json.Unmarshal(rawBytes, &decoded)
+		return resp.StatusCode, decoded, rawText
+	}
+
+	// Unauthenticated MCP install must return HTTP 400.
+	code, _, _ := doHTTP(http.MethodPost, "/api/local/mcp/install", map[string]any{"targets": []string{"claude-code"}})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 before login, got %d", code)
+	}
+
+	// Save authenticated config.
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_secret_123",
+		Org:       "demo",
+		Employee:  model.Employee{ID: "emp-1", Name: "Tester"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// /api/local/status & /api/local/mcp/status include mcp_targets and never leak APIKey.
+	code, statusBody, statusRaw := doHTTP(http.MethodGet, "/api/local/status", nil)
+	if code != http.StatusOK || statusBody["mcp_targets"] == nil {
+		t.Fatalf("expected mcp_targets in /api/local/status: code=%d body=%v", code, statusBody)
+	}
+	if strings.Contains(statusRaw, "mr_pat_secret_123") {
+		t.Fatalf("/api/local/status leaked APIKey!")
+	}
+
+	code, mcpBody, mcpRaw := doHTTP(http.MethodGet, "/api/local/mcp/status", nil)
+	if code != http.StatusOK || mcpBody["has_token"] != true {
+		t.Fatalf("unexpected /api/local/mcp/status: code=%d body=%v", code, mcpBody)
+	}
+	if strings.Contains(mcpRaw, "mr_pat_secret_123") {
+		t.Fatalf("/api/local/mcp/status leaked APIKey!")
+	}
+
+	// Install MCP for claude-code with dismiss_prompt=true.
+	code, installBody, _ := doHTTP(http.MethodPost, "/api/local/mcp/install", map[string]any{
+		"targets":        []string{"claude-code"},
+		"dismiss_prompt": true,
+	})
+	if code != http.StatusOK || installBody["ok"] != true {
+		t.Fatalf("POST /api/local/mcp/install failed: code=%d body=%v", code, installBody)
+	}
+	claudeRaw, err := os.ReadFile(filepath.Join(userHome, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(claudeRaw), remoteSrv.URL+"/mcp") || !strings.Contains(string(claudeRaw), "Bearer mr_pat_secret_123") {
+		t.Fatalf("unexpected ~/.claude.json content:\n%s", string(claudeRaw))
+	}
+	pol, err := policy.LoadFrom(homeDir)
+	if err != nil || !pol.MCPPromptDismissed {
+		t.Fatalf("expected MCPPromptDismissed=true persisted, got pol=%+v err=%v", pol, err)
+	}
+
+	// PUT /api/local/policy toggles mcp_prompt_dismissed.
+	code, polBody, _ := doHTTP(http.MethodPut, "/api/local/policy", map[string]any{
+		"mcp_prompt_dismissed": false,
+	})
+	if code != http.StatusOK || polBody["ok"] != true {
+		t.Fatalf("PUT /api/local/policy failed: code=%d body=%v", code, polBody)
+	}
+	if pol2, _ := policy.LoadFrom(homeDir); pol2.MCPPromptDismissed {
+		t.Fatalf("expected mcp_prompt_dismissed=false after PUT, got %+v", pol2)
+	}
+
+	// completeAuthConfig with rotated token syncs installed ~/.claude.json and leaves unconfigured ~/.codex/config.toml untouched.
+	if _, err := srv.completeAuthConfig(authcli.Result{
+		Config: config.Config{
+			ServerURL: remoteSrv.URL,
+			APIKey:    "mr_pat_rotated_456",
+			Org:       "demo",
+			Employee:  model.Employee{ID: "emp-1", Name: "Tester"},
+		},
+	}); err != nil {
+		t.Fatalf("completeAuthConfig failed: %v", err)
+	}
+	claudeRotated, _ := os.ReadFile(filepath.Join(userHome, ".claude.json"))
+	if !strings.Contains(string(claudeRotated), "Bearer mr_pat_rotated_456") {
+		t.Fatalf("expected ~/.claude.json rotated to mr_pat_rotated_456, got:\n%s", string(claudeRotated))
+	}
+	if codexBytes, rErr := os.ReadFile(filepath.Join(userHome, ".codex", "config.toml")); rErr == nil && strings.Contains(string(codexBytes), "agentflow") {
+		t.Fatalf("expected unconfigured ~/.codex/config.toml to remain without agentflow MCP on re-login, got:\n%s", string(codexBytes))
+	}
+
+	// POST /api/local/mcp/test returns structured connectivity DTO keys.
+	code, testBody, _ := doHTTP(http.MethodPost, "/api/local/mcp/test", map[string]any{})
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/local/mcp/test failed: code=%d body=%v", code, testBody)
+	}
+	for _, key := range []string{"ok", "connected", "configured", "endpoint"} {
+		if _, ok := testBody[key]; !ok {
+			t.Fatalf("missing key %q in /api/local/mcp/test response: %v", key, testBody)
+		}
+	}
+
+	// POST /api/local/mcp/uninstall removes agentflow from ~/.claude.json.
+	code, unBody, _ := doHTTP(http.MethodPost, "/api/local/mcp/uninstall", map[string]any{
+		"targets": []string{"claude-code"},
+	})
+	if code != http.StatusOK || unBody["ok"] != true {
+		t.Fatalf("POST /api/local/mcp/uninstall failed: code=%d body=%v", code, unBody)
+	}
+	claudeAfterUn, _ := os.ReadFile(filepath.Join(userHome, ".claude.json"))
+	if strings.Contains(string(claudeAfterUn), "agentflow") {
+		t.Fatalf("expected agentflow removed from ~/.claude.json:\n%s", string(claudeAfterUn))
+	}
+}
+
+func TestRelayLaunchHandlersAndProjectResolution(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	projDir := filepath.Join(t.TempDir(), "ModelReporter")
+	wsDir := filepath.Join(t.TempDir(), "fallback-ws")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	pol := policy.Policy{
+		ProjectRules: []policy.ProjectRule{
+			{
+				Path:        projDir,
+				ProjectKey:  "org/modelreporter",
+				ProjectName: "ModelReporter",
+				Decision:    policy.DecisionAllow,
+			},
+		},
+	}
+	if err := policy.Save(homeDir, pol); err != nil {
+		t.Fatal(err)
+	}
+
+	// Policy rule match takes precedence over workspace path.
+	r1 := ResolveLocalProjectDir(pol, "org/modelreporter", "ModelReporter", wsDir)
+	if r1.Source != "policy_rule" || r1.Dir != projDir || !r1.Exists {
+		t.Fatalf("unexpected policy_rule resolution: %+v", r1)
+	}
+	// Workspace path fallback works when rule doesn't match.
+	r2 := ResolveLocalProjectDir(pol, "org/other", "Other", wsDir)
+	if r2.Source != "workspace_path" || r2.Dir != wsDir || !r2.Exists {
+		t.Fatalf("unexpected workspace_path resolution: %+v", r2)
+	}
+	// No match still returns candidate_dirs.
+	r3 := ResolveLocalProjectDir(pol, "org/missing", "Missing", filepath.Join(t.TempDir(), "nope"))
+	if r3.Source != "none" || r3.Exists || len(r3.CandidateDirs) != 1 || r3.CandidateDirs[0] != projDir {
+		t.Fatalf("unexpected none resolution: %+v", r3)
+	}
+
+	var ackHits atomic.Int32
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/ack") && r.Method == http.MethodPost {
+			ackHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/shares/") && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"share":{"id":"shr_demo","title":"Demo Relay","is_recipient":true,"mcp_prompt":"Use get_shared_session(share_id='shr_demo')"},"mcp_prompt":"Use get_shared_session(share_id='shr_demo')"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer remoteSrv.Close()
+
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_relay_test",
+		Org:       "demo",
+		Employee:  model.Employee{ID: "emp-1", Name: "Tester"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	origLaunch := relayLaunchFn
+	defer func() { relayLaunchFn = origLaunch }()
+	var gotReq assistant.RelayLaunchRequest
+	relayLaunchFn = func(_ context.Context, req assistant.RelayLaunchRequest) (assistant.RelayLaunchResult, error) {
+		gotReq = req
+		return assistant.RelayLaunchResult{
+			Agent:          req.Agent,
+			AgentName:      assistant.EngineDisplayName(req.Agent),
+			Mode:           "cli",
+			Launcher:       "MockTerminal",
+			ProjectDir:     req.ProjectDir,
+			PromptFile:     filepath.Join(homeDir, "relay-prompts", "mock.txt"),
+			PromptInjected: true,
+		}, nil
+	}
+
+	_, ts := newTestServer(t, homeDir, userHome, &mockTray{})
+	doHTTP := func(method, path string, body any) (int, map[string]any) {
+		var bodyReader io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			bodyReader = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Local-Token", "test-local-token-abc123")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// Options endpoint returns 5 targets and resolved project dir.
+	code, optBody := doHTTP(http.MethodPost, "/api/local/relay/launch/options", map[string]any{
+		"share_id":     "shr_demo",
+		"project_key":  "org/modelreporter",
+		"project_name": "ModelReporter",
+	})
+	if code != http.StatusOK || optBody["ok"] != true {
+		t.Fatalf("POST /api/local/relay/launch/options failed: code=%d body=%v", code, optBody)
+	}
+	targetsArr, _ := optBody["targets"].([]any)
+	if len(targetsArr) != 5 {
+		t.Fatalf("expected 5 targets, got %d", len(targetsArr))
+	}
+	projMap, _ := optBody["project"].(map[string]any)
+	if projMap["source"] != "policy_rule" || projMap["dir"] != projDir {
+		t.Fatalf("unexpected resolved project: %v", projMap)
+	}
+
+	// Unsupported agent returns 400.
+	code, _ = doHTTP(http.MethodPost, "/api/local/relay/launch", map[string]any{
+		"agent": "unsupported-ide",
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unsupported agent, got %d", code)
+	}
+
+	// Valid launch auto-fetches prompt when omitted and triggers ack_on_launch.
+	code, launchBody := doHTTP(http.MethodPost, "/api/local/relay/launch", map[string]any{
+		"share_id":      "shr_demo",
+		"agent":         "claude-code",
+		"mode":          "cli",
+		"project_dir":   projDir,
+		"ack_on_launch": true,
+	})
+	if code != http.StatusOK || launchBody["ok"] != true || launchBody["acked"] != true || launchBody["prompt_injected"] != true {
+		t.Fatalf("POST /api/local/relay/launch failed: code=%d body=%v", code, launchBody)
+	}
+	if gotReq.ProjectDir != projDir || !strings.Contains(gotReq.Prompt, "shr_demo") {
+		t.Fatalf("unexpected launch request passed to runner: %+v", gotReq)
+	}
+	if ackHits.Load() != 1 {
+		t.Fatalf("expected 1 remote ack hit, got %d", ackHits.Load())
+	}
+}
+
+func TestKnowledgeAndGlobalSearchProxy(t *testing.T) {
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/search" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"query":"fts5","search_engine":"fts5","knowledge":{"total":1,"items":[{"id":"kn_1","title":"FTS5 Guide","category":"sop","status":"active"}]},"events":{"total":1,"items":[{"event_uid":"e1","snippet":"fts5 hit"}]},"shares":{"total":0,"items":[]}}`))
+		case r.URL.Path == "/api/v1/knowledge" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"total":1,"search_engine":"fts5","items":[{"id":"kn_1","title":"FTS5 Guide","category":"sop","status":"active","can_manage":true}]}`))
+		case r.URL.Path == "/api/v1/knowledge" && r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"ok":true,"note":{"id":"kn_2","title":"New ADR","category":"decision","status":"active","can_manage":true}}`))
+		case r.URL.Path == "/api/v1/knowledge/kn_2" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"note":{"id":"kn_2","title":"New ADR","category":"decision","status":"active","can_manage":true}}`))
+		case r.URL.Path == "/api/v1/knowledge/kn_2" && r.Method == http.MethodPatch:
+			_, _ = w.Write([]byte(`{"ok":true,"note":{"id":"kn_2","title":"Updated ADR","category":"decision","status":"active","is_pinned":true,"can_manage":true}}`))
+		case r.URL.Path == "/api/v1/knowledge/kn_2" && r.Method == http.MethodDelete:
+			_, _ = w.Write([]byte(`{"ok":true,"id":"kn_2","archived":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer remoteSrv.Close()
+
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: remoteSrv.URL,
+		APIKey:    "mr_pat_kn_test",
+		Org:       "demo",
+		Employee:  model.Employee{ID: "emp-1", Name: "Tester"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, ts := newTestServer(t, homeDir, userHome, &mockTray{})
+	doHTTP := func(method, path string, body any) (int, map[string]any) {
+		var bodyReader io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			bodyReader = bytes.NewReader(b)
+		}
+		req, err := http.NewRequest(method, ts.URL+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Local-Token", "test-local-token-abc123")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	code, sBody := doHTTP(http.MethodGet, "/api/local/remote/search?q=fts5&types=knowledge,events", nil)
+	if code != http.StatusOK || sBody["search_engine"] != "fts5" {
+		t.Fatalf("GET /api/local/remote/search failed: code=%d body=%v", code, sBody)
+	}
+
+	code, lBody := doHTTP(http.MethodGet, "/api/local/remote/knowledge?q=fts5", nil)
+	if code != http.StatusOK || lBody["search_engine"] != "fts5" {
+		t.Fatalf("GET /api/local/remote/knowledge failed: code=%d body=%v", code, lBody)
+	}
+
+	code, cBody := doHTTP(http.MethodPost, "/api/local/remote/knowledge", map[string]any{
+		"title":    "New ADR",
+		"category": "decision",
+	})
+	if code != http.StatusCreated || cBody["ok"] != true {
+		t.Fatalf("POST /api/local/remote/knowledge failed: code=%d body=%v", code, cBody)
+	}
+
+	code, gBody := doHTTP(http.MethodGet, "/api/local/remote/knowledge/detail?id=kn_2", nil)
+	if code != http.StatusOK || gBody["ok"] != true {
+		t.Fatalf("GET /api/local/remote/knowledge/detail failed: code=%d body=%v", code, gBody)
+	}
+
+	code, pBody := doHTTP(http.MethodPatch, "/api/local/remote/knowledge/detail?id=kn_2", map[string]any{
+		"title":     "Updated ADR",
+		"is_pinned": true,
+	})
+	if code != http.StatusOK || pBody["ok"] != true {
+		t.Fatalf("PATCH /api/local/remote/knowledge/detail failed: code=%d body=%v", code, pBody)
+	}
+
+	code, dBody := doHTTP(http.MethodDelete, "/api/local/remote/knowledge/detail?id=kn_2", nil)
+	if code != http.StatusOK || dBody["ok"] != true {
+		t.Fatalf("DELETE /api/local/remote/knowledge/detail failed: code=%d body=%v", code, dBody)
 	}
 }

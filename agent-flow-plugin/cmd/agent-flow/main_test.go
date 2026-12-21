@@ -423,3 +423,89 @@ func TestCLIHelpAndLangFlagBilingual(t *testing.T) {
 		t.Fatalf("expected non-zero exit for invalid --lang fr, out=%q err=%q", out.String(), errBuf.String())
 	}
 }
+
+func TestCLIMCPSubcommand(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, key := range []string{
+		"CLAUDE_CONFIG_DIR",
+		"CODEX_HOME",
+		"ANTIGRAVITY_CONFIG_DIR",
+		"GEMINI_CONFIG_DIR",
+		"CURSOR_CONFIG_DIR",
+		"WORKBUDDY_CONFIG_DIR",
+		"CODEBUDDY_CONFIG_DIR",
+	} {
+		t.Setenv(key, "")
+	}
+
+	homeDir := t.TempDir()
+	userHome := t.TempDir()
+	for _, dir := range []string{
+		filepath.Join(userHome, ".claude", "projects"),
+		filepath.Join(userHome, ".codex", "sessions"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := config.Save(homeDir, config.Config{
+		ServerURL: "https://flow.example.com",
+		APIKey:    "mr_pat_cli_123",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := appDeps{
+		homeDir:  homeDir,
+		userHome: userHome,
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"mcp", "status"}, bytes.NewReader(nil), &out, &errBuf, deps); code != 0 {
+		t.Fatalf("mcp status failed: code=%d err=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "mcp[claude-code]: not_installed") || strings.Contains(out.String(), "mr_pat_cli_123") {
+		t.Fatalf("unexpected mcp status output:\n%s", out.String())
+	}
+
+	// Default install selects detected tools without failing on absent targets.
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mcp", "install"}, bytes.NewReader(nil), &out, &errBuf, deps); code != 0 {
+		t.Fatalf("mcp install failed: code=%d out=%s err=%s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "[installed] claude-code") || !strings.Contains(out.String(), "[installed] codex") {
+		t.Fatalf("unexpected mcp install output:\n%s", out.String())
+	}
+	claudeBytes, err := os.ReadFile(filepath.Join(userHome, ".claude.json"))
+	if err != nil || !strings.Contains(string(claudeBytes), "Bearer mr_pat_cli_123") {
+		t.Fatalf("unexpected ~/.claude.json after CLI install: err=%v body=%s", err, string(claudeBytes))
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mcp", "status", "--json"}, bytes.NewReader(nil), &out, &errBuf, deps); code != 0 {
+		t.Fatalf("mcp status --json failed: code=%d err=%s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), "mr_pat_cli_123") {
+		t.Fatalf("mcp status --json leaked token!\n%s", out.String())
+	}
+	var statusPayload struct {
+		OK       bool   `json:"ok"`
+		Endpoint string `json:"endpoint"`
+		HasToken bool   `json:"has_token"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &statusPayload); err != nil || !statusPayload.OK || !statusPayload.HasToken || statusPayload.Endpoint != "https://flow.example.com/mcp" {
+		t.Fatalf("unexpected mcp status --json payload: err=%v out=%s", err, out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"mcp", "uninstall", "--targets", "claude-code,codex"}, bytes.NewReader(nil), &out, &errBuf, deps); code != 0 {
+		t.Fatalf("mcp uninstall failed: code=%d err=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "[uninstalled] claude-code") || !strings.Contains(out.String(), "[uninstalled] codex") {
+		t.Fatalf("unexpected mcp uninstall output:\n%s", out.String())
+	}
+}

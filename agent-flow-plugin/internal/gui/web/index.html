@@ -188,7 +188,11 @@
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
           <span class="nav-label" data-i18n="nav.sessions">会话</span>
         </button>
-        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false" data-i18n-title="nav.overview.title" title="概览 (⌘3)" data-i18n-aria-label="nav.overview" aria-label="概览">
+        <button type="button" class="nav-item" data-tab="memory" role="tab" aria-selected="false" data-i18n-title="nav.memory.title" title="知识库 (⌘3)" data-i18n-aria-label="nav.memory" aria-label="知识库">
+          <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path></svg>
+          <span class="nav-label" data-i18n="nav.memory">知识库</span>
+        </button>
+        <button type="button" class="nav-item" data-tab="overview" role="tab" aria-selected="false" data-i18n-title="nav.overview.title" title="概览 (⌘4)" data-i18n-aria-label="nav.overview" aria-label="概览">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
           <span class="nav-label" data-i18n="nav.overview">概览</span>
           <span class="nav-badges">
@@ -685,6 +689,58 @@
       </section>
 
       <!-- Tab 5: Settings (Status Summary, Connections, Privacy Policy, Autostart & Version) -->
+      <!-- Tab: Team Memory & Global FTS5 Search -->
+      <section id="tab-memory" class="tab-panel is-hidden">
+        <div class="relay-header-bar">
+          <div class="subtab-bar relay-pill-tabs" role="tablist">
+            <button type="button" class="subtab-btn is-active" data-memory-subtab="knowledge" data-i18n="memory.sub.knowledge">团队知识库</button>
+            <button type="button" class="subtab-btn" data-memory-subtab="search" data-i18n="memory.sub.search">全局搜索 (FTS5)</button>
+          </div>
+          <div class="row-gap">
+            <span id="memory-engine-badge" class="badge badge-muted is-hidden">FTS5</span>
+            <button type="button" id="memory-new-btn" class="btn btn-primary btn-sm" data-i18n="memory.newBtn">+ 新建知识</button>
+          </div>
+        </div>
+
+        <div class="card memory-toolbar-card">
+          <div class="memory-filter-row">
+            <input type="search" id="memory-search-input" class="input" style="flex:1;min-width:220px;" data-i18n-placeholder="memory.searchPlaceholder" placeholder="搜索知识、会话摘要、报错信息、文件名或标签..." />
+            <select id="memory-category-filter" class="select">
+              <option value="" data-i18n="memory.cat.all">全部分类</option>
+              <option value="decision" data-i18n="memory.cat.decision">架构决策 (ADR)</option>
+              <option value="sop" data-i18n="memory.cat.sop">排查 SOP</option>
+              <option value="troubleshooting" data-i18n="memory.cat.troubleshooting">故障复盘</option>
+              <option value="pattern" data-i18n="memory.cat.pattern">最佳实践</option>
+              <option value="note" data-i18n="memory.cat.note">经验笔记</option>
+            </select>
+            <select id="memory-search-agent" class="select is-hidden">
+              <option value="" data-i18n="memory.agent.all">全部工具</option>
+              <option value="claude-code">Claude Code</option>
+              <option value="codex">Codex</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="cursor">Cursor</option>
+              <option value="workbuddy">WorkBuddy</option>
+            </select>
+            <select id="memory-search-days" class="select is-hidden">
+              <option value="7" data-i18n="memory.days.7">最近 7 天</option>
+              <option value="30" selected data-i18n="memory.days.30">最近 30 天</option>
+              <option value="90" data-i18n="memory.days.90">最近 90 天</option>
+              <option value="365" data-i18n="memory.days.365">最近 1 年</option>
+            </select>
+            <button type="button" id="memory-search-btn" class="btn btn-secondary btn-sm" data-i18n="memory.searchBtn">搜索</button>
+          </div>
+          <div id="memory-search-scopes" class="row-gap is-hidden" style="margin-top:8px;">
+            <span class="muted-meta" data-i18n="memory.scopeLabel">范围：</span>
+            <label class="memory-scope-chip"><input type="checkbox" data-memory-scope="knowledge" checked /> <span data-i18n="memory.scope.knowledge">团队知识</span></label>
+            <label class="memory-scope-chip"><input type="checkbox" data-memory-scope="events" checked /> <span data-i18n="memory.scope.events">会话记录</span></label>
+            <label class="memory-scope-chip"><input type="checkbox" data-memory-scope="shares" checked /> <span data-i18n="memory.scope.shares">协作接力</span></label>
+          </div>
+        </div>
+
+        <div id="memory-knowledge-view" class="memory-list section-gap"></div>
+        <div id="memory-search-view" class="memory-search-results section-gap is-hidden"></div>
+      </section>
+
       <section id="tab-settings" class="tab-panel is-hidden">
         <div class="overview-grid settings-summary-grid">
           <!-- Account & Server Card -->
@@ -769,12 +825,18 @@
               <p class="card-desc" data-i18n="settings.hooks.desc">先检测本地 AI 编程助手安装与配置位置，再开启连接（支持国际版目录与自定义配置路径，新开终端/IDE 会话后生效）</p>
             </div>
             <div class="row-gap">
+              <button type="button" id="set-test-mcp-btn" class="btn btn-secondary btn-sm" data-i18n="settings.mcp.testBtn">测试 MCP 连接</button>
+              <button type="button" id="set-install-all-mcp-btn" class="btn btn-primary btn-sm" data-i18n="settings.mcp.installAllBtn">一键配置 MCP</button>
               <button type="button" id="set-scan-agents-btn" class="btn btn-secondary btn-sm" data-i18n="settings.hooks.scanBtn">全盘扫描检测</button>
             </div>
           </div>
           <div id="set-new-agents-banner" class="info-banner set-new-agents-banner is-hidden">
             <span id="set-new-agents-text"></span>
             <button type="button" id="set-connect-new-agents-btn" class="btn btn-primary btn-xs" data-i18n="settings.hooks.connectAllBtn">一键全部连接</button>
+          </div>
+          <div id="set-mcp-banner" class="info-banner set-mcp-banner is-hidden">
+            <span id="set-mcp-banner-text"></span>
+            <button type="button" id="set-install-mcp-banner-btn" class="btn btn-primary btn-xs" data-i18n="settings.mcp.installBannerBtn">一键配置 MCP</button>
           </div>
           <div id="set-hooks-list" class="hooks-grid"></div>
         </div>
@@ -1235,6 +1297,123 @@
 
           <p class="ob-quiet-note" data-i18n="ob.quietNote">默认启用本地敏感词脱敏、自动同步与后台托盘驻留，随时可在「设置」调整或忽略单个项目。</p>
         </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- MCP Auto-Install Prompt Modal -->
+  <div id="mcp-prompt-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
+    <div class="mcp-prompt-modal" role="dialog" aria-modal="true" aria-labelledby="mcp-prompt-title">
+      <div class="mcp-prompt-head">
+        <div>
+          <span class="badge badge-primary" data-i18n="mcpPrompt.badge">发现本地 AI 工具</span>
+          <h2 id="mcp-prompt-title" class="mcp-prompt-title" data-i18n="mcpPrompt.title">一键配置 AgentFlow MCP</h2>
+        </div>
+        <button type="button" id="mcp-prompt-close-btn" class="btn btn-ghost btn-xs mcp-prompt-close" aria-label="Close">&times;</button>
+      </div>
+      <p class="mcp-prompt-desc" data-i18n="mcpPrompt.subtitle">检测到以下本地 AI 编程助手尚未配置或需要更新 AgentFlow MCP，勾选后即可自动写入，让助手直接检索团队会话与共享记忆。</p>
+      <div id="mcp-prompt-list" class="mcp-prompt-list"></div>
+      <p class="mcp-prompt-note" data-i18n="mcpPrompt.note">写入前会自动生成 .bak 备份并采用 0600 权限保存；新开终端或重启对应 IDE 后生效。</p>
+      <div class="mcp-prompt-actions">
+        <button type="button" id="mcp-prompt-later-btn" class="btn btn-ghost btn-sm" data-i18n="mcpPrompt.laterBtn">暂不配置</button>
+        <button type="button" id="mcp-prompt-install-btn" class="btn btn-primary btn-sm" data-i18n="mcpPrompt.installBtn">一键安装选中项</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Relay One-Click Launch Modal -->
+  <div id="relay-launch-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
+    <div class="mcp-prompt-modal relay-launch-modal" role="dialog" aria-modal="true" aria-labelledby="relay-launch-title">
+      <div class="mcp-prompt-head">
+        <div>
+          <span class="badge badge-primary" data-i18n="relayLaunch.badge">一键续跑</span>
+          <h2 id="relay-launch-title" class="mcp-prompt-title" data-i18n="relayLaunch.title">用目标 AI 工具继续此接力</h2>
+        </div>
+        <button type="button" id="relay-launch-close-btn" class="btn btn-ghost btn-xs mcp-prompt-close" aria-label="Close">&times;</button>
+      </div>
+      <div id="relay-launch-summary" class="relay-launch-summary"></div>
+      <div class="relay-launch-section">
+        <label class="field-label" for="relay-launch-dir-input" data-i18n="relayLaunch.dirLabel">本地项目目录</label>
+        <div class="relay-launch-dir-row">
+          <input type="text" id="relay-launch-dir-input" class="input" data-i18n-placeholder="relayLaunch.dirPlaceholder" placeholder="留空则在工具默认目录打开" />
+          <button type="button" id="relay-launch-browse-btn" class="btn btn-secondary btn-sm" data-i18n="relayLaunch.browseBtn">浏览目录</button>
+        </div>
+        <div id="relay-launch-dir-hint" class="muted-meta"></div>
+        <div id="relay-launch-dir-candidates" class="relay-launch-chips is-hidden"></div>
+      </div>
+      <div class="relay-launch-section">
+        <div class="field-label" data-i18n="relayLaunch.agentLabel">选择目标 AI 工具</div>
+        <div id="relay-launch-targets" class="relay-launch-targets"></div>
+      </div>
+      <label id="relay-launch-ack-wrap" class="relay-launch-ack-row is-hidden">
+        <input type="checkbox" id="relay-launch-ack-checkbox" checked />
+        <span data-i18n="relayLaunch.ackCheckbox">启动时自动确认接收该条接力</span>
+      </label>
+      <p class="mcp-prompt-note" data-i18n="relayLaunch.note">接力提示词会自动复制到剪贴板并保存到本地临时文件（0600 权限）；支持直接传入参数的 CLI 将自动注入提示词。</p>
+      <div class="mcp-prompt-actions">
+        <button type="button" id="relay-launch-copy-btn" class="btn btn-ghost btn-sm" data-i18n="relayLaunch.copyOnlyBtn">仅复制提示词</button>
+        <button type="button" id="relay-launch-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="common.cancel">取消</button>
+        <button type="button" id="relay-launch-confirm-btn" class="btn btn-primary btn-sm" data-i18n="relayLaunch.launchBtn">立即打开并续跑</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Knowledge Note Create/Edit Modal -->
+  <div id="knowledge-modal-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
+    <div class="mcp-prompt-modal relay-launch-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-modal-title">
+      <div class="mcp-prompt-head">
+        <div>
+          <span class="badge badge-primary" data-i18n="memory.modal.badge">Team Memory</span>
+          <h2 id="knowledge-modal-title" class="mcp-prompt-title" data-i18n="memory.modal.createTitle">沉淀团队知识</h2>
+        </div>
+        <button type="button" id="knowledge-modal-close-btn" class="btn btn-ghost btn-xs mcp-prompt-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="memory-form-grid">
+        <div class="memory-form-row">
+          <div style="flex:2;">
+            <label class="field-label" for="kn-title-input" data-i18n="memory.form.title">标题 *</label>
+            <input type="text" id="kn-title-input" class="input" data-i18n-placeholder="memory.form.titlePlaceholder" placeholder="例如：SQLite FTS5 中文检索方案" />
+          </div>
+          <div style="flex:1;min-width:140px;">
+            <label class="field-label" for="kn-category-select" data-i18n="memory.form.category">分类</label>
+            <select id="kn-category-select" class="select" style="width:100%;">
+              <option value="decision" data-i18n="memory.cat.decision">架构决策 (ADR)</option>
+              <option value="sop" data-i18n="memory.cat.sop">排查 SOP</option>
+              <option value="troubleshooting" data-i18n="memory.cat.troubleshooting">故障复盘</option>
+              <option value="pattern" data-i18n="memory.cat.pattern">最佳实践</option>
+              <option value="note" selected data-i18n="memory.cat.note">经验笔记</option>
+            </select>
+          </div>
+        </div>
+        <div class="memory-form-row">
+          <div style="flex:1;">
+            <label class="field-label" for="kn-project-input" data-i18n="memory.form.project">关联项目</label>
+            <input type="text" id="kn-project-input" class="input" placeholder="ModelReporter" />
+          </div>
+          <div style="flex:1;">
+            <label class="field-label" for="kn-tags-input" data-i18n="memory.form.tags">标签（逗号分隔）</label>
+            <input type="text" id="kn-tags-input" class="input" placeholder="sqlite, mcp, auth" />
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="kn-summary-input" data-i18n="memory.form.summary">一句话摘要</label>
+          <input type="text" id="kn-summary-input" class="input" data-i18n-placeholder="memory.form.summaryPlaceholder" placeholder="留空将自动从正文提取摘要" />
+        </div>
+        <div>
+          <label class="field-label" for="kn-content-input" data-i18n="memory.form.content">正文内容（支持 Markdown）</label>
+          <textarea id="kn-content-input" class="textarea" rows="6" data-i18n-placeholder="memory.form.contentPlaceholder" placeholder="记录背景、核心决策、排查步骤或关键结论..."></textarea>
+        </div>
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+          <label class="relay-launch-ack-row">
+            <input type="checkbox" id="kn-pinned-checkbox" />
+            <span data-i18n="memory.form.pin">置顶到团队知识库顶部</span>
+          </label>
+          <span id="kn-source-hint" class="muted-meta"></span>
+        </div>
+      </div>
+      <div class="mcp-prompt-actions">
+        <button type="button" id="knowledge-modal-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="common.cancel">取消</button>
+        <button type="button" id="knowledge-modal-save-btn" class="btn btn-primary btn-sm" data-i18n="memory.form.saveBtn">保存到知识库</button>
       </div>
     </div>
   </div>

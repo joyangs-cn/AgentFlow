@@ -746,6 +746,11 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/remote/shares/auto-artifacts/abort", s.handleRemoteShareAutoArtifactsAbort)
 	mux.HandleFunc("/api/local/relay/analyze-artifacts", s.handleRelayAnalyzeArtifacts)
 	mux.HandleFunc("/api/local/relay/analyze-artifacts/abort", s.handleRelayAnalyzeArtifactsAbort)
+	mux.HandleFunc("/api/local/relay/launch/options", s.handleRelayLaunchOptions)
+	mux.HandleFunc("/api/local/relay/launch", s.handleRelayLaunch)
+	mux.HandleFunc("/api/local/remote/search", s.handleRemoteGlobalSearch)
+	mux.HandleFunc("/api/local/remote/knowledge", s.handleRemoteKnowledge)
+	mux.HandleFunc("/api/local/remote/knowledge/detail", s.handleRemoteKnowledgeDetail)
 	mux.HandleFunc("/api/local/remote/share-links", s.handleRemoteShareLinks)
 	mux.HandleFunc("/api/local/remote/share-links/artifacts", s.handleRemoteShareLinkArtifacts)
 	mux.HandleFunc("/api/local/remote/share-links/artifacts/from-path", s.handleRemoteShareLinkArtifactFromPath)
@@ -757,6 +762,10 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/local/auth/logout", s.handleAuthLogout)
 	mux.HandleFunc("/api/local/hooks/install", s.handleHooksInstall)
 	mux.HandleFunc("/api/local/hooks/uninstall", s.handleHooksUninstall)
+	mux.HandleFunc("/api/local/mcp/status", s.handleMCPStatus)
+	mux.HandleFunc("/api/local/mcp/install", s.handleMCPInstall)
+	mux.HandleFunc("/api/local/mcp/uninstall", s.handleMCPUninstall)
+	mux.HandleFunc("/api/local/mcp/test", s.handleMCPTest)
 	mux.HandleFunc("/api/local/agents/detect", s.handleAgentsDetect)
 	mux.HandleFunc("/api/local/agents/config", s.handleAgentsConfig)
 	mux.HandleFunc("/api/local/agents/pick-path", s.handleAgentsPickPath)
@@ -1085,6 +1094,30 @@ func doctorItemsToDTOs(items []installer.DoctorItem) []hookTargetDTO {
 	return out
 }
 
+func (s *Server) mcpOptions(targets []installer.Target, cfg config.Config, pol policy.Policy) installer.MCPOptions {
+	return installer.MCPOptions{
+		HomeDir:         s.userHome,
+		Targets:         targets,
+		Endpoint:        installer.BuildMCPEndpoint(cfg.ServerURL),
+		APIKey:          strings.TrimSpace(cfg.APIKey),
+		Overrides:       policyOverridesToInstaller(pol),
+		EnableDiscovery: shouldEnableSystemDiscovery(s.userHome),
+	}
+}
+
+func (s *Server) mcpStatusDTOs(cfg config.Config, pol policy.Policy) []installer.MCPStatusItem {
+	items, err := installer.MCPStatus(s.mcpOptions(installer.AllTargets(), cfg, pol))
+	if err != nil {
+		return []installer.MCPStatusItem{}
+	}
+	for i := range items {
+		if pol.IsAgentDisabled(string(items[i].Target)) {
+			items[i].AgentDisabled = true
+		}
+	}
+	return items
+}
+
 func (s *Server) doctorDTOs() []hookTargetDTO {
 	items, err := installer.Doctor(s.installerOptions(installer.AllTargets()))
 	if err != nil {
@@ -1211,6 +1244,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"pending_count":           len(pending),
 		"policy":                  pol,
 		"hook_targets":            s.doctorDTOs(),
+		"mcp_targets":             s.mcpStatusDTOs(cfg, pol),
 		"autostart":               autostart.IsEnabled(s.userHome),
 		"os":                      runtime.GOOS,
 		"language":                rawCfg.Language,
@@ -1313,6 +1347,9 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.OnboardingCompleted {
 			cur.OnboardingCompleted = true
+		}
+		if _, hasMCPDismiss := rawMap["mcp_prompt_dismissed"]; hasMCPDismiss {
+			cur.MCPPromptDismissed = req.MCPPromptDismissed
 		}
 		if req.PausedUntil != "" {
 			cur.PausedUntil = req.PausedUntil
@@ -3016,6 +3053,9 @@ func (s *Server) completeAuthConfig(res authcli.Result) ([]string, error) {
 		if changed {
 			_ = policy.Save(s.homeDir, pol)
 		}
+		_, _ = installer.SyncInstalledMCP(s.mcpOptions(installer.AllTargets(), res.Config, pol))
+	} else {
+		_, _ = installer.SyncInstalledMCP(s.mcpOptions(installer.AllTargets(), res.Config, policy.Policy{}))
 	}
 	connectedAgents := s.autoConnectDetectedAgents()
 	s.Broadcast("auth_login_done", map[string]any{
@@ -3576,6 +3616,144 @@ func (s *Server) handleHooksUninstall(w http.ResponseWriter, r *http.Request) {
 		"ok":           true,
 		"results":      dtos,
 		"hook_targets": s.doctorDTOs(),
+	})
+}
+
+func (s *Server) handleMCPStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	cfg, _ := config.LoadFrom(s.homeDir)
+	pol, _ := policy.LoadFrom(s.homeDir)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"endpoint":    installer.BuildMCPEndpoint(cfg.ServerURL),
+		"has_token":   strings.TrimSpace(cfg.APIKey) != "",
+		"mcp_targets": s.mcpStatusDTOs(cfg, pol),
+	})
+}
+
+func (s *Server) handleMCPInstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Targets       []string `json:"targets"`
+		Force         bool     `json:"force"`
+		DismissPrompt bool     `json:"dismiss_prompt"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	cfg, _ := config.LoadFrom(s.homeDir)
+	if strings.TrimSpace(cfg.ServerURL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
+		writeError(w, http.StatusBadRequest, i18n.Pick("请先登录 AgentFlow 团队账号后再配置 MCP", "Please sign in to your AgentFlow account before configuring MCP."))
+		return
+	}
+
+	pol, _ := policy.LoadFrom(s.homeDir)
+	var targets []installer.Target
+	if len(body.Targets) > 0 {
+		parsed, err := installer.ParseTargets(strings.Join(body.Targets, ","))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		targets = parsed
+	} else if body.Force {
+		targets = installer.AllTargets()
+	} else {
+		for _, item := range s.mcpStatusDTOs(cfg, pol) {
+			if item.Detected && !pol.IsAgentDisabled(string(item.Target)) {
+				targets = append(targets, item.Target)
+			}
+		}
+	}
+
+	results := []installer.MCPActionResult{}
+	if len(targets) > 0 {
+		opts := s.mcpOptions(targets, cfg, pol)
+		opts.RequireDetected = !body.Force
+		var err error
+		results, err = installer.InstallMCP(opts)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, installer.ErrTargetNotDetected) || (len(results) > 0 && results[len(results)-1].Status == "not_detected") {
+				status = http.StatusBadRequest
+			}
+			writeError(w, status, err.Error())
+			return
+		}
+	}
+
+	if body.DismissPrompt && !pol.MCPPromptDismissed {
+		pol.MCPPromptDismissed = true
+		_ = policy.Save(s.homeDir, pol)
+	}
+	s.notifyStateChanged()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"results":     results,
+		"mcp_targets": s.mcpStatusDTOs(cfg, pol),
+	})
+}
+
+func (s *Server) handleMCPUninstall(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		Targets []string `json:"targets"`
+	}
+	if err := decodeJSONBody(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	rawTargets := "all"
+	if len(body.Targets) > 0 {
+		rawTargets = strings.Join(body.Targets, ",")
+	}
+	targets, err := installer.ParseTargets(rawTargets)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	cfg, _ := config.LoadFrom(s.homeDir)
+	pol, _ := policy.LoadFrom(s.homeDir)
+	results, err := installer.UninstallMCP(s.mcpOptions(targets, cfg, pol))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.notifyStateChanged()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":          true,
+		"results":     results,
+		"mcp_targets": s.mcpStatusDTOs(cfg, pol),
+	})
+}
+
+func (s *Server) handleMCPTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	cfg, _ := config.LoadFrom(s.homeDir)
+	res := assistant.TestMCPConnection(r.Context(), assistant.BuildMCPConfig(cfg))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         res.Connected,
+		"connected":  res.Connected,
+		"configured": res.Configured,
+		"endpoint":   res.Endpoint,
+		"tools":      res.Tools,
+		"tool_count": res.ToolCount,
+		"error":      res.Error,
 	})
 }
 
@@ -4675,6 +4853,190 @@ func ExecuteDoctorCommand(args []string, stdout, stderr io.Writer, deps CLIDeps)
 			mark = "OK"
 		}
 		fmt.Fprintf(stdout, "hook[%s]: %s (%s) %s\n", item.Target, mark, item.ConfigPath, item.Detail)
+	}
+	return 0
+}
+
+func buildCLIMCPOptions(userHome string, targets []installer.Target, cfg config.Config, pol policy.Policy) installer.MCPOptions {
+	return installer.MCPOptions{
+		HomeDir:         userHome,
+		Targets:         targets,
+		Endpoint:        installer.BuildMCPEndpoint(cfg.ServerURL),
+		APIKey:          strings.TrimSpace(cfg.APIKey),
+		Overrides:       policyOverridesToInstaller(pol),
+		EnableDiscovery: shouldEnableSystemDiscovery(userHome),
+	}
+}
+
+// ExecuteMCPCommand runs the `mcp` subcommand (`status` default, `install`, or `uninstall`).
+func ExecuteMCPCommand(args []string, stdout, stderr io.Writer, deps CLIDeps) int {
+	sub := "status"
+	subArgs := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = strings.ToLower(strings.TrimSpace(args[0]))
+		subArgs = args[1:]
+	}
+
+	switch sub {
+	case "status":
+		return executeMCPStatus(subArgs, stdout, stderr, deps)
+	case "install":
+		return executeMCPInstall(subArgs, stdout, stderr, deps)
+	case "uninstall":
+		return executeMCPUninstall(subArgs, stdout, stderr, deps)
+	default:
+		fmt.Fprintf(stderr, i18n.Pick("未知的 mcp 子命令 %q，可选: status|install|uninstall\n", "unknown mcp subcommand %q (expected: status|install|uninstall)\n"), sub)
+		return 1
+	}
+}
+
+func executeMCPStatus(args []string, stdout, stderr io.Writer, deps CLIDeps) int {
+	fs := flag.NewFlagSet("mcp status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetsFlag := fs.String("targets", "all", "comma-separated targets or 'all'")
+	jsonFlag := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	targets, err := installer.ParseTargets(*targetsFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("无效的工具目标: %v\n", "invalid targets: %v\n"), err)
+		return 1
+	}
+	homeDir, err := resolveCLIUserHome(deps.UserHome)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("解析用户主目录失败: %v\n", "resolve home dir failed: %v\n"), err)
+		return 1
+	}
+
+	cfg, _ := config.LoadFrom(deps.HomeDir)
+	pol, _ := policy.LoadFrom(deps.HomeDir)
+	items, err := installer.MCPStatus(buildCLIMCPOptions(homeDir, targets, cfg, pol))
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("检查 MCP 状态失败: %v\n", "mcp status failed: %v\n"), err)
+		return 1
+	}
+	for i := range items {
+		if pol.IsAgentDisabled(string(items[i].Target)) {
+			items[i].AgentDisabled = true
+		}
+	}
+	if *jsonFlag {
+		payload := map[string]any{
+			"ok":          true,
+			"endpoint":    installer.BuildMCPEndpoint(cfg.ServerURL),
+			"has_token":   strings.TrimSpace(cfg.APIKey) != "",
+			"mcp_targets": items,
+		}
+		raw, mErr := json.MarshalIndent(payload, "", "  ")
+		if mErr != nil {
+			fmt.Fprintf(stderr, "marshal json: %v\n", mErr)
+			return 1
+		}
+		fmt.Fprintln(stdout, string(raw))
+		return 0
+	}
+	for _, item := range items {
+		fmt.Fprintf(stdout, "mcp[%s]: %s (%s) %s\n", item.Target, item.Status, item.ConfigPath, item.Detail)
+	}
+	return 0
+}
+
+func executeMCPInstall(args []string, stdout, stderr io.Writer, deps CLIDeps) int {
+	fs := flag.NewFlagSet("mcp install", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetsFlag := fs.String("targets", "all", "comma-separated targets or 'all'")
+	dryRun := fs.Bool("dry-run", false, "preview changes without writing files")
+	force := fs.Bool("force", false, "install even if target is not detected or API key is empty")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	parsedTargets, err := installer.ParseTargets(*targetsFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("无效的工具目标: %v\n", "invalid targets: %v\n"), err)
+		return 1
+	}
+	homeDir, err := resolveCLIUserHome(deps.UserHome)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("解析用户主目录失败: %v\n", "resolve home dir failed: %v\n"), err)
+		return 1
+	}
+
+	cfg, _ := config.LoadFrom(deps.HomeDir)
+	if strings.TrimSpace(cfg.ServerURL) == "" {
+		fmt.Fprintln(stderr, i18n.Pick("未配置 AgentFlow 服务端地址，请先执行 agent-flow login 或 init", "server_url is not configured; run agent-flow login or init first"))
+		return 1
+	}
+	if strings.TrimSpace(cfg.APIKey) == "" && !*force {
+		fmt.Fprintln(stderr, i18n.Pick("当前尚未登录获取访问令牌，请先执行 agent-flow login（或传 --force 跳过令牌校验）", "missing API token; run agent-flow login first (or pass --force)"))
+		return 1
+	}
+
+	pol, _ := policy.LoadFrom(deps.HomeDir)
+	targets := parsedTargets
+	if strings.EqualFold(strings.TrimSpace(*targetsFlag), "all") && !*force {
+		statuses, sErr := installer.MCPStatus(buildCLIMCPOptions(homeDir, parsedTargets, cfg, pol))
+		if sErr != nil {
+			fmt.Fprintf(stderr, i18n.Pick("检测 AI 工具失败: %v\n", "detect mcp targets failed: %v\n"), sErr)
+			return 1
+		}
+		var detected []installer.Target
+		for _, item := range statuses {
+			if item.Detected && !pol.IsAgentDisabled(string(item.Target)) {
+				detected = append(detected, item.Target)
+			}
+		}
+		if len(detected) == 0 {
+			fmt.Fprintln(stdout, i18n.Pick("未检测到已安装的 AI 工具；可传入 --targets <tool> --force 强制写入", "no detected AI tools found; pass --targets <tool> --force to force install"))
+			return 0
+		}
+		targets = detected
+	}
+
+	opts := buildCLIMCPOptions(homeDir, targets, cfg, pol)
+	opts.DryRun = *dryRun
+	opts.RequireDetected = !*force
+	results, err := installer.InstallMCP(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("配置 MCP 失败: %v\n", "mcp install failed: %v\n"), err)
+		return 1
+	}
+	for _, r := range results {
+		fmt.Fprintf(stdout, "[%s] %s (%s) %s\n", r.Status, r.Target, r.ConfigPath, r.Message)
+	}
+	return 0
+}
+
+func executeMCPUninstall(args []string, stdout, stderr io.Writer, deps CLIDeps) int {
+	fs := flag.NewFlagSet("mcp uninstall", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetsFlag := fs.String("targets", "all", "comma-separated targets or 'all'")
+	dryRun := fs.Bool("dry-run", false, "preview changes without writing files")
+	if err := fs.Parse(args); err != nil {
+		return 1
+	}
+	targets, err := installer.ParseTargets(*targetsFlag)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("无效的工具目标: %v\n", "invalid targets: %v\n"), err)
+		return 1
+	}
+	homeDir, err := resolveCLIUserHome(deps.UserHome)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("解析用户主目录失败: %v\n", "resolve home dir failed: %v\n"), err)
+		return 1
+	}
+
+	cfg, _ := config.LoadFrom(deps.HomeDir)
+	pol, _ := policy.LoadFrom(deps.HomeDir)
+	opts := buildCLIMCPOptions(homeDir, targets, cfg, pol)
+	opts.DryRun = *dryRun
+	results, err := installer.UninstallMCP(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, i18n.Pick("移除 MCP 失败: %v\n", "mcp uninstall failed: %v\n"), err)
+		return 1
+	}
+	for _, r := range results {
+		fmt.Fprintf(stdout, "[%s] %s (%s) %s\n", r.Status, r.Target, r.ConfigPath, r.Message)
 	}
 	return 0
 }
