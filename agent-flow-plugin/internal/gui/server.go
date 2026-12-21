@@ -660,6 +660,8 @@ func (s *Server) hasNativeNotifyClient() bool {
 	return false
 }
 
+var notifyDesktopFn = assistant.NotifyDesktop
+
 func (s *Server) sendDesktopNotification(title, subtitle, body, tab string, extra map[string]string) {
 	if pol, err := policy.LoadFrom(s.homeDir); err == nil && !pol.NotificationsEnabled {
 		return
@@ -679,7 +681,7 @@ func (s *Server) sendDesktopNotification(title, subtitle, body, tab string, extr
 	if s.hasNativeNotifyClient() {
 		return
 	}
-	assistant.NotifyDesktop(title, subtitle, body)
+	notifyDesktopFn(title, subtitle, body)
 }
 
 // SyncTrayState refreshes the tray controller tooltip/menu state from disk.

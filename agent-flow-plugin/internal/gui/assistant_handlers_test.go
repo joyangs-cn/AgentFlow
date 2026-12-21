@@ -22,6 +22,11 @@ import (
 	"modelreporter/agent-flow/internal/queue"
 )
 
+func TestMain(m *testing.M) {
+	notifyDesktopFn = func(_, _, _ string) {}
+	os.Exit(m.Run())
+}
+
 func doLocalRequest(t *testing.T, ts *httptest.Server, method, path string, body any) *http.Response {
 	t.Helper()
 	var reader io.Reader
