@@ -2,6 +2,34 @@ import { getCurrentLang } from './i18n.js';
 
 export const RELEASE_NOTES = [
   {
+    version: '0.3.0',
+    date: '2026-12-21',
+    tag: 'v0.3.0',
+    summary: '新增一键自动配置 MCP、接力链 DAG/时间线可视化与目标 Agent 一键续跑、SQLite FTS5 全局检索与团队知识库（Team Memory）',
+    summary_en:
+      'Added automatic one-click MCP setup, Relay Chain DAG/Timeline visualization with one-click Agent resume, and SQLite FTS5 global search + Team Memory',
+    highlights: [
+      {
+        type: 'feat',
+        text: '一键自动配置 MCP：桌面端登录后自动扫描 5 大本地 AI 工具（Claude Code / Codex / Antigravity / Cursor / WorkBuddy）并弹窗引导配置，支持设置页一键同步/移除/测通、重登录令牌自动刷新及 agent-flow mcp CLI 子命令',
+        text_en:
+          'Auto MCP Setup: detects local AI coding tools on launch/post-login with a one-click install modal, Settings sync/uninstall/test controls, automatic token refresh on re-login, and `agent-flow mcp` CLI'
+      },
+      {
+        type: 'feat',
+        text: '接力链 DAG / 时间线可视化与一键续跑：服务端补齐真实树深度、并行分支、流转耗时与吸收摘要；桌面端支持图谱/时间线原地切换及点击跳转，并支持携带项目目录与接力提示词一键打开目标 Agent 续跑',
+        text_en:
+          'Relay Chain DAG/Timeline & One-Click Resume: enriched relay_chain metadata (tree depth, branches, elapsed time, absorption notes) with interactive DAG/Timeline toggle and one-click target Agent launcher'
+      },
+      {
+        type: 'feat',
+        text: 'SQLite FTS5 全局检索与团队知识沉淀（Team Memory）：新增 trigram 全文检索（含短词 LIKE 降级）与知识库 CRUD，支持多租户/部门隔离、接力一键沉淀，并新增 global_search / search_team_knowledge / save_knowledge_note 3 个 MCP 工具（共 16 个）',
+        text_en:
+          'SQLite FTS5 Global Search & Team Memory: added trigram FTS5 indexing with LIKE fallback, Team Memory CRUD with tenant/dept isolation, relay-to-knowledge distillation, and 3 new MCP tools (16 total)'
+      }
+    ]
+  },
+  {
     version: '0.2.32',
     date: '2026-12-16',
     tag: 'v0.2.32',
@@ -633,7 +661,7 @@ export function getReleaseNotesPayload(latestVersion, lang = getCurrentLang()) {
       : []
   }));
   return {
-    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.2.32',
+    latest_version: normalizeReleaseVersion(latestVersion) || RELEASE_NOTES[0]?.version || '0.3.0',
     releases
   };
 }

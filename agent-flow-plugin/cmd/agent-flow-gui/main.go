@@ -15,7 +15,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.2.32"
+var Version = "0.3.0"
 
 func main() {
 	rawCfg, _ := config.LoadFileFrom("")
@@ -61,6 +61,8 @@ func main() {
 			os.Exit(gui.ExecuteUninstallCommand(cleanArgs[1:], os.Stdout, os.Stderr, deps))
 		case "doctor":
 			os.Exit(gui.ExecuteDoctorCommand(cleanArgs[1:], os.Stdout, os.Stderr, deps))
+		case "mcp":
+			os.Exit(gui.ExecuteMCPCommand(cleanArgs[1:], os.Stdout, os.Stderr, deps))
 		case "version", "--version", "-v":
 			fmt.Printf("agent-flow-gui %s\n", Version)
 			return
@@ -72,11 +74,12 @@ func main() {
   --lang auto|zh-CN|en   设置命令行与界面语言（默认自动检测系统环境）
 
 命令:
-  gui            [--port 0] [--headless] [--silent] [--open] [--tab overview|sync|remote|privacy|settings]
+  gui            [--port 0] [--headless] [--silent] [--open] [--tab relay|sessions|memory|overview|assistant|settings]
   prompt-session --session-key <agent:session_id>
   install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
   uninstall      [--targets all|...] [--dry-run]
   doctor         [--targets all|...]
+  mcp            [status|install|uninstall] [--targets all|...] [--dry-run] [--force]
   hook           --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]
   flush          [--once]
   version`,
@@ -86,11 +89,12 @@ Global options:
   --lang auto|zh-CN|en   Set UI/CLI language (default: auto-detect OS/env)
 
 Commands:
-  gui            [--port 0] [--headless] [--silent] [--open] [--tab overview|sync|remote|privacy|settings]
+  gui            [--port 0] [--headless] [--silent] [--open] [--tab relay|sessions|memory|overview|assistant|settings]
   prompt-session --session-key <agent:session_id>
   install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
   uninstall      [--targets all|...] [--dry-run]
   doctor         [--targets all|...]
+  mcp            [status|install|uninstall] [--targets all|...] [--dry-run] [--force]
   hook           --agent <claude-code|codex|antigravity|workbuddy|cursor> [--event <name>]
   flush          [--once]
   version`,

@@ -108,7 +108,7 @@ func TestDetectAndLaunchRelayTarget(t *testing.T) {
 		t.Fatalf("expected error for unsupported target agent")
 	}
 
-	// Missing project directory fails.
+	// Missing project directory fails when CreateDir=false.
 	if _, err := LaunchRelayTarget(context.Background(), RelayLaunchRequest{
 		Agent:      EngineClaude,
 		ProjectDir: filepath.Join(fakeProj, "does-not-exist"),
@@ -118,7 +118,16 @@ func TestDetectAndLaunchRelayTarget(t *testing.T) {
 		t.Fatalf("expected error for non-existent project directory")
 	}
 
-	// Mock terminal launcher and verify prompt file creation (0600).
+	// Empty project directory fails (must enter target folder first).
+	if _, err := LaunchRelayTarget(context.Background(), RelayLaunchRequest{
+		Agent:    EngineClaude,
+		UserHome: fakeHome,
+		HomeDir:  t.TempDir(),
+	}); err == nil {
+		t.Fatalf("expected error when project directory is empty")
+	}
+
+	// Mock terminal launcher and verify prompt file creation (0600) + CreateDir + WriteHandoffFile.
 	origTerm := relayOpenTerminalFn
 	defer func() { relayOpenTerminalFn = origTerm }()
 	var gotScript string
@@ -127,19 +136,28 @@ func TestDetectAndLaunchRelayTarget(t *testing.T) {
 		return "MockTerminal", nil
 	}
 
+	newProjDir := filepath.Join(fakeProj, "new-relay-project")
 	homeDir := t.TempDir()
 	res, err := LaunchRelayTarget(context.Background(), RelayLaunchRequest{
-		Agent:      EngineClaude,
-		Mode:       "cli",
-		ProjectDir: fakeProj,
-		Prompt:     "Please call get_shared_session(share_id='shr_123')",
-		ShareID:    "shr_123",
-		Title:      "Checkout Relay",
-		UserHome:   fakeHome,
-		HomeDir:    homeDir,
+		Agent:            EngineClaude,
+		Mode:             "cli",
+		ProjectDir:       newProjDir,
+		CreateDir:        true,
+		WriteHandoffFile: true,
+		Prompt:           "Please call get_shared_session(share_id='shr_123')",
+		ShareID:          "shr_123",
+		Title:            "Checkout Relay",
+		UserHome:         fakeHome,
+		HomeDir:          homeDir,
 	})
 	if err != nil {
 		t.Fatalf("LaunchRelayTarget failed: %v", err)
+	}
+	if !res.DirCreated || res.HandoffFile == "" {
+		t.Fatalf("expected DirCreated=true and HandoffFile set, got %+v", res)
+	}
+	if _, sErr := os.Stat(res.HandoffFile); sErr != nil {
+		t.Fatalf("expected handoff file created at %s: %v", res.HandoffFile, sErr)
 	}
 	if res.Agent != EngineClaude || res.Mode != "cli" || res.Launcher != "MockTerminal" || res.PromptFile == "" || gotScript == "" {
 		t.Fatalf("unexpected launch result: %+v (script=%s)", res, gotScript)
@@ -156,5 +174,35 @@ func TestDetectAndLaunchRelayTarget(t *testing.T) {
 	rawPrompt, err := os.ReadFile(res.PromptFile)
 	if err != nil || !strings.Contains(string(rawPrompt), "shr_123") {
 		t.Fatalf("unexpected prompt file content: err=%v body=%s", err, string(rawPrompt))
+	}
+
+	// Verify DetectedAppPath is honored in IDE mode and forward-slash ~/ path expands on all OSes.
+	customIDE := filepath.Join(fakeProj, "CustomCursor.app")
+	if err := os.MkdirAll(customIDE, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origIDE := relayOpenIDEFn
+	defer func() { relayOpenIDEFn = origIDE }()
+	var gotIDEPath, gotIDEDir string
+	relayOpenIDEFn = func(_ context.Context, _ EngineID, idePath, projectDir string) (string, error) {
+		gotIDEPath = idePath
+		gotIDEDir = projectDir
+		return "CustomCursor", nil
+	}
+	ideRes, err := LaunchRelayTarget(context.Background(), RelayLaunchRequest{
+		Agent:           EngineCursor,
+		Mode:            "ide",
+		ProjectDir:      "~/tilde-relay-proj",
+		CreateDir:       true,
+		DetectedAppPath: customIDE,
+		UserHome:        fakeHome,
+		HomeDir:         homeDir,
+	})
+	if err != nil {
+		t.Fatalf("LaunchRelayTarget IDE mode failed: %v", err)
+	}
+	wantDir := filepath.Join(fakeHome, "tilde-relay-proj")
+	if gotIDEPath != customIDE || gotIDEDir != wantDir || ideRes.ProjectDir != wantDir || !ideRes.DirCreated {
+		t.Fatalf("unexpected IDE launch: idePath=%q (want %q), dir=%q (want %q), res=%+v", gotIDEPath, customIDE, gotIDEDir, wantDir, ideRes)
 	}
 }

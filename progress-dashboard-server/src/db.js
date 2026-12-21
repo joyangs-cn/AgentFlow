@@ -3106,7 +3106,7 @@ export function openDatabase(dbPath, options = {}) {
           .get(...ftsParams);
         rows = db
           .prepare(
-            `SELECT events.*, snippet(events_fts, -1, '', '', '…', 24) AS fts_snippet
+            `SELECT events.*, snippet(events_fts, -1, '', '', '…', 64) AS fts_snippet
              FROM events_fts
              JOIN events ON events.event_uid = events_fts.event_uid
              WHERE ${ftsWhere}
@@ -3146,12 +3146,31 @@ export function openDatabase(dbPath, options = {}) {
       events: rows.map((r) => {
         const ev = deserializeEventRow(r);
         ev.project_name = resolveAlias(ev.project_key, r.enterprise_id, ev.project_name);
+        const rawSnippet = String(r.fts_snippet || '').trim();
+        const firstNeedle = qRaw.split(/\s+/).find(Boolean) || '';
         ev.snippet =
-          String(r.fts_snippet || '').trim() ||
-          buildPlainSnippet([ev.work_summary, ev.prompt, ev.response_summary, (ev.files_touched || []).join(' ')], qRaw);
+          rawSnippet && (!firstNeedle || rawSnippet.toLowerCase().includes(firstNeedle.toLowerCase()))
+            ? rawSnippet
+            : buildPlainSnippet([ev.work_summary, ev.prompt, ev.response_summary, (ev.files_touched || []).join(' ')], qRaw);
         return ev;
       })
     };
+  }
+
+  function normalizeKnowledgeVisibility(raw, { hasDepartment = false, hasShare = false, hasAuthor = false } = {}) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (v === 'private') return hasAuthor ? 'private' : 'enterprise';
+    if (v === 'share') return hasShare ? 'share' : (hasAuthor ? 'private' : 'enterprise');
+    if (v === 'department') return hasDepartment ? 'department' : (hasAuthor ? 'private' : 'enterprise');
+    if (v === 'enterprise') return 'enterprise';
+    if (hasShare) return 'share';
+    return 'enterprise';
+  }
+
+  function serializeKnowledgeVisibility(raw) {
+    const v = String(raw || '').trim().toLowerCase();
+    if (v === 'private' || v === 'share' || v === 'department') return v;
+    return 'enterprise';
   }
 
   function serializeKnowledgeRow(row) {
@@ -3179,7 +3198,7 @@ export function openDatabase(dbPath, options = {}) {
       author_user_id: row.author_user_id ? Number(row.author_user_id) : null,
       author_name: row.author_name || '',
       author_department: row.author_department || '',
-      visibility: row.visibility === 'department' ? 'department' : 'enterprise',
+      visibility: serializeKnowledgeVisibility(row.visibility),
       is_pinned: Boolean(row.is_pinned),
       status: row.status === 'archived' ? 'archived' : 'active',
       created_at: row.created_at,
@@ -3191,26 +3210,69 @@ export function openDatabase(dbPath, options = {}) {
     };
   }
 
-  function canAccessKnowledgeNote(row, user, scope) {
+  function getReadableKnowledgeDeptIds(entId, user, scope = null) {
+    if (!user?.department_id) return [];
+    const ids = new Set(getUserAncestorDepartmentIds(entId, user.department_id));
+    if (normalizeRole(user.role) === 'dept_admin') {
+      const managed =
+        Array.isArray(scope?.departmentIds) && scope.departmentIds.length > 0
+          ? scope.departmentIds
+          : getDepartmentSubtreeIds(entId, user.department_id);
+      for (const did of managed) {
+        if (did) ids.add(String(did));
+      }
+    }
+    return Array.from(ids).filter(Boolean);
+  }
+
+  function canAccessKnowledgeNote(row, user, scope, shareAuthCache = null) {
     if (!row) return false;
-    const role = user?.role || (scope?.type === 'super_admin' ? 'super_admin' : 'employee');
+    const role = user?.role || (scope?.role === 'super_admin' ? 'super_admin' : 'employee');
     if (role === 'super_admin') return true;
     const entId = user?.enterprise_id || scope?.enterpriseId || 'ent-default';
     if (row.enterprise_id !== entId) return false;
     if (role === 'org_admin') return true;
-    if (row.visibility !== 'department') return true;
     if (user?.id && row.author_user_id && Number(row.author_user_id) === Number(user.id)) return true;
-    if (user?.department_id && row.department_id && row.department_id === user.department_id) return true;
-    return false;
+
+    const vis = serializeKnowledgeVisibility(row.visibility);
+    if (vis === 'private') return false;
+    if (vis === 'department') {
+      return Boolean(
+        row.department_id && getReadableKnowledgeDeptIds(entId, user, scope).includes(row.department_id)
+      );
+    }
+    if (vis === 'share') {
+      const sid = String(row.source_share_id || '').trim();
+      if (!sid) return false;
+      if (shareAuthCache && shareAuthCache.has(sid)) {
+        return shareAuthCache.get(sid);
+      }
+      const shRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(sid);
+      let allowed = false;
+      if (shRow && shRow.status === 'active') {
+        const shTargets = db.prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?').all(sid);
+        allowed = isUserAuthorizedForShare(shRow, user, shTargets).allowed;
+      }
+      if (shareAuthCache) shareAuthCache.set(sid, allowed);
+      return allowed;
+    }
+    return true;
   }
 
-  function canManageKnowledgeNote(row, user) {
+  function canManageKnowledgeNote(row, user, scope = null) {
     if (!row || !user) return false;
-    if (user.role === 'super_admin') return true;
+    const role = normalizeRole(user.role);
+    if (role === 'super_admin') return true;
     if (row.enterprise_id !== user.enterprise_id) return false;
-    if (user.role === 'org_admin') return true;
+    if (role === 'org_admin') return true;
     if (user.id && row.author_user_id && Number(row.author_user_id) === Number(user.id)) return true;
-    if (user.role === 'dept_admin' && user.department_id && row.department_id === user.department_id) return true;
+    if (role === 'dept_admin' && user.department_id && row.department_id) {
+      const managed =
+        Array.isArray(scope?.departmentIds) && scope.departmentIds.length > 0
+          ? scope.departmentIds
+          : getDepartmentSubtreeIds(user.enterprise_id, user.department_id);
+      return managed.includes(row.department_id);
+    }
     return false;
   }
 
@@ -3227,7 +3289,7 @@ export function openDatabase(dbPath, options = {}) {
   } = {}) {
     const safeLimit = clampInt(limit, 50, 1, 200);
     const safeOffset = Math.max(0, Number.parseInt(String(offset || 0), 10) || 0);
-    const role = user?.role || (scope?.type === 'super_admin' ? 'super_admin' : 'employee');
+    const role = user?.role || (scope?.role === 'super_admin' ? 'super_admin' : 'employee');
     const entId = user?.enterprise_id || scope?.enterpriseId || 'ent-default';
 
     const conditions = [];
@@ -3237,17 +3299,48 @@ export function openDatabase(dbPath, options = {}) {
       conditions.push('knowledge_notes.enterprise_id = ?');
       params.push(entId);
       if (role !== 'org_admin') {
-        if (user?.department_id) {
-          conditions.push(
-            "(knowledge_notes.visibility != 'department' OR knowledge_notes.department_id = ? OR knowledge_notes.author_user_id = ?)"
-          );
-          params.push(user.department_id, Number(user.id || -1));
-        } else {
-          conditions.push(
-            "(knowledge_notes.visibility != 'department' OR knowledge_notes.author_user_id = ?)"
-          );
-          params.push(Number(user?.id || -1));
+        const viewerId = Number(user?.id || -1);
+        const readableDepts = getReadableKnowledgeDeptIds(entId, user, scope);
+        const ancestorDepts = getUserAncestorDepartmentIds(entId, user?.department_id);
+        const visParts = [
+          "knowledge_notes.visibility = 'enterprise'",
+          'knowledge_notes.author_user_id = ?'
+        ];
+        const visParams = [viewerId];
+
+        if (readableDepts.length > 0) {
+          const deptPh = readableDepts.map(() => '?').join(', ');
+          visParts.push(`(knowledge_notes.visibility = 'department' AND knowledge_notes.department_id IN (${deptPh}))`);
+          visParams.push(...readableDepts);
         }
+
+        const shareTargetChecks = ['(st.target_type = \'user\' AND st.target_id = ?)'];
+        const shareParams = [entId, viewerId, String(viewerId)];
+        if (ancestorDepts.length > 0) {
+          const ancPh = ancestorDepts.map(() => '?').join(', ');
+          shareTargetChecks.push(`(st.target_type = 'department' AND st.target_id IN (${ancPh}))`);
+          shareParams.push(...ancestorDepts);
+        }
+        visParts.push(
+          `(knowledge_notes.visibility = 'share' AND EXISTS (
+            SELECT 1 FROM session_shares sh
+            WHERE sh.id = knowledge_notes.source_share_id
+              AND sh.enterprise_id = ?
+              AND sh.status = 'active'
+              AND (
+                sh.shared_by_user_id = ?
+                OR EXISTS (
+                  SELECT 1 FROM session_share_targets st
+                  WHERE st.share_id = sh.id
+                    AND (${shareTargetChecks.join(' OR ')})
+                )
+              )
+          ))`
+        );
+        visParams.push(...shareParams);
+
+        conditions.push(`(${visParts.join(' OR ')})`);
+        params.push(...visParams);
       }
     } else if (scope?.enterpriseId) {
       conditions.push('knowledge_notes.enterprise_id = ?');
@@ -3282,20 +3375,26 @@ export function openDatabase(dbPath, options = {}) {
     const qRaw = String(q || '').trim();
     const ftsQuery = qRaw && ftsCaps.knowledgeFts ? buildFts5TrigramQuery(qRaw) : null;
     let searchEngine = 'like';
-    let countRow;
     let rows;
+    let total = 0;
 
     if (ftsQuery) {
       try {
         searchEngine = 'fts5';
         const ftsWhere = ['knowledge_notes_fts MATCH ?', ...conditions].join(' AND ');
         const ftsParams = [ftsQuery, ...params];
-        countRow = db
-          .prepare(`SELECT COUNT(*) AS total FROM knowledge_notes_fts JOIN knowledge_notes ON knowledge_notes.id = knowledge_notes_fts.id WHERE ${ftsWhere}`)
+        const countRow = db
+          .prepare(
+            `SELECT COUNT(*) AS cnt
+             FROM knowledge_notes_fts
+             JOIN knowledge_notes ON knowledge_notes.id = knowledge_notes_fts.id
+             WHERE ${ftsWhere}`
+          )
           .get(...ftsParams);
+        total = Number(countRow?.cnt || 0);
         rows = db
           .prepare(
-            `SELECT knowledge_notes.*, snippet(knowledge_notes_fts, -1, '', '', '…', 24) AS fts_snippet
+            `SELECT knowledge_notes.*, snippet(knowledge_notes_fts, -1, '', '', '…', 64) AS fts_snippet
              FROM knowledge_notes_fts
              JOIN knowledge_notes ON knowledge_notes.id = knowledge_notes_fts.id
              WHERE ${ftsWhere}
@@ -3305,6 +3404,7 @@ export function openDatabase(dbPath, options = {}) {
           .all(...ftsParams, safeLimit, safeOffset);
       } catch {
         searchEngine = 'like';
+        rows = null;
       }
     }
 
@@ -3320,9 +3420,10 @@ export function openDatabase(dbPath, options = {}) {
         likeParams.push(pat, pat, pat, pat, pat);
       }
       const whereSql = likeConds.length ? likeConds.join(' AND ') : '1=1';
-      countRow = db
-        .prepare(`SELECT COUNT(*) AS total FROM knowledge_notes WHERE ${whereSql}`)
+      const countRow = db
+        .prepare(`SELECT COUNT(*) AS cnt FROM knowledge_notes WHERE ${whereSql}`)
         .get(...likeParams);
+      total = Number(countRow?.cnt || 0);
       rows = db
         .prepare(
           `SELECT * FROM knowledge_notes WHERE ${whereSql} ORDER BY knowledge_notes.is_pinned DESC, knowledge_notes.updated_at DESC LIMIT ? OFFSET ?`
@@ -3331,14 +3432,17 @@ export function openDatabase(dbPath, options = {}) {
     }
 
     return {
-      total: Number(countRow?.total || 0),
+      total,
       search_engine: searchEngine,
       items: rows.map((r) => {
         const dto = serializeKnowledgeRow(r);
+        const rawSnippet = String(r.fts_snippet || '').trim();
+        const firstNeedle = qRaw.split(/\s+/).find(Boolean) || '';
         dto.snippet =
-          String(r.fts_snippet || '').trim() ||
-          buildPlainSnippet([dto.summary, dto.content, dto.tags.join(' ')], qRaw);
-        dto.can_manage = user ? canManageKnowledgeNote(r, user) : false;
+          rawSnippet && (!firstNeedle || rawSnippet.toLowerCase().includes(firstNeedle.toLowerCase()))
+            ? rawSnippet
+            : buildPlainSnippet([dto.summary, dto.content, dto.tags.join(' ')], qRaw);
+        dto.can_manage = user ? canManageKnowledgeNote(r, user, scope) : false;
         return dto;
       })
     };
@@ -3357,7 +3461,7 @@ export function openDatabase(dbPath, options = {}) {
       throw createHttpError(tr('无权查看该团队知识', 'Not allowed to view this knowledge note'), 403);
     }
     const dto = serializeKnowledgeRow(row);
-    dto.can_manage = user ? canManageKnowledgeNote(row, user) : false;
+    dto.can_manage = user ? canManageKnowledgeNote(row, user, scope) : false;
     return dto;
   }
 
@@ -3371,33 +3475,46 @@ export function openDatabase(dbPath, options = {}) {
     let title = String(input.title || '').trim();
     let summary = String(input.summary || '').trim();
     let content = String(input.content || '').trim();
+    let loadedFromShare = false;
 
     if (sourceShareId) {
       const shRow = db.prepare('SELECT * FROM session_shares WHERE id = ? LIMIT 1').get(sourceShareId);
-      if (shRow) {
-        const shTargets = db.prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?').all(sourceShareId);
-        const authz = isUserAuthorizedForShare(shRow, user, shTargets);
-        if (!authz.allowed) {
-          throw createHttpError(tr('无权引用该会话分享', 'Not allowed to reference this shared session'), 403);
-        }
-        if (!title) title = shRow.title || '';
-        if (!projectKey) projectKey = shRow.project_key || '';
-        if (!projectName) projectName = shRow.project_name || shRow.project_key || '';
-        if (!sourceSessionId) sourceSessionId = shRow.session_id || '';
-        if (!content && shRow.handoff_note) content = shRow.handoff_note;
-        if (!sourceAgentType) {
-          const agents = resolveShareAgentTypes(shRow);
-          sourceAgentType = agents[0] || '';
-        }
+      if (!shRow || shRow.enterprise_id !== entId) {
+        throw createHttpError(
+          tr(`未找到关联的会话分享: ${sourceShareId}`, `Referenced shared session not found: ${sourceShareId}`),
+          404
+        );
+      }
+      if (shRow.status !== 'active') {
+        throw createHttpError(
+          tr('该会话分享已被撤销，无法关联沉淀', 'Cannot reference a revoked shared session'),
+          400
+        );
+      }
+      const shTargets = db.prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?').all(sourceShareId);
+      const authz = isUserAuthorizedForShare(shRow, user, shTargets);
+      if (!authz.allowed) {
+        throw createHttpError(tr('无权引用该会话分享', 'Not allowed to reference this shared session'), 403);
+      }
+      loadedFromShare = true;
+      if (!title) title = shRow.title || '';
+      if (!projectKey) projectKey = shRow.project_key || '';
+      if (!projectName) projectName = shRow.project_name || shRow.project_key || '';
+      if (!sourceSessionId) sourceSessionId = shRow.session_id || '';
+      if (!content && shRow.handoff_note) content = shRow.handoff_note;
+      if (!sourceAgentType) {
+        const agents = resolveShareAgentTypes(shRow);
+        sourceAgentType = agents[0] || '';
       }
     }
 
-    if (sourceSessionId && (!projectKey || !sourceAgentType)) {
+    if (sourceSessionId && !loadedFromShare && (!projectKey || !sourceAgentType)) {
+      const sc = scope ? buildScopeClause(scope) : { sql: 'enterprise_id = ?', params: [entId] };
       const evRow = db
         .prepare(
-          'SELECT project_key, project_name, agent_type FROM events WHERE enterprise_id = ? AND session_id = ? ORDER BY timestamp DESC LIMIT 1'
+          `SELECT project_key, project_name, agent_type FROM events WHERE (${sc.sql}) AND session_id = ? ORDER BY timestamp DESC LIMIT 1`
         )
-        .get(entId, sourceSessionId);
+        .get(...sc.params, sourceSessionId);
       if (evRow) {
         if (!projectKey) projectKey = evRow.project_key || '';
         if (!projectName) projectName = evRow.project_name || evRow.project_key || '';
@@ -3416,7 +3533,11 @@ export function openDatabase(dbPath, options = {}) {
     const id = `kn_${crypto.randomBytes(8).toString('hex')}`;
     const category = normalizeKnowledgeCategory(input.category);
     const tags = parseKnowledgeTags(input.tags);
-    const visibility = input.visibility === 'department' && user?.department_id ? 'department' : 'enterprise';
+    const visibility = normalizeKnowledgeVisibility(input.visibility, {
+      hasDepartment: Boolean(user?.department_id),
+      hasShare: Boolean(sourceShareId),
+      hasAuthor: Boolean(user?.id)
+    });
     const isPinned = input.is_pinned ? 1 : 0;
 
     db.prepare(
@@ -3454,13 +3575,13 @@ export function openDatabase(dbPath, options = {}) {
     return dto;
   }
 
-  function updateKnowledgeNote(id, patch = {}, { user = null } = {}) {
+  function updateKnowledgeNote(id, patch = {}, { user = null, scope = null } = {}) {
     const cleanId = String(id || '').trim();
     const row = db.prepare('SELECT * FROM knowledge_notes WHERE id = ? LIMIT 1').get(cleanId);
     if (!row) {
       throw createHttpError(tr(`未找到团队知识: ${cleanId}`, `Knowledge note not found: ${cleanId}`), 404);
     }
-    if (!canManageKnowledgeNote(row, user)) {
+    if (!canManageKnowledgeNote(row, user, scope)) {
       throw createHttpError(tr('无权修改该团队知识', 'Not allowed to update this knowledge note'), 403);
     }
 
@@ -3477,9 +3598,11 @@ export function openDatabase(dbPath, options = {}) {
       patch.project_name !== undefined ? String(patch.project_name || '').trim() : row.project_name;
     const nextVisibility =
       patch.visibility !== undefined
-        ? patch.visibility === 'department' && (row.department_id || user?.department_id)
-          ? 'department'
-          : 'enterprise'
+        ? normalizeKnowledgeVisibility(patch.visibility, {
+            hasDepartment: Boolean(row.department_id || user?.department_id),
+            hasShare: Boolean(row.source_share_id),
+            hasAuthor: Boolean(row.author_user_id || user?.id)
+          })
         : row.visibility;
     const nextPinned = patch.is_pinned !== undefined ? (patch.is_pinned ? 1 : 0) : row.is_pinned;
     const nextStatus =
@@ -3512,13 +3635,13 @@ export function openDatabase(dbPath, options = {}) {
     return dto;
   }
 
-  function deleteKnowledgeNote(id, { user = null, hard = false } = {}) {
+  function deleteKnowledgeNote(id, { user = null, scope = null, hard = false } = {}) {
     const cleanId = String(id || '').trim();
     const row = db.prepare('SELECT * FROM knowledge_notes WHERE id = ? LIMIT 1').get(cleanId);
     if (!row) {
       throw createHttpError(tr(`未找到团队知识: ${cleanId}`, `Knowledge note not found: ${cleanId}`), 404);
     }
-    if (!canManageKnowledgeNote(row, user)) {
+    if (!canManageKnowledgeNote(row, user, scope)) {
       throw createHttpError(tr('无权删除该团队知识', 'Not allowed to delete this knowledge note'), 403);
     }
     if (hard) {
@@ -3587,25 +3710,20 @@ export function openDatabase(dbPath, options = {}) {
     let sharesItems = [];
     let sharesTotal = 0;
     if (includeShares && user) {
-      const box = listSharedSessions({ user, box: 'all', limit: 100 });
-      const allShares = Array.isArray(box.shares) ? box.shares : [];
-      const qLow = qRaw.toLowerCase();
-      const projLow = String(project || '').trim().toLowerCase();
-      const filtered = allShares.filter((sh) => {
-        if (projLow) {
-          const pk = String(sh.project_key || '').toLowerCase();
-          const pn = String(sh.project_name || '').toLowerCase();
-          if (!pk.includes(projLow) && !pn.includes(projLow)) return false;
-        }
-        if (agent && !(sh.agent_types || []).includes(agent)) return false;
-        if (!qLow) return true;
-        const hay = [sh.title, sh.handoff_note, sh.project_name, sh.project_key, sh.shared_by_name]
-          .join(' ')
-          .toLowerCase();
-        return hay.includes(qLow);
-      });
-      sharesTotal = filtered.length;
-      sharesItems = filtered.slice(0, safeLimit).map((sh) => ({
+      const box = listSharedSessions(
+        {
+          box: 'all',
+          project,
+          q: qRaw,
+          agent,
+          limit: safeLimit,
+          enterpriseId: user.role === 'super_admin' ? (scope?.enterpriseId || '') : (user.enterprise_id || '')
+        },
+        { user }
+      );
+      const matchedShares = Array.isArray(box.shares) ? box.shares : [];
+      sharesTotal = Number(box.total || 0);
+      sharesItems = matchedShares.map((sh) => ({
         ...sh,
         snippet: buildPlainSnippet([sh.handoff_note, sh.title, sh.project_name], qRaw)
       }));
@@ -5418,6 +5536,49 @@ export function openDatabase(dbPath, options = {}) {
     return ancestors;
   }
 
+  function getDepartmentSubtreeIds(enterpriseId, rootDeptId) {
+    const startId = String(rootDeptId || '').trim();
+    const entId = String(enterpriseId || '').trim();
+    if (!startId || !entId) {
+      return [];
+    }
+    const rows = db
+      .prepare('SELECT id, parent_id FROM departments WHERE enterprise_id = ?')
+      .all(entId);
+    const childrenByParent = new Map();
+    for (const r of rows) {
+      const pid = r.parent_id || '';
+      if (!pid) continue;
+      if (!childrenByParent.has(pid)) childrenByParent.set(pid, []);
+      childrenByParent.get(pid).push(r.id);
+    }
+    const out = [];
+    const seen = new Set();
+    const queue = [startId];
+    while (queue.length > 0) {
+      const cur = queue.shift();
+      if (!cur || seen.has(cur)) continue;
+      seen.add(cur);
+      out.push(cur);
+      const children = childrenByParent.get(cur) || [];
+      for (const ch of children) {
+        if (!seen.has(ch)) queue.push(ch);
+      }
+    }
+    return out;
+  }
+
+  function collectAncestorShareIds(startShareId, rowMap) {
+    const ancestors = new Set();
+    let cur = String(startShareId || '').trim();
+    while (cur && !ancestors.has(cur)) {
+      ancestors.add(cur);
+      const r = rowMap.get(cur);
+      cur = r?.parent_share_id ? String(r.parent_share_id).trim() : '';
+    }
+    return ancestors;
+  }
+
   function collectSessionEventRows({ enterpriseId = '', sessionId, scope = null } = {}) {
     const cleanSessionId = String(sessionId || '').trim();
     if (!cleanSessionId) {
@@ -6091,9 +6252,13 @@ export function openDatabase(dbPath, options = {}) {
         relayChain.forEach((step, idx) => {
           const stepLabel = getShareStageLabel(step.stage, 'en');
           const marker = step.is_current ? ' **[Current]**' : '';
-          lines.push(
-            `${idx + 1}. **${stepLabel}** · ${step.shared_by_name || 'Colleague'}: ${step.title}${marker}${step.handoff_note ? ` — ${step.handoff_note}` : ''}`
-          );
+          if (step.is_restricted) {
+            lines.push(`${idx + 1}. **${stepLabel}** · Restricted branch`);
+          } else {
+            lines.push(
+              `${idx + 1}. **${stepLabel}** · ${step.shared_by_name || 'Colleague'}: ${step.title}${marker}${step.handoff_note ? ` — ${step.handoff_note}` : ''}`
+            );
+          }
         });
         lines.push('');
       }
@@ -6183,9 +6348,13 @@ export function openDatabase(dbPath, options = {}) {
       relayChain.forEach((step, idx) => {
         const stepLabel = SHARE_STAGES[step.stage]?.label || step.stage;
         const marker = step.is_current ? ' **[当前]**' : '';
-        lines.push(
-          `${idx + 1}. **${stepLabel}** · ${step.shared_by_name || '同事'}：${step.title}${marker}${step.handoff_note ? ` — ${step.handoff_note}` : ''}`
-        );
+        if (step.is_restricted) {
+          lines.push(`${idx + 1}. **${stepLabel}** · 受限分支节点`);
+        } else {
+          lines.push(
+            `${idx + 1}. **${stepLabel}** · ${step.shared_by_name || '同事'}：${step.title}${marker}${step.handoff_note ? ` — ${step.handoff_note}` : ''}`
+          );
+        }
       });
       lines.push('');
     }
@@ -6356,9 +6525,38 @@ export function openDatabase(dbPath, options = {}) {
 
     const artifactsByShare = new Map();
     const chainArtifactListByRoot = new Map();
-    const chainArtifactsByRoot = new Map();
+    const chainTreeById = new Map();
+    const chainTargetsByShare = new Map();
+    const chainRowAuthCache = new Map();
     if (rootIds.length > 0) {
       const rootPh = rootIds.map(() => '?').join(', ');
+      const chainMetaRows = db
+        .prepare(
+          `
+        SELECT id, parent_share_id, root_share_id, enterprise_id, shared_by_user_id, status
+        FROM session_shares
+        WHERE status = 'active' AND (root_share_id IN (${rootPh}) OR id IN (${idPlaceholders}))
+      `
+        )
+        .all(...rootIds, ...shareIds);
+      const chainIds = [];
+      for (const cm of chainMetaRows) {
+        chainTreeById.set(cm.id, cm);
+        chainIds.push(cm.id);
+      }
+      if (chainIds.length > 0) {
+        const chPh = chainIds.map(() => '?').join(', ');
+        const chTargetRows = db
+          .prepare(
+            `SELECT share_id, target_type, target_id FROM session_share_targets WHERE share_id IN (${chPh})`
+          )
+          .all(...chainIds);
+        for (const tr of chTargetRows) {
+          if (!chainTargetsByShare.has(tr.share_id)) chainTargetsByShare.set(tr.share_id, []);
+          chainTargetsByShare.get(tr.share_id).push(tr);
+        }
+      }
+
       const artRows = db
         .prepare(
           `
@@ -6371,7 +6569,11 @@ export function openDatabase(dbPath, options = {}) {
         .all(...rootIds, ...shareIds);
       const entByShareId = new Map(shareRows.map((sr) => [sr.id, { entId: sr.enterprise_id, owner: sr.shared_by_user_id }]));
       for (const ar of artRows) {
-        const ownerInfo = entByShareId.get(ar.share_id) || { entId: ar.enterprise_id, owner: null };
+        const chainInfo = chainTreeById.get(ar.share_id);
+        const ownerInfo = entByShareId.get(ar.share_id) || {
+          entId: chainInfo?.enterprise_id || ar.enterprise_id,
+          owner: chainInfo?.shared_by_user_id ?? null
+        };
         const hydrated = hydrateArtifactRow(ar, {
           user,
           parentOwnerUserId: ownerInfo.owner,
@@ -6387,7 +6589,6 @@ export function openDatabase(dbPath, options = {}) {
         }
         const rk = ar.root_share_id || ar.share_id;
         if (rk) {
-          chainArtifactsByRoot.set(rk, (chainArtifactsByRoot.get(rk) || 0) + 1);
           if (!chainArtifactListByRoot.has(rk)) chainArtifactListByRoot.set(rk, []);
           chainArtifactListByRoot.get(rk).push(hydrated);
         }
@@ -6440,6 +6641,21 @@ export function openDatabase(dbPath, options = {}) {
         (role === 'org_admin' && user?.enterprise_id === row.enterprise_id) ||
         authz.isSharer;
       const shareArts = artifactsByShare.get(row.id) || [];
+      const ancestorIds = collectAncestorShareIds(row.id, chainTreeById);
+      const rootArts = (chainArtifactListByRoot.get(rootId) || []).filter((ar) => {
+        if (!ar.share_id || ar.share_id === row.id || ancestorIds.has(ar.share_id)) {
+          return true;
+        }
+        if (chainRowAuthCache.has(ar.share_id)) {
+          return chainRowAuthCache.get(ar.share_id);
+        }
+        const cm = chainTreeById.get(ar.share_id);
+        const allowed = cm
+          ? isUserAuthorizedForShare(cm, user, chainTargetsByShare.get(ar.share_id) || []).allowed
+          : false;
+        chainRowAuthCache.set(ar.share_id, allowed);
+        return allowed;
+      });
       const receiptStatus = myReceipt?.status || '';
       let myStatus = 'pending';
       if (receiptStatus === 'ignored') {
@@ -6488,11 +6704,11 @@ export function openDatabase(dbPath, options = {}) {
         is_recipient: authz.isRecipient,
         can_manage: canManage,
         artifact_count: shareArts.length,
-        chain_artifact_count: chainArtifactsByRoot.get(rootId) || shareArts.length,
+        chain_artifact_count: rootArts.length,
         artifacts: shareArts,
         mcp_prompt: buildMcpHandoffPrompt(row, {
           artifacts: shareArts,
-          chainArtifacts: chainArtifactListByRoot.get(rootId) || shareArts
+          chainArtifacts: rootArts
         }),
         session_stats: {
           total_events: Number(stat.total_events || 0),
@@ -6936,6 +7152,7 @@ export function openDatabase(dbPath, options = {}) {
       box = 'received',
       stage = '',
       project = '',
+      agent = '',
       q = '',
       unacknowledged_only = false,
       include_revoked = false,
@@ -7015,6 +7232,13 @@ export function openDatabase(dbPath, options = {}) {
         (item) =>
           item.project_key.toLowerCase().includes(projFilter) ||
           item.project_name.toLowerCase().includes(projFilter)
+      );
+    }
+
+    const agentFilter = String(agent || '').trim().toLowerCase();
+    if (agentFilter) {
+      filtered = filtered.filter((item) =>
+        (item.agent_types || []).some((a) => String(a || '').toLowerCase() === agentFilter)
       );
     }
 
@@ -7395,6 +7619,8 @@ export function openDatabase(dbPath, options = {}) {
       return val;
     };
 
+    const ancestorIds = collectAncestorShareIds(row.id, chainRowById);
+    const readableChainShareIds = new Set();
     const chainMetaById = new Map();
     const relayChain = chainRows.map((cr) => {
       const h = hydratedById.get(cr.id) || {};
@@ -7404,6 +7630,7 @@ export function openDatabase(dbPath, options = {}) {
             .prepare('SELECT target_type, target_id, target_name, target_sublabel FROM session_share_targets WHERE share_id = ?')
             .all(cr.id);
       const cAuthz = isUserAuthorizedForShare(cr, user, cTargets);
+      const canReadNode = Boolean(cAuthz.allowed || ancestorIds.has(cr.id));
       const stageMeta = SHARE_STAGES[cr.stage] || SHARE_STAGES.general;
       const parentRow = cr.parent_share_id ? chainRowById.get(cr.parent_share_id) : null;
       let elapsedSinceParentMs = null;
@@ -7414,6 +7641,45 @@ export function openDatabase(dbPath, options = {}) {
           elapsedSinceParentMs = curMs - parMs;
         }
       }
+      const roundNumber = resolveRound(cr.id);
+      if (!canReadNode) {
+        return {
+          id: cr.id,
+          parent_share_id: cr.parent_share_id || null,
+          children_ids: childrenByParent.get(cr.id) || [],
+          round_number: roundNumber,
+          depth: roundNumber,
+          stage: stageMeta.key,
+          stage_label: h.stage_label || stageMeta.label,
+          title: tr('受限分支节点', 'Restricted Branch'),
+          handoff_note: '',
+          shared_by_name: '',
+          shared_by_department: '',
+          project_key: row.project_key,
+          project_name: row.project_name || row.project_key,
+          session_id: '',
+          session_count: 0,
+          agent_types: [],
+          targets: [],
+          receipt_summary: {
+            viewed_count: 0,
+            acknowledged_count: 0,
+            handed_off_count: 0,
+            ignored_count: 0,
+            downstream_count: (childrenByParent.get(cr.id) || []).length
+          },
+          absorption_notes: [],
+          latest_memory_note: '',
+          elapsed_since_parent_ms: elapsedSinceParentMs,
+          created_at: cr.created_at,
+          is_current: false,
+          can_view_detail: false,
+          is_restricted: true,
+          artifact_count: 0,
+          artifacts: []
+        };
+      }
+      readableChainShareIds.add(cr.id);
       const rawReceipts = Array.isArray(h.receipts) ? h.receipts : [];
       const absorptionNotes = rawReceipts
         .filter((r) => String(r.memory_note || '').trim() !== '')
@@ -7431,7 +7697,6 @@ export function openDatabase(dbPath, options = {}) {
           acknowledged_at: r.acknowledged_at || null,
           last_viewed_at: r.last_viewed_at || null
         }));
-      const roundNumber = resolveRound(cr.id);
       chainMetaById.set(cr.id, {
         title: cr.title,
         stage_label: stageMeta.label,
@@ -7472,6 +7737,7 @@ export function openDatabase(dbPath, options = {}) {
         created_at: cr.created_at,
         is_current: cr.id === row.id,
         can_view_detail: cAuthz.allowed,
+        is_restricted: false,
         artifact_count: 0,
         artifacts: []
       };
@@ -7486,7 +7752,8 @@ export function openDatabase(dbPath, options = {}) {
       ORDER BY round_number ASC, created_at ASC, id ASC
     `
       )
-      .all(rootId, row.id);
+      .all(rootId, row.id)
+      .filter((ar) => ar.share_id === row.id || readableChainShareIds.has(ar.share_id));
 
     const chain_artifacts = rawChainArtRows.map((ar) => {
       const stepInfo = chainMetaById.get(ar.share_id) || {};
@@ -7499,6 +7766,8 @@ export function openDatabase(dbPath, options = {}) {
         downloadPath: `/api/v1/shares/${encodeURIComponent(row.id)}/artifacts/${encodeURIComponent(ar.id)}/download`
       });
     });
+
+    share.chain_artifact_count = chain_artifacts.length;
 
     const chainArtsByShareId = new Map();
     for (const art of chain_artifacts) {
@@ -9130,6 +9399,30 @@ export function openDatabase(dbPath, options = {}) {
       throw createHttpError(tr(`未找到附件: ${cleanArtId}`, `Artifact not found: ${cleanArtId}`), 404);
     }
 
+    if (artRow.share_id && artRow.share_id !== shareRow.id) {
+      const chainRows = db
+        .prepare("SELECT * FROM session_shares WHERE status = 'active' AND (root_share_id = ? OR id = ?)")
+        .all(rootId, shareRow.id);
+      const byId = new Map(chainRows.map((r) => [r.id, r]));
+      const ancestorIds = collectAncestorShareIds(shareRow.id, byId);
+      let artAllowed = ancestorIds.has(artRow.share_id);
+      if (!artAllowed) {
+        const artShareRow = byId.get(artRow.share_id);
+        if (artShareRow) {
+          const artTargets = db
+            .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+            .all(artShareRow.id);
+          artAllowed = isUserAuthorizedForShare(artShareRow, user, artTargets).allowed;
+        }
+      }
+      if (!artAllowed) {
+        throw createHttpError(
+          tr('无权访问其他接力分支的附件', 'Not allowed to access artifact from an unauthorized relay branch'),
+          403
+        );
+      }
+    }
+
     const diskPath = resolveArtifactDiskPath(artRow.storage_rel_path);
     if (!fs.existsSync(diskPath)) {
       throw createHttpError(
@@ -9209,6 +9502,12 @@ export function openDatabase(dbPath, options = {}) {
       return '';
     }
     const rootId = shareRow.root_share_id || shareRow.id;
+    const chainRows = db
+      .prepare("SELECT * FROM session_shares WHERE status = 'active' AND (root_share_id = ? OR id = ?)")
+      .all(rootId, shareRow.id);
+    const byId = new Map(chainRows.map((r) => [r.id, r]));
+    const ancestorIds = collectAncestorShareIds(shareRow.id, byId);
+    const authCache = new Map();
     const rawArtRows = db
       .prepare(
         `
@@ -9218,7 +9517,23 @@ export function openDatabase(dbPath, options = {}) {
       ORDER BY round_number ASC, created_at ASC, id ASC
     `
       )
-      .all(rootId, shareRow.id);
+      .all(rootId, shareRow.id)
+      .filter((ar) => {
+        if (!ar.share_id || ar.share_id === shareRow.id || ancestorIds.has(ar.share_id)) {
+          return true;
+        }
+        if (authCache.has(ar.share_id)) return authCache.get(ar.share_id);
+        const artShareRow = byId.get(ar.share_id);
+        let allowed = false;
+        if (artShareRow) {
+          const artTargets = db
+            .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+            .all(artShareRow.id);
+          allowed = isUserAuthorizedForShare(artShareRow, user, artTargets).allowed;
+        }
+        authCache.set(ar.share_id, allowed);
+        return allowed;
+      });
     const chainArtifacts = rawArtRows.map((ar) =>
       hydrateArtifactRow(ar, {
         user,
@@ -9251,6 +9566,30 @@ export function openDatabase(dbPath, options = {}) {
       (artRow.share_id === shareRow.id || (artRow.root_share_id && artRow.root_share_id === rootId));
     if (!belongsToChain) {
       throw createHttpError(tr(`未找到附件: ${cleanArtId}`, `Artifact not found: ${cleanArtId}`), 404);
+    }
+
+    if (artRow.share_id && artRow.share_id !== shareRow.id) {
+      const chainRows = db
+        .prepare("SELECT * FROM session_shares WHERE status = 'active' AND (root_share_id = ? OR id = ?)")
+        .all(rootId, shareRow.id);
+      const byId = new Map(chainRows.map((r) => [r.id, r]));
+      const ancestorIds = collectAncestorShareIds(shareRow.id, byId);
+      let artAllowed = ancestorIds.has(artRow.share_id);
+      if (!artAllowed) {
+        const artShareRow = byId.get(artRow.share_id);
+        if (artShareRow) {
+          const artTargets = db
+            .prepare('SELECT target_type, target_id FROM session_share_targets WHERE share_id = ?')
+            .all(artShareRow.id);
+          artAllowed = isUserAuthorizedForShare(artShareRow, user, artTargets).allowed;
+        }
+      }
+      if (!artAllowed) {
+        throw createHttpError(
+          tr('无权访问其他接力分支的附件', 'Not allowed to access artifact from an unauthorized relay branch'),
+          403
+        );
+      }
     }
 
     if (!canDeleteArtifact(artRow, shareRow.shared_by_user_id, shareRow.enterprise_id, user)) {

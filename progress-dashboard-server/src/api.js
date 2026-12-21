@@ -1896,12 +1896,12 @@ export function createApiHandler({ config, repo }) {
           }
           if (method === 'PATCH') {
             const body = await readJsonBody(req, 256 * 1024);
-            const note = repo.updateKnowledgeNote(noteId, body, { user: auth.user });
+            const note = repo.updateKnowledgeNote(noteId, body, { user: auth.user, scope: getScope() });
             return sendJson(res, 200, { ok: true, note });
           }
           if (method === 'DELETE') {
             const hard = sp.get('hard') === 'true' || sp.get('hard') === '1';
-            return sendJson(res, 200, repo.deleteKnowledgeNote(noteId, { user: auth.user, hard }));
+            return sendJson(res, 200, repo.deleteKnowledgeNote(noteId, { user: auth.user, scope: getScope(), hard }));
           }
         }
 

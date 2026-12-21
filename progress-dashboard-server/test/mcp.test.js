@@ -135,7 +135,10 @@ test('Streamable HTTP /mcp supports 2025-03-26, 2024-11-05, and all 12 admin & s
       'get_shared_session',
       'acknowledge_shared_session',
       'share_session',
-      'get_shared_artifact'
+      'get_shared_artifact',
+      'global_search',
+      'search_team_knowledge',
+      'save_knowledge_note'
     ]);
 
     // Call all 8 tools
@@ -221,7 +224,7 @@ test('mcp-stdio.js works in direct SQLite mode without polluting stdout', async 
     // Notification produces no stdout message, so 4 responses for 4 requests
     assert.equal(responses.length, 4);
     assert.equal(responses[0].result.protocolVersion, '2025-03-26');
-    assert.equal(responses[1].result.tools.length, 13);
+    assert.equal(responses[1].result.tools.length, 16);
 
     const empData = JSON.parse(responses[2].result.content[0].text);
     assert.equal(empData.employee.employee_name, '张伟');

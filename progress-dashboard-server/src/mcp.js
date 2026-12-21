@@ -469,7 +469,7 @@ export const MCP_TOOLS = [
         },
         visibility: {
           type: 'string',
-          description: '可选：enterprise（全企业可见，默认）或 department（仅本部门）'
+          description: '可选：enterprise（全企业可见）| department（仅本部门）| share（仅关联接力参与人，关联 source_share_id 时默认）| private（仅自己）'
         },
         is_pinned: {
           type: 'boolean',
@@ -947,7 +947,7 @@ export const MCP_TOOLS_EN = [
         },
         visibility: {
           type: 'string',
-          description: 'Optional: enterprise (default) or department'
+          description: 'Optional: enterprise | department | share (default when source_share_id is set) | private'
         },
         is_pinned: {
           type: 'boolean',

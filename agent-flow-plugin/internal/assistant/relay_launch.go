@@ -32,14 +32,18 @@ type RelayLaunchTarget struct {
 
 // RelayLaunchRequest configures launching a target AI agent to continue a shared relay.
 type RelayLaunchRequest struct {
-	Agent      EngineID
-	Mode       string // "auto" | "cli" | "ide"
-	ProjectDir string
-	Prompt     string
-	ShareID    string
-	Title      string
-	UserHome   string
-	HomeDir    string
+	Agent            EngineID
+	Mode             string // "auto" | "cli" | "ide"
+	ProjectDir       string
+	CreateDir        bool
+	WriteHandoffFile bool
+	GitInit          bool
+	Prompt           string
+	ShareID          string
+	Title            string
+	DetectedAppPath  string
+	UserHome         string
+	HomeDir          string
 }
 
 // RelayLaunchResult describes the executed relay continuation launch.
@@ -49,6 +53,9 @@ type RelayLaunchResult struct {
 	Mode           string   `json:"mode"` // "cli" | "ide"
 	Launcher       string   `json:"launcher"`
 	ProjectDir     string   `json:"project_dir,omitempty"`
+	DirCreated     bool     `json:"dir_created,omitempty"`
+	HandoffFile    string   `json:"handoff_file,omitempty"`
+	GitInitialized bool     `json:"git_initialized,omitempty"`
 	PromptFile     string   `json:"prompt_file,omitempty"`
 	PromptInjected bool     `json:"prompt_injected"`
 	ScriptPath     string   `json:"script_path,omitempty"`
@@ -152,6 +159,33 @@ func findRelayIDEBinaryOrApp(id EngineID, userHome, detectedAppPath string) stri
 			return detectedAppPath
 		}
 	}
+	if runtime.GOOS == "windows" {
+		localAppData := os.Getenv("LOCALAPPDATA")
+		if localAppData == "" && userHome != "" {
+			localAppData = filepath.Join(userHome, "AppData", "Local")
+		}
+		if localAppData != "" {
+			var relCandidates []string
+			switch id {
+			case EngineCursor:
+				relCandidates = []string{filepath.Join("Programs", "cursor", "Cursor.exe")}
+			case EngineAntigravity:
+				relCandidates = []string{filepath.Join("Programs", "Antigravity", "Antigravity.exe")}
+			case EngineWorkBuddy:
+				relCandidates = []string{
+					filepath.Join("Programs", "WorkBuddy AI", "WorkBuddy AI.exe"),
+					filepath.Join("Programs", "WorkBuddy", "WorkBuddy.exe"),
+					filepath.Join("Programs", "CodeBuddy", "CodeBuddy.exe"),
+				}
+			}
+			for _, rel := range relCandidates {
+				p := filepath.Join(localAppData, rel)
+				if pathExistsLocal(p) {
+					return p
+				}
+			}
+		}
+	}
 	return ""
 }
 
@@ -190,14 +224,51 @@ func LaunchRelayTarget(ctx context.Context, req RelayLaunchRequest) (RelayLaunch
 	}
 
 	projectDir := strings.TrimSpace(req.ProjectDir)
-	if projectDir != "" {
-		cleaned, err := filepath.Abs(projectDir)
-		if err == nil {
-			projectDir = cleaned
+	if projectDir == "" {
+		return RelayLaunchResult{}, fmt.Errorf(i18n.Pick("请先选择或新建目标项目文件夹后再启动续跑", "please select or create a target project directory before launching"))
+	}
+	if projectDir == "~" || strings.HasPrefix(projectDir, "~/") || strings.HasPrefix(projectDir, `~\`) {
+		baseHome := strings.TrimSpace(req.UserHome)
+		if baseHome == "" {
+			if h, hErr := os.UserHomeDir(); hErr == nil {
+				baseHome = h
+			}
 		}
-		st, err := os.Stat(projectDir)
-		if err != nil || !st.IsDir() {
-			return RelayLaunchResult{}, fmt.Errorf(i18n.Pick("指定的项目目录不存在: %s", "project directory does not exist: %s"), projectDir)
+		if baseHome != "" {
+			rel := strings.TrimPrefix(projectDir, "~")
+			rel = strings.TrimLeft(rel, `/\`)
+			if rel == "" {
+				projectDir = baseHome
+			} else {
+				projectDir = filepath.Join(baseHome, filepath.FromSlash(strings.ReplaceAll(rel, `\`, "/")))
+			}
+		}
+	}
+	if cleaned, err := filepath.Abs(projectDir); err == nil {
+		projectDir = cleaned
+	}
+
+	dirCreated := false
+	st, statErr := os.Stat(projectDir)
+	if statErr != nil {
+		if os.IsNotExist(statErr) && req.CreateDir {
+			if mkErr := os.MkdirAll(projectDir, 0o755); mkErr != nil {
+				return RelayLaunchResult{}, fmt.Errorf(i18n.Pick("创建目标项目目录失败: %w", "failed to create target project directory: %w"), mkErr)
+			}
+			dirCreated = true
+		} else {
+			return RelayLaunchResult{}, fmt.Errorf(i18n.Pick("指定的项目目录不存在: %s（可勾选自动创建或重新选择）", "project directory does not exist: %s (enable auto-create or choose another folder)"), projectDir)
+		}
+	} else if !st.IsDir() {
+		return RelayLaunchResult{}, fmt.Errorf(i18n.Pick("指定路径不是文件夹: %s", "specified path is not a directory: %s"), projectDir)
+	}
+
+	gitInitialized := false
+	if req.GitInit && !pathExistsLocal(filepath.Join(projectDir, ".git")) {
+		if gitBin, gErr := exec.LookPath("git"); gErr == nil && gitBin != "" {
+			if cmdErr := exec.CommandContext(ctx, gitBin, "init", projectDir).Run(); cmdErr == nil {
+				gitInitialized = true
+			}
 		}
 	}
 
@@ -217,8 +288,30 @@ func LaunchRelayTarget(ctx context.Context, req RelayLaunchRequest) (RelayLaunch
 		}
 	}
 
+	handoffFile := ""
+	if req.WriteHandoffFile && promptText != "" {
+		afDir := filepath.Join(projectDir, ".agentflow")
+		if mkErr := os.MkdirAll(afDir, 0o700); mkErr == nil {
+			targetDoc := filepath.Join(afDir, "relay-handoff.md")
+			docTitle := strings.TrimSpace(req.Title)
+			if docTitle == "" {
+				docTitle = "AgentFlow Relay Handoff"
+			}
+			var doc strings.Builder
+			doc.WriteString("# " + docTitle + "\n\n")
+			if strings.TrimSpace(req.ShareID) != "" {
+				doc.WriteString("- Share ID: `" + strings.TrimSpace(req.ShareID) + "`\n")
+			}
+			doc.WriteString("- Project Dir: `" + projectDir + "`\n\n")
+			doc.WriteString("## MCP Handoff Prompt\n\n```text\n" + promptText + "\n```\n")
+			if wErr := os.WriteFile(targetDoc, []byte(doc.String()), 0o600); wErr == nil {
+				handoffFile = targetDoc
+			}
+		}
+	}
+
 	cliPath := FindEngineBinary(agent, req.UserHome)
-	idePath := findRelayIDEBinaryOrApp(agent, req.UserHome, "")
+	idePath := findRelayIDEBinaryOrApp(agent, req.UserHome, req.DetectedAppPath)
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" || mode == "auto" {
 		if cliPath != "" {
@@ -244,6 +337,9 @@ func LaunchRelayTarget(ctx context.Context, req RelayLaunchRequest) (RelayLaunch
 			Mode:           "ide",
 			Launcher:       launcher,
 			ProjectDir:     projectDir,
+			DirCreated:     dirCreated,
+			HandoffFile:    handoffFile,
+			GitInitialized: gitInitialized,
 			PromptFile:     promptFile,
 			PromptInjected: false,
 		}, nil
@@ -262,6 +358,9 @@ func LaunchRelayTarget(ctx context.Context, req RelayLaunchRequest) (RelayLaunch
 				Mode:           "ide",
 				Launcher:       launcher,
 				ProjectDir:     projectDir,
+				DirCreated:     dirCreated,
+				HandoffFile:    handoffFile,
+				GitInitialized: gitInitialized,
 				PromptFile:     promptFile,
 				PromptInjected: false,
 			}, nil
@@ -293,6 +392,9 @@ func LaunchRelayTarget(ctx context.Context, req RelayLaunchRequest) (RelayLaunch
 		Mode:           "cli",
 		Launcher:       launcherName,
 		ProjectDir:     projectDir,
+		DirCreated:     dirCreated,
+		HandoffFile:    handoffFile,
+		GitInitialized: gitInitialized,
 		PromptFile:     promptFile,
 		PromptInjected: injectPrompt,
 		ScriptPath:     scriptPath,
@@ -321,6 +423,9 @@ func BuildPOSIXRelayScript(agent EngineID, binPath, enrichedPATH, projectDir, pr
 		sb.WriteString("cd ")
 		sb.WriteString(posixSingleQuote(projectDir))
 		sb.WriteString(" || exit 1\n")
+		sb.WriteString("echo ")
+		sb.WriteString(posixSingleQuote(i18n.Pickf("已进入工作目录: %s", "Entered workspace: %s", projectDir)))
+		sb.WriteString("\n")
 	}
 	sb.WriteString("echo \"========================================\"\n")
 	sb.WriteString("echo ")
@@ -388,7 +493,7 @@ func BuildWindowsRelayScript(agent EngineID, binPath, enrichedPATH, projectDir, 
 	sb.WriteString("set \"PATH=" + strings.ReplaceAll(enrichedPATH, "\"", "") + "\"\r\n")
 	sb.WriteString("set \"AGENT_FLOW_INTERNAL=\"\r\n")
 	if strings.TrimSpace(projectDir) != "" {
-		sb.WriteString("cd /d \"" + strings.ReplaceAll(projectDir, "\"", "") + "\"\r\n")
+		sb.WriteString("cd /d \"" + strings.ReplaceAll(projectDir, "\"", "") + "\" || exit /b 1\r\n")
 	}
 	sb.WriteString("echo ========================================\r\n")
 	sb.WriteString("echo  AgentFlow - Resume Relay (" + escapeEcho(displayName) + ")\r\n")

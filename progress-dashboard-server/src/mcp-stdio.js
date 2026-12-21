@@ -127,6 +127,42 @@ function createRemoteService(serverUrl, adminApiKey) {
           include_image: include_image === false ? 'false' : ''
         })}`
       );
+    },
+    globalSearch({ q, types, project, employee, agent, department, model, category, days, limit } = {}) {
+      return requestJson(
+        `/api/v1/search${qs({
+          q,
+          types,
+          project,
+          employee,
+          agent,
+          department,
+          model,
+          category,
+          days,
+          limit
+        })}`
+      );
+    },
+    listKnowledgeNotes({ q, project, category, tag, status, limit, offset } = {}) {
+      return requestJson(
+        `/api/v1/knowledge${qs({
+          q,
+          project,
+          category,
+          tag,
+          status,
+          limit,
+          offset
+        })}`
+      );
+    },
+    async createKnowledgeNote(payload) {
+      const res = await requestJson('/api/v1/knowledge', {
+        method: 'POST',
+        body: payload
+      });
+      return res?.note || res;
     }
   };
 }

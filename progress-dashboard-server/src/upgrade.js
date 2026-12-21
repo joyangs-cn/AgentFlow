@@ -495,7 +495,7 @@ export function createServerBundleTarGz({
     }
   }
 
-  const pkgVersion = version ? normalizeVersion(version) : readPackageVersion(resolvedRoot) || '0.2.32';
+  const pkgVersion = version ? normalizeVersion(version) : readPackageVersion(resolvedRoot) || '0.3.0';
   const bundleMeta = {
     version: pkgVersion,
     release_notes: releaseNotes,
@@ -861,7 +861,7 @@ export function getUpgradeStatus(config) {
   const releasesWritable = isDirWritable(config.serverReleasesDir);
   const downloadsWritable = isDirWritable(config.downloadsDir);
   const managedByLauncher = Boolean(config.launcherManaged || process.env.AGENTFLOW_LAUNCHER === '1');
-  const currentVersion = normalizeVersion(config.version) || readPackageVersion(activeDir) || '0.2.32';
+  const currentVersion = normalizeVersion(config.version) || readPackageVersion(activeDir) || '0.3.0';
 
   return {
     current_version: currentVersion,

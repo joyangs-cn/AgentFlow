@@ -3165,6 +3165,12 @@ body.mode-consent {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
+.relay-dag-node.is-restricted,
+.relay-chain-step.is-restricted {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
 .relay-dag-node.is-current {
   border-top-color: var(--emerald);
   background: var(--emerald-soft);
@@ -5279,6 +5285,41 @@ body.mode-consent {
   gap: 8px;
   box-shadow: var(--shadow-xs);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  cursor: pointer;
+}
+
+.knowledge-detail-modal {
+  max-width: 720px;
+}
+
+.knowledge-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.knowledge-detail-summary {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.knowledge-detail-body {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 52vh;
+  overflow-y: auto;
 }
 
 .memory-card:hover {

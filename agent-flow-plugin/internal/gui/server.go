@@ -54,7 +54,7 @@ const (
 )
 
 // AppVersion is the running client version, optionally overridden at build time via -ldflags.
-var AppVersion = "0.2.32"
+var AppVersion = "0.3.0"
 
 type cachedRemoteAuth struct {
 	cacheKey  string

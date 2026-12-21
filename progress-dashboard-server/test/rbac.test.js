@@ -654,7 +654,7 @@ test('4-tier RBAC data isolation, cross-tenant enforcement, and org/enterprise A
       { Authorization: `Bearer ${zwToken2}` }
     );
     assert.equal(newPatRes.status, 200);
-    assert.equal(newPatRes.body.result.tools.length, 13);
+    assert.equal(newPatRes.body.result.tools.length, 16);
 
     // Super admin via ADMIN_API_KEY sees all 11 events (9 seeded + 2 ingested)
     const adminMcpOverview = await postMcp(

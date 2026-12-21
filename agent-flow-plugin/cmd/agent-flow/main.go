@@ -23,7 +23,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=...".
-var Version = "0.2.32"
+var Version = "0.3.0"
 
 type appDeps struct {
 	spawnFlush    func(binaryPath string) error
@@ -643,7 +643,7 @@ func printUsage(w io.Writer) {
 命令:
   login          [--server <url>] [--no-browser] [--no-sync] [--days 30] [--install]
   sync           [--days 30] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--targets all|...] [--list] [--json] [--sessions k1,k2] [--dry-run]
-  gui            [--port 0] [--headless] [--silent] [--open] [--tab overview|sync|remote|privacy|settings]
+  gui            [--port 0] [--headless] [--silent] [--open] [--tab relay|sessions|memory|overview|assistant|settings]
   prompt-session --session-key <agent:session_id>
   install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
   uninstall      [--targets all|...] [--dry-run]
@@ -662,7 +662,7 @@ Global options:
 Commands:
   login          [--server <url>] [--no-browser] [--no-sync] [--days 30] [--install]
   sync           [--days 30] [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--targets all|...] [--list] [--json] [--sessions k1,k2] [--dry-run]
-  gui            [--port 0] [--headless] [--silent] [--open] [--tab overview|sync|remote|privacy|settings]
+  gui            [--port 0] [--headless] [--silent] [--open] [--tab relay|sessions|memory|overview|assistant|settings]
   prompt-session --session-key <agent:session_id>
   install        [--targets all|claude-code,codex,...] [--binary <path>] [--dry-run] [--no-sync]
   uninstall      [--targets all|...] [--dry-run]

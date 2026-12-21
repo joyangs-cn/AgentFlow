@@ -77,9 +77,9 @@ type UpdateKnowledgeRequest struct {
 	Title       *string  `json:"title,omitempty"`
 	Summary     *string  `json:"summary,omitempty"`
 	Content     *string  `json:"content,omitempty"`
-	Category    *string  `json:"category,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	ProjectKey  *string  `json:"project_key,omitempty"`
+	Category    *string   `json:"category,omitempty"`
+	Tags        *[]string `json:"tags,omitempty"`
+	ProjectKey  *string   `json:"project_key,omitempty"`
 	ProjectName *string  `json:"project_name,omitempty"`
 	Visibility  *string  `json:"visibility,omitempty"`
 	IsPinned    *bool    `json:"is_pinned,omitempty"`

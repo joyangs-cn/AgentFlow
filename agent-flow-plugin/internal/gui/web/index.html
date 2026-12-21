@@ -200,7 +200,7 @@
             <span id="nav-queue-badge" class="nav-badge nav-badge-info is-hidden" data-i18n-title="nav.queueBadgeTitle" title="待发送队列: 0">0</span>
           </span>
         </button>
-        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false" data-i18n-title="nav.assistant.title" title="AI 助手 (⌘4)" data-i18n-aria-label="nav.assistant" aria-label="AI 助手">
+        <button type="button" class="nav-item" data-tab="assistant" role="tab" aria-selected="false" data-i18n-title="nav.assistant.title" title="AI 助手 (⌘5)" data-i18n-aria-label="nav.assistant" aria-label="AI 助手">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"></path></svg>
           <span class="nav-label" data-i18n="nav.assistant">AI 助手</span>
           <span class="nav-badges">
@@ -212,7 +212,7 @@
           <span id="sidebar-account-dot" class="sidebar-account-dot is-offline" aria-hidden="true"></span>
           <span id="sidebar-account-label" class="sidebar-account-label" data-i18n="nav.account.login">点击登录</span>
         </button>
-        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" data-i18n-title="nav.settings.title" title="设置 (⌘5)" data-i18n-aria-label="nav.settings" aria-label="设置">
+        <button type="button" class="nav-item" data-tab="settings" role="tab" aria-selected="false" data-i18n-title="nav.settings.title" title="设置 (⌘6)" data-i18n-aria-label="nav.settings" aria-label="设置">
           <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
           <span id="nav-settings-label" class="nav-label" data-i18n="nav.settings">设置</span>
           <span class="nav-badges">
@@ -1333,13 +1333,21 @@
       </div>
       <div id="relay-launch-summary" class="relay-launch-summary"></div>
       <div class="relay-launch-section">
-        <label class="field-label" for="relay-launch-dir-input" data-i18n="relayLaunch.dirLabel">本地项目目录</label>
+        <label class="field-label" for="relay-launch-dir-input" data-i18n="relayLaunch.dirLabel">本地项目目录 *</label>
         <div class="relay-launch-dir-row">
-          <input type="text" id="relay-launch-dir-input" class="input" data-i18n-placeholder="relayLaunch.dirPlaceholder" placeholder="留空则在工具默认目录打开" />
+          <input type="text" id="relay-launch-dir-input" class="input" data-i18n-placeholder="relayLaunch.dirPlaceholder" placeholder="请选择或输入目标项目文件夹路径" />
           <button type="button" id="relay-launch-browse-btn" class="btn btn-secondary btn-sm" data-i18n="relayLaunch.browseBtn">浏览目录</button>
         </div>
         <div id="relay-launch-dir-hint" class="muted-meta"></div>
         <div id="relay-launch-dir-candidates" class="relay-launch-chips is-hidden"></div>
+        <label class="relay-launch-ack-row">
+          <input type="checkbox" id="relay-launch-create-dir-checkbox" />
+          <span data-i18n="relayLaunch.createDirCheckbox">目标文件夹不存在时自动创建</span>
+        </label>
+        <label class="relay-launch-ack-row">
+          <input type="checkbox" id="relay-launch-init-ide-checkbox" />
+          <span data-i18n="relayLaunch.initIdeCheckbox">写入 .agentflow/relay-handoff.md（新目录同时执行 git init）</span>
+        </label>
       </div>
       <div class="relay-launch-section">
         <div class="field-label" data-i18n="relayLaunch.agentLabel">选择目标 AI 工具</div>
@@ -1400,6 +1408,15 @@
           <input type="text" id="kn-summary-input" class="input" data-i18n-placeholder="memory.form.summaryPlaceholder" placeholder="留空将自动从正文提取摘要" />
         </div>
         <div>
+          <label class="field-label" for="kn-visibility-select" data-i18n="memory.form.visibility">可见范围</label>
+          <select id="kn-visibility-select" class="select" style="width:100%;">
+            <option value="enterprise" data-i18n="memory.vis.enterprise">全企业可见</option>
+            <option value="department" data-i18n="memory.vis.department">仅本部门可见</option>
+            <option value="share" data-i18n="memory.vis.share">仅该接力参与人可见</option>
+            <option value="private" data-i18n="memory.vis.private">仅自己可见</option>
+          </select>
+        </div>
+        <div>
           <label class="field-label" for="kn-content-input" data-i18n="memory.form.content">正文内容（支持 Markdown）</label>
           <textarea id="kn-content-input" class="textarea" rows="6" data-i18n-placeholder="memory.form.contentPlaceholder" placeholder="记录背景、核心决策、排查步骤或关键结论..."></textarea>
         </div>
@@ -1414,6 +1431,28 @@
       <div class="mcp-prompt-actions">
         <button type="button" id="knowledge-modal-cancel-btn" class="btn btn-secondary btn-sm" data-i18n="common.cancel">取消</button>
         <button type="button" id="knowledge-modal-save-btn" class="btn btn-primary btn-sm" data-i18n="memory.form.saveBtn">保存到知识库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Knowledge Note Detail Modal -->
+  <div id="knowledge-detail-backdrop" class="modal-backdrop modal-backdrop-top is-hidden" aria-hidden="true">
+    <div class="mcp-prompt-modal relay-launch-modal knowledge-detail-modal" role="dialog" aria-modal="true" aria-labelledby="knowledge-detail-title">
+      <div class="mcp-prompt-head">
+        <div>
+          <div id="knowledge-detail-badges" class="row-gap" style="flex-wrap:wrap;gap:6px;margin-bottom:4px;"></div>
+          <h2 id="knowledge-detail-title" class="mcp-prompt-title"></h2>
+        </div>
+        <button type="button" id="knowledge-detail-close-btn" class="btn btn-ghost btn-xs mcp-prompt-close" aria-label="Close">&times;</button>
+      </div>
+      <div id="knowledge-detail-meta" class="muted-meta knowledge-detail-meta"></div>
+      <div id="knowledge-detail-summary" class="knowledge-detail-summary is-hidden"></div>
+      <div id="knowledge-detail-body" class="knowledge-detail-body"></div>
+      <div id="knowledge-detail-tags" class="memory-tags is-hidden"></div>
+      <div class="mcp-prompt-actions">
+        <button type="button" id="knowledge-detail-share-btn" class="btn btn-ghost btn-sm is-hidden" data-i18n="memory.detail.openShare">查看关联接力</button>
+        <button type="button" id="knowledge-detail-copy-btn" class="btn btn-secondary btn-sm" data-i18n="memory.detail.copyPrompt">复制 MCP 提示词</button>
+        <button type="button" id="knowledge-detail-edit-btn" class="btn btn-primary btn-sm is-hidden" data-i18n="common.edit">编辑</button>
       </div>
     </div>
   </div>

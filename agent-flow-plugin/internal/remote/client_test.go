@@ -874,6 +874,26 @@ func TestRemoteClientShareArtifactsUploadDownloadDelete(t *testing.T) {
 	}
 }
 
+func TestUpdateKnowledgeRequestTagsMarshal(t *testing.T) {
+	pinned := true
+	rawOmit, err := json.Marshal(UpdateKnowledgeRequest{IsPinned: &pinned})
+	if err != nil {
+		t.Fatalf("marshal omit failed: %v", err)
+	}
+	if strings.Contains(string(rawOmit), `"tags"`) {
+		t.Fatalf("expected tags omitted when nil, got %s", string(rawOmit))
+	}
+
+	empty := []string{}
+	rawClear, err := json.Marshal(UpdateKnowledgeRequest{Tags: &empty})
+	if err != nil {
+		t.Fatalf("marshal empty slice failed: %v", err)
+	}
+	if !strings.Contains(string(rawClear), `"tags":[]`) {
+		t.Fatalf("expected tags:[] when clearing tags, got %s", string(rawClear))
+	}
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

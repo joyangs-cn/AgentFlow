@@ -4846,17 +4846,21 @@
           const clickable = Boolean(step.can_view_detail && !step.is_current);
           const noteText = step.latest_memory_note || '';
           const childCount = Array.isArray(step.children_ids) ? step.children_ids.length : 0;
+          const restricted = Boolean(step.is_restricted);
           return `
-            <div class="relay-dag-node ${step.is_current ? 'is-current' : ''} ${clickable ? 'is-clickable' : ''}" ${clickable ? `data-relay-jump-share="${escapeHtml(step.id)}" title="${escapeHtml(I18N.tr('点击查看此节点详情', 'Click to view this node'))}"` : ''}>
+            <div class="relay-dag-node ${step.is_current ? 'is-current' : ''} ${clickable ? 'is-clickable' : ''} ${restricted ? 'is-restricted' : ''}" ${clickable ? `data-relay-jump-share="${escapeHtml(step.id)}" title="${escapeHtml(I18N.tr('点击查看此节点详情', 'Click to view this node'))}"` : ''}>
               <div class="row-between" style="gap:6px;">
-                <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">${escapeHtml(stageText)}</span>
+                <span class="badge ${step.is_current ? 'badge-success' : restricted ? 'badge-muted' : 'badge-primary'}">${escapeHtml(stageText)}</span>
                 <div class="row-gap" style="gap:4px;">
                   ${step.is_current ? `<span class="badge badge-info">${escapeHtml(I18N.tr('当前', 'Current'))}</span>` : ''}
+                  ${restricted ? `<span class="badge badge-muted">${escapeHtml(I18N.tr('无权限', 'Restricted'))}</span>` : ''}
                   ${childCount > 1 ? `<span class="relay-dag-branch-tag">${escapeHtml(I18N.tf('{n} 分支', '{n} branches', { n: childCount }))}</span>` : ''}
                 </div>
               </div>
               <div class="relay-dag-node-title">${escapeHtml(step.title || step.id || '')}</div>
-              <div class="relay-dag-node-meta">
+              ${restricted
+                ? `<div class="relay-dag-node-meta"><span class="muted-meta">${escapeHtml(I18N.tr('旁路分支内容已隐藏', 'Sibling branch details hidden'))}</span></div>`
+                : `<div class="relay-dag-node-meta">
                 ${buildAgentBadges(step)}
                 <span>${escapeHtml(step.shared_by_name || '-')}${targetNames ? ` → ${escapeHtml(targetNames)}` : ''}</span>
               </div>
@@ -4864,9 +4868,9 @@
                 ${elapsed ? `<span class="relay-elapsed-pill">+${escapeHtml(elapsed)}</span>` : ''}
                 ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', '{n} art.', { n: artCount }))}</span>` : ''}
                 ${buildReceiptPills(step)}
-              </div>
+              </div>`}
               ${parentStep && nodes.length > 1 ? `<div class="muted-meta" style="font-size:10.5px;">↳ ${escapeHtml(I18N.tf('来自：{title}', 'From: {title}', { title: parentStep.title || stageLabel(parentStep.stage, parentStep.stage_label) }))}</div>` : ''}
-              ${noteText ? `<div class="relay-chain-absorption" style="margin-top:2px;"><strong>${escapeHtml(I18N.tr('吸收：', 'Note: '))}</strong>${escapeHtml(noteText)}</div>` : ''}
+              ${!restricted && noteText ? `<div class="relay-chain-absorption" style="margin-top:2px;"><strong>${escapeHtml(I18N.tr('吸收：', 'Note: '))}</strong>${escapeHtml(noteText)}</div>` : ''}
             </div>
           `;
         }).join('');
@@ -4893,25 +4897,27 @@
           const targetNames = buildTargetNames(step);
           const clickable = Boolean(step.can_view_detail && !step.is_current);
           const notes = Array.isArray(step.absorption_notes) ? step.absorption_notes : [];
+          const restricted = Boolean(step.is_restricted);
           return `
-            <div class="relay-chain-step ${step.is_current ? 'is-current' : ''} ${clickable ? 'is-clickable' : ''}" ${clickable ? `data-relay-jump-share="${escapeHtml(step.id)}" title="${escapeHtml(I18N.tr('点击查看此节点详情', 'Click to view this node'))}"` : ''}>
+            <div class="relay-chain-step ${step.is_current ? 'is-current' : ''} ${clickable ? 'is-clickable' : ''} ${restricted ? 'is-restricted' : ''}" ${clickable ? `data-relay-jump-share="${escapeHtml(step.id)}" title="${escapeHtml(I18N.tr('点击查看此节点详情', 'Click to view this node'))}"` : ''}>
               <div class="relay-chain-step-head">
                 <div class="row-gap" style="flex-wrap:wrap;">
-                  <span class="badge ${step.is_current ? 'badge-success' : 'badge-primary'}">${escapeHtml(I18N.tf('第 {r} 轮 · {stage}', 'Round {r} · {stage}', { r: roundNum, stage: label }))}</span>
-                  ${buildAgentBadges(step)}
+                  <span class="badge ${step.is_current ? 'badge-success' : restricted ? 'badge-muted' : 'badge-primary'}">${escapeHtml(I18N.tf('第 {r} 轮 · {stage}', 'Round {r} · {stage}', { r: roundNum, stage: label }))}</span>
+                  ${restricted ? '' : buildAgentBadges(step)}
                   <strong>${escapeHtml(step.title || step.id || '')}</strong>
                   ${step.is_current ? `<span class="badge badge-info">${escapeHtml(I18N.tr('当前节点', 'Current'))}</span>` : ''}
+                  ${restricted ? `<span class="badge badge-muted">${escapeHtml(I18N.tr('无权限', 'Restricted'))}</span>` : ''}
                   ${elapsed ? `<span class="relay-elapsed-pill">+${escapeHtml(elapsed)}</span>` : ''}
                 </div>
                 <div class="row-gap">
-                  ${artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', '{n} artifacts', { n: artCount }))}</span>` : ''}
-                  <span class="muted-meta">${escapeHtml(step.shared_by_name || '-')}${targetNames ? ` → ${escapeHtml(targetNames)}` : ''} · ${formatTime(step.created_at)}</span>
+                  ${!restricted && artCount > 0 ? `<span class="badge badge-amber">${escapeHtml(I18N.tf('产物 {n}', '{n} artifacts', { n: artCount }))}</span>` : ''}
+                  <span class="muted-meta">${restricted ? formatTime(step.created_at) : `${escapeHtml(step.shared_by_name || '-')}${targetNames ? ` → ${escapeHtml(targetNames)}` : ''} · ${formatTime(step.created_at)}`}</span>
                 </div>
               </div>
-              ${step.handoff_note ? `<div class="relay-chain-step-note">${escapeHtml(step.handoff_note)}</div>` : ''}
-              ${notes.length > 0 ? `<div class="relay-chain-absorption">${notes.map((n) => `<div><strong>${escapeHtml(n.display_name || n.username || I18N.tr('接收方', 'Recipient'))}：</strong>${escapeHtml(n.memory_note)}</div>`).join('')}</div>` : ''}
+              ${!restricted && step.handoff_note ? `<div class="relay-chain-step-note">${escapeHtml(step.handoff_note)}</div>` : ''}
+              ${!restricted && notes.length > 0 ? `<div class="relay-chain-absorption">${notes.map((n) => `<div><strong>${escapeHtml(n.display_name || n.username || I18N.tr('接收方', 'Recipient'))}：</strong>${escapeHtml(n.memory_note)}</div>`).join('')}</div>` : ''}
               <div class="relay-chain-receipts">
-                ${buildReceiptPills(step)}
+                ${restricted ? `<span class="muted-meta">${escapeHtml(I18N.tr('旁路分支内容已隐藏', 'Sibling branch details hidden'))}</span>` : buildReceiptPills(step)}
                 ${clickable ? `<span class="muted-meta">${escapeHtml(I18N.tr('点击查看该节点 →', 'Open node →'))}</span>` : ''}
               </div>
             </div>
@@ -5916,6 +5922,7 @@
           project_name: sh.project_name || sh.project_key || '',
           content: contentParts.join('\n'),
           category: sh.stage === 'qa' ? 'troubleshooting' : sh.stage === 'product' ? 'decision' : 'note',
+          visibility: 'share',
           source_share_id: sh.id || '',
           source_session_id: sh.session_id || '',
           source_agent_type: (sh.agent_types && sh.agent_types[0]) || '',
@@ -5973,8 +5980,9 @@
       });
       m.targets = Array.isArray(res?.targets) ? res.targets : [];
       const proj = res?.project || {};
-      m.projectDir = proj.dir || '';
-      m.projectSource = proj.source || 'none';
+      m.suggestedNewDir = proj.suggested_new_dir || '';
+      m.projectDir = proj.dir || m.suggestedNewDir || '';
+      m.projectSource = proj.source || (m.suggestedNewDir ? 'suggested_new' : 'none');
       m.candidateDirs = Array.isArray(proj.candidate_dirs) ? proj.candidate_dirs : [];
 
       const dirInput = qs('relay-launch-dir-input');
@@ -5985,6 +5993,12 @@
         m.selectedAgent = firstAvail.id;
         m.selectedMode = firstAvail.default_mode || (firstAvail.cli_available ? 'cli' : 'ide');
       }
+
+      const isNew = m.projectSource === 'suggested_new';
+      const createBox = qs('relay-launch-create-dir-checkbox');
+      const initBox = qs('relay-launch-init-ide-checkbox');
+      if (createBox) createBox.checked = isNew;
+      if (initBox) initBox.checked = isNew || m.selectedMode === 'ide';
     } catch (err) {
       showToast(I18N.tf('检测本地 AI 工具失败: {err}', 'Failed to detect local AI tools: {err}', { err: err.message }), 'error');
     } finally {
@@ -6021,12 +6035,19 @@
 
     const hintEl = qs('relay-launch-dir-hint');
     if (hintEl) {
+      const modeTip = m.selectedMode === 'ide'
+        ? I18N.tr('（将先进入/创建该项目文件夹，再打开 IDE 窗口）', '(Ensures project folder exists, then opens IDE window)')
+        : I18N.tr('（将先 cd 进入目标文件夹，再启动终端 CLI）', '(Runs cd into target folder before launching CLI)');
       if (m.projectSource === 'policy_rule') {
-        hintEl.textContent = I18N.tr('已自动匹配本地项目规则目录。', 'Auto-matched from local project rules.');
+        hintEl.textContent = `${I18N.tr('已自动匹配本地项目规则目录', 'Auto-matched from local project rules')} ${modeTip}`;
       } else if (m.projectSource === 'workspace_path') {
-        hintEl.textContent = I18N.tr('已自动定位该会话的本地原始工作目录。', 'Auto-matched from original local workspace path.');
+        hintEl.textContent = `${I18N.tr('已自动定位该会话的本地原始工作目录', 'Auto-matched from original local workspace path')} ${modeTip}`;
+      } else if (m.projectSource === 'suggested_new') {
+        hintEl.textContent = `${I18N.tr('未找到本地已有目录，已预填新建项目目录（启动时将自动创建）', 'No existing folder found; prefilled new project folder (auto-created on launch)')} ${modeTip}`;
+      } else if (m.projectSource === 'manual') {
+        hintEl.textContent = `${I18N.tr('已手动指定项目目录', 'Using manually selected folder')} ${modeTip}`;
       } else if (!m.loading) {
-        hintEl.textContent = I18N.tr('未自动找到本地对应目录，可点击「浏览目录」手动选择或留空。', 'No local match found; browse manually or leave empty.');
+        hintEl.textContent = I18N.tr('请先选择或新建目标项目文件夹后再启动续跑。', 'Select or create a target project directory before launching.');
       } else {
         hintEl.textContent = I18N.tr('正在检测本地项目目录与可用工具...', 'Detecting local project directory and tools...');
       }
@@ -6034,12 +6055,17 @@
 
     const chipsEl = qs('relay-launch-dir-candidates');
     if (chipsEl) {
-      if (m.candidateDirs.length > 0) {
+      const chips = [];
+      if (m.suggestedNewDir && m.suggestedNewDir !== (qs('relay-launch-dir-input')?.value || '').trim()) {
+        chips.push(`<button type="button" class="relay-launch-chip" data-relay-launch-dir="${escapeHtml(m.suggestedNewDir)}" data-relay-launch-is-new="true" title="${escapeHtml(m.suggestedNewDir)}">+ ${escapeHtml(I18N.tr('新建建议目录', 'New Suggested Folder'))}</button>`);
+      }
+      m.candidateDirs.slice(0, 6).forEach((dir) => {
+        const base = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
+        chips.push(`<button type="button" class="relay-launch-chip" data-relay-launch-dir="${escapeHtml(dir)}" title="${escapeHtml(dir)}">${escapeHtml(base)}</button>`);
+      });
+      if (chips.length > 0) {
         chipsEl.classList.remove('is-hidden');
-        chipsEl.innerHTML = m.candidateDirs.slice(0, 6).map((dir) => {
-          const base = dir.split(/[\\/]/).filter(Boolean).pop() || dir;
-          return `<button type="button" class="relay-launch-chip" data-relay-launch-dir="${escapeHtml(dir)}" title="${escapeHtml(dir)}">${escapeHtml(base)}</button>`;
-        }).join('');
+        chipsEl.innerHTML = chips.join('');
       } else {
         chipsEl.classList.add('is-hidden');
         chipsEl.innerHTML = '';
@@ -6090,7 +6116,8 @@
     const confirmBtn = qs('relay-launch-confirm-btn');
     if (confirmBtn) {
       const curTarget = m.targets.find((t) => t.id === m.selectedAgent);
-      confirmBtn.disabled = m.loading || m.busy || !curTarget || !curTarget.available;
+      const curDir = (qs('relay-launch-dir-input')?.value || m.projectDir || '').trim();
+      confirmBtn.disabled = m.loading || m.busy || !curTarget || !curTarget.available || !curDir;
     }
   }
 
@@ -6098,9 +6125,18 @@
     const m = state.relay.launchModal;
     if (m.busy || !m.share || !m.selectedAgent) return;
     const dirInput = qs('relay-launch-dir-input');
+    const createBox = qs('relay-launch-create-dir-checkbox');
+    const initBox = qs('relay-launch-init-ide-checkbox');
     const ackBox = qs('relay-launch-ack-checkbox');
     const ackWrap = qs('relay-launch-ack-wrap');
     const projectDir = (dirInput?.value || '').trim();
+    if (!projectDir) {
+      showToast(I18N.tr('请先选择或新建目标项目文件夹', 'Please select or create a target project directory first'), 'error');
+      dirInput?.focus();
+      return;
+    }
+    const createDir = Boolean(createBox?.checked);
+    const initIde = Boolean(initBox?.checked);
     const ackOnLaunch = Boolean(ackWrap && !ackWrap.classList.contains('is-hidden') && ackBox?.checked);
 
     m.busy = true;
@@ -6114,6 +6150,9 @@
           agent: m.selectedAgent,
           mode: m.selectedMode,
           project_dir: projectDir,
+          create_dir: createDir,
+          write_handoff_file: initIde,
+          git_init: initIde && createDir,
           mcp_prompt: m.share.mcp_prompt || '',
           ack_on_launch: ackOnLaunch,
         },
@@ -6129,12 +6168,13 @@
         }
       }
       const msg = res?.prompt_injected
-        ? I18N.tf('已在 {launcher} 打开 {name} 并自动注入接力提示词', 'Opened {name} in {launcher} with relay prompt injected', {
+        ? I18N.tf('已进入 {dir} 并在 {launcher} 打开 {name}（已注入接力提示词）', 'Entered {dir} and opened {name} in {launcher} (prompt injected)', {
+            dir: res.project_dir || projectDir,
             launcher: res.launcher || 'terminal',
             name: res.agent_name || res.agent,
           })
-        : I18N.tf('已在 {launcher} 打开 {name}（接力提示词已复制，直接粘贴即可）', 'Opened {name} in {launcher} (prompt copied — paste to continue)', {
-            launcher: res.launcher || 'app',
+        : I18N.tf('已打开项目 {dir} · {name}（提示词已复制，直接粘贴即可）', 'Opened project {dir} in {name} (prompt copied — paste to continue)', {
+            dir: res.project_dir || projectDir,
             name: res.agent_name || res.agent,
           });
       showToast(msg, 'success');
@@ -6154,15 +6194,32 @@
   // Team Memory & Global FTS5 Search Tab
   // =========================================================
   function highlightSnippetHtml(snippet, query) {
-    const safe = escapeHtml(String(snippet || ''));
+    const raw = String(snippet || '');
     const tokens = String(query || '')
       .trim()
       .split(/\s+/)
-      .filter((t) => t.length >= 2);
-    if (!safe || tokens.length === 0) return safe;
+      .filter((t) => t.length >= 2)
+      .sort((a, b) => b.length - a.length);
+    if (!raw || tokens.length === 0) return escapeHtml(raw);
     const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = new RegExp(`(${tokens.map(escRe).join('|')})`, 'gi');
-    return safe.replace(pattern, '<mark>$1</mark>');
+    let out = '';
+    let lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(raw)) !== null) {
+      if (match.index > lastIndex) {
+        out += escapeHtml(raw.slice(lastIndex, match.index));
+      }
+      out += `<mark>${escapeHtml(match[0])}</mark>`;
+      lastIndex = pattern.lastIndex;
+      if (match[0].length === 0) {
+        pattern.lastIndex += 1;
+      }
+    }
+    if (lastIndex < raw.length) {
+      out += escapeHtml(raw.slice(lastIndex));
+    }
+    return out;
   }
 
   function knowledgeCategoryBadge(category, label) {
@@ -6287,6 +6344,7 @@
           <div class="row-between" style="gap:8px;flex-wrap:wrap;">
             <div class="row-gap" style="gap:5px;flex-wrap:wrap;">
               ${knowledgeCategoryBadge(note.category, note.category_label)}
+              ${note.visibility === 'private' ? `<span class="badge badge-muted">${escapeHtml(I18N.tr('仅自己', 'Private'))}</span>` : note.visibility === 'share' ? `<span class="badge badge-info">${escapeHtml(I18N.tr('接力私密', 'Relay Only'))}</span>` : note.visibility === 'department' ? `<span class="badge badge-muted">${escapeHtml(I18N.tr('仅本部门', 'Dept Only'))}</span>` : ''}
               ${note.is_pinned ? `<span class="badge badge-warn">${escapeHtml(I18N.tr('置顶', 'Pinned'))}</span>` : ''}
               ${note.project_name ? `<span class="chip-muted" style="font-size:11px;padding:1px 7px;border-radius:999px;">${escapeHtml(note.project_name)}</span>` : ''}
             </div>
@@ -6370,6 +6428,7 @@
                 <div class="row-gap">${knowledgeCategoryBadge(note.category, note.category_label)} <strong>${escapeHtml(note.title)}</strong></div>
                 <div class="row-gap">
                   <span class="muted-meta">${escapeHtml(note.project_name || '')}</span>
+                  <button type="button" class="btn btn-ghost btn-xs" data-kn-view="${escapeHtml(note.id)}">${escapeHtml(I18N.tr('查看全文', 'View'))}</button>
                   <button type="button" class="btn btn-secondary btn-xs" data-kn-copy-mcp="${escapeHtml(note.id)}">${escapeHtml(I18N.tr('复制提示词', 'Copy Prompt'))}</button>
                 </div>
               </div>
@@ -6425,6 +6484,84 @@
     view.innerHTML = parts.join('');
   }
 
+  function knowledgeVisibilityBadge(visibility) {
+    if (visibility === 'private') return `<span class="badge badge-muted">${escapeHtml(I18N.tr('仅自己', 'Private'))}</span>`;
+    if (visibility === 'share') return `<span class="badge badge-info">${escapeHtml(I18N.tr('接力私密', 'Relay Only'))}</span>`;
+    if (visibility === 'department') return `<span class="badge badge-muted">${escapeHtml(I18N.tr('仅本部门', 'Dept Only'))}</span>`;
+    return `<span class="badge badge-success">${escapeHtml(I18N.tr('全企业可见', 'Enterprise'))}</span>`;
+  }
+
+  function openKnowledgeDetailModal(noteOrId) {
+    const note = typeof noteOrId === 'string'
+      ? (state.memory.items || []).find((n) => n.id === noteOrId)
+        || (state.memory.searchResult?.knowledge?.items || []).find((n) => n.id === noteOrId)
+      : noteOrId;
+    if (!note) return;
+    state.memory.detailNote = note;
+
+    const badgesEl = qs('knowledge-detail-badges');
+    if (badgesEl) {
+      badgesEl.innerHTML = [
+        knowledgeCategoryBadge(note.category, note.category_label),
+        knowledgeVisibilityBadge(note.visibility),
+        note.is_pinned ? `<span class="badge badge-warn">${escapeHtml(I18N.tr('置顶', 'Pinned'))}</span>` : '',
+        note.project_name ? `<span class="chip-muted" style="font-size:11px;padding:1px 7px;border-radius:999px;">${escapeHtml(note.project_name)}</span>` : '',
+      ].filter(Boolean).join('');
+    }
+    if (qs('knowledge-detail-title')) qs('knowledge-detail-title').textContent = note.title || '';
+    const metaEl = qs('knowledge-detail-meta');
+    if (metaEl) {
+      const parts = [];
+      if (note.author_name) parts.push(`${note.author_name}${note.author_department ? ` · ${note.author_department}` : ''}`);
+      if (note.updated_at || note.created_at) parts.push(formatTime(note.updated_at || note.created_at));
+      metaEl.textContent = parts.join(' · ');
+    }
+    const sumEl = qs('knowledge-detail-summary');
+    if (sumEl) {
+      if (note.summary && note.summary !== note.content) {
+        sumEl.textContent = note.summary;
+        sumEl.classList.remove('is-hidden');
+      } else {
+        sumEl.textContent = '';
+        sumEl.classList.add('is-hidden');
+      }
+    }
+    const bodyEl = qs('knowledge-detail-body');
+    if (bodyEl) {
+      bodyEl.textContent = note.content || note.summary || I18N.tr('（暂无正文内容）', '(No content)');
+    }
+    const tagsEl = qs('knowledge-detail-tags');
+    if (tagsEl) {
+      const tags = Array.isArray(note.tags) ? note.tags : [];
+      if (tags.length > 0) {
+        tagsEl.innerHTML = tags.map((tg) => `<span class="memory-tag" data-kn-detail-tag="${escapeHtml(tg)}">#${escapeHtml(tg)}</span>`).join('');
+        tagsEl.classList.remove('is-hidden');
+      } else {
+        tagsEl.innerHTML = '';
+        tagsEl.classList.add('is-hidden');
+      }
+    }
+    const shareBtn = qs('knowledge-detail-share-btn');
+    if (shareBtn) shareBtn.classList.toggle('is-hidden', !note.source_share_id);
+    const editBtn = qs('knowledge-detail-edit-btn');
+    if (editBtn) editBtn.classList.toggle('is-hidden', !note.can_manage);
+
+    const backdrop = qs('knowledge-detail-backdrop');
+    if (backdrop) {
+      backdrop.classList.remove('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  function closeKnowledgeDetailModal() {
+    state.memory.detailNote = null;
+    const backdrop = qs('knowledge-detail-backdrop');
+    if (backdrop) {
+      backdrop.classList.add('is-hidden');
+      backdrop.setAttribute('aria-hidden', 'true');
+    }
+  }
+
   function openKnowledgeModal(prefill = null) {
     const m = state.memory.modal;
     const isEdit = Boolean(prefill && prefill.id);
@@ -6434,6 +6571,7 @@
     m.sourceShareId = prefill?.source_share_id || '';
     m.sourceAgentType = prefill?.source_agent_type || '';
     m.projectKey = prefill?.project_key || '';
+    m.origProjectInput = prefill?.project_name || prefill?.project_key || '';
     m.busy = false;
 
     const titleEl = qs('knowledge-modal-title');
@@ -6449,6 +6587,11 @@
       qs('kn-tags-input').value = Array.isArray(prefill?.tags) ? prefill.tags.join(', ') : (prefill?.tags || '');
     }
     if (qs('kn-summary-input')) qs('kn-summary-input').value = prefill?.summary || '';
+    if (qs('kn-visibility-select')) {
+      const shareOpt = qs('kn-visibility-select').querySelector('option[value="share"]');
+      if (shareOpt) shareOpt.disabled = !m.sourceShareId;
+      qs('kn-visibility-select').value = prefill?.visibility || (m.sourceShareId ? 'share' : 'enterprise');
+    }
     if (qs('kn-content-input')) qs('kn-content-input').value = prefill?.content || '';
     if (qs('kn-pinned-checkbox')) qs('kn-pinned-checkbox').checked = Boolean(prefill?.is_pinned);
     const srcHint = qs('kn-source-hint');
@@ -6492,10 +6635,11 @@
       title,
       category: qs('kn-category-select')?.value || 'note',
       project_name: projectName,
-      project_key: m.projectKey || projectName,
+      project_key: (projectName === m.origProjectInput && m.projectKey) ? m.projectKey : projectName,
       tags,
       summary: (qs('kn-summary-input')?.value || '').trim(),
       content: (qs('kn-content-input')?.value || '').trim(),
+      visibility: qs('kn-visibility-select')?.value || (m.sourceShareId ? 'share' : 'enterprise'),
       is_pinned: Boolean(qs('kn-pinned-checkbox')?.checked),
     };
 
@@ -8810,6 +8954,7 @@
       ['template-save-modal-backdrop', closeTemplateSaveModal],
       ['engine-login-modal-backdrop', closeEngineLoginModal],
       ['engine-install-modal-backdrop', closeEngineInstallModal],
+      ['knowledge-detail-backdrop', closeKnowledgeDetailModal],
       ['knowledge-modal-backdrop', closeKnowledgeModal],
       ['relay-launch-backdrop', closeRelayLaunchModal],
       ['mcp-prompt-backdrop', () => closeMCPPromptModal(true)],
@@ -9975,6 +10120,34 @@
     qs('mcp-prompt-later-btn')?.addEventListener('click', () => closeMCPPromptModal(true));
     qs('mcp-prompt-install-btn')?.addEventListener('click', () => installSelectedMCPFromPrompt());
 
+    qs('knowledge-detail-close-btn')?.addEventListener('click', closeKnowledgeDetailModal);
+    qs('knowledge-detail-copy-btn')?.addEventListener('click', () => {
+      const note = state.memory.detailNote;
+      if (note?.mcp_prompt) copyToClipboard(note.mcp_prompt, I18N.tr('已复制 MCP 提示词', 'MCP prompt copied'));
+    });
+    qs('knowledge-detail-share-btn')?.addEventListener('click', () => {
+      const sid = state.memory.detailNote?.source_share_id;
+      if (sid) {
+        closeKnowledgeDetailModal();
+        openShareDetailDrawer(sid);
+      }
+    });
+    qs('knowledge-detail-edit-btn')?.addEventListener('click', () => {
+      const note = state.memory.detailNote;
+      if (note) {
+        closeKnowledgeDetailModal();
+        openKnowledgeModal(note);
+      }
+    });
+    qs('knowledge-detail-tags')?.addEventListener('click', (ev) => {
+      const tg = ev.target.closest('[data-kn-detail-tag]');
+      if (!tg) return;
+      state.memory.tag = tg.dataset.knDetailTag || '';
+      state.memory.subTab = 'knowledge';
+      closeKnowledgeDetailModal();
+      loadMemoryTab();
+    });
+
     qs('knowledge-modal-close-btn')?.addEventListener('click', closeKnowledgeModal);
     qs('knowledge-modal-cancel-btn')?.addEventListener('click', closeKnowledgeModal);
     qs('knowledge-modal-save-btn')?.addEventListener('click', () => saveKnowledgeFromModal());
@@ -10055,9 +10228,19 @@
             loadKnowledgeList();
           },
         });
+        return;
+      }
+      const cardEl = ev.target.closest('[data-kn-card]');
+      if (cardEl && !ev.target.closest('button')) {
+        openKnowledgeDetailModal(cardEl.dataset.knCard);
       }
     });
     qs('memory-search-view')?.addEventListener('click', (ev) => {
+      const viewBtn = ev.target.closest('[data-kn-view]');
+      if (viewBtn) {
+        openKnowledgeDetailModal(viewBtn.dataset.knView);
+        return;
+      }
       const copyBtn = ev.target.closest('[data-kn-copy-mcp]');
       if (copyBtn) {
         const note = (state.memory.searchResult?.knowledge?.items || []).find((n) => n.id === copyBtn.dataset.knCopyMcp);
@@ -10109,13 +10292,25 @@
         showToast(I18N.tf('选择目录失败: {err}', 'Directory picker failed: {err}', { err: err.message }), 'error');
       }
     });
+    qs('relay-launch-dir-input')?.addEventListener('input', (ev) => {
+      state.relay.launchModal.projectDir = (ev.currentTarget.value || '').trim();
+      state.relay.launchModal.projectSource = 'manual';
+      renderRelayLaunchModal();
+    });
     qs('relay-launch-dir-candidates')?.addEventListener('click', (ev) => {
       const chip = ev.target.closest('[data-relay-launch-dir]');
       if (!chip) return;
       const dir = chip.dataset.relayLaunchDir || '';
+      const isNew = chip.dataset.relayLaunchIsNew === 'true';
       const dirInput = qs('relay-launch-dir-input');
       if (dirInput) dirInput.value = dir;
       state.relay.launchModal.projectDir = dir;
+      state.relay.launchModal.projectSource = isNew ? 'suggested_new' : 'manual';
+      const createBox = qs('relay-launch-create-dir-checkbox');
+      const initBox = qs('relay-launch-init-ide-checkbox');
+      if (createBox) createBox.checked = isNew;
+      if (initBox) initBox.checked = isNew || state.relay.launchModal.selectedMode === 'ide';
+      renderRelayLaunchModal();
     });
     qs('relay-launch-targets')?.addEventListener('click', async (ev) => {
       const fixBtn = ev.target.closest('[data-relay-launch-install-mcp]');
@@ -10141,7 +10336,10 @@
       const modeBtn = ev.target.closest('[data-relay-launch-mode]');
       if (modeBtn) {
         ev.stopPropagation();
-        state.relay.launchModal.selectedMode = modeBtn.dataset.relayLaunchMode === 'ide' ? 'ide' : 'cli';
+        const nextMode = modeBtn.dataset.relayLaunchMode === 'ide' ? 'ide' : 'cli';
+        state.relay.launchModal.selectedMode = nextMode;
+        const initBox = qs('relay-launch-init-ide-checkbox');
+        if (initBox && nextMode === 'ide') initBox.checked = true;
         renderRelayLaunchModal();
         return;
       }
@@ -10299,6 +10497,7 @@
       ['onboarding-backdrop', () => closeOnboardingModal(true)],
       ['engine-login-modal-backdrop', closeEngineLoginModal],
       ['engine-install-modal-backdrop', closeEngineInstallModal],
+      ['knowledge-detail-backdrop', closeKnowledgeDetailModal],
       ['knowledge-modal-backdrop', closeKnowledgeModal],
       ['relay-launch-backdrop', closeRelayLaunchModal],
       ['mcp-prompt-backdrop', () => closeMCPPromptModal(true)],

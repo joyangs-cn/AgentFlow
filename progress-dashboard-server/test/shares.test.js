@@ -531,7 +531,7 @@ test('Session sharing supports full PM -> Design -> Dev(subtree) -> PM+QA relay 
       '已读取设计 tokens，开始编码实现'
     );
     assert.equal(qaRead.data.relay_chain[1].absorption_notes.length, 1);
-    assert.ok(qaRead.data.relay_chain[1].receipt_summary.acknowledged_count >= 1);
+    assert.ok(qaRead.data.relay_chain[1].receipt_summary.handed_off_count >= 1);
     assert.ok(Array.isArray(qaRead.data.relay_chain[1].agent_types));
     assert.ok(Array.isArray(qaRead.data.relay_chain[1].targets));
     assert.equal(qaRead.data.relay_chain[1].artifact_count, 0);
@@ -875,6 +875,195 @@ test('Relay status transitions: pending, ignored, acknowledged, and handed_off w
     assert.equal(pmSent.status, 200);
     assert.equal(pmSent.body.shares[0].downstream_count, 1);
     assert.equal(pmSent.body.shares[0].handed_off_count, 1);
+  } finally {
+    await instance.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Branching relay DAG redacts unauthorized sibling branch metadata and blocks sibling artifacts', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mr-shares-branch-sec-'));
+  const dbPath = path.join(dir, 'shares-branch-sec.db');
+  const instance = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    dbPath,
+    authEnabled: true,
+    adminPassword: 'AdminPassword1!'
+  });
+
+  try {
+    const repo = instance.repo;
+    const ent = repo.createEnterprise({ slug: 'branchsec', name: 'BranchSec Inc' });
+    const dept = repo.createDepartment({ enterprise_id: ent.id, name: 'Product' });
+
+    repo.createOrgUser({ username: 'alice', password: 'Password1!', display_name: 'Alice', role: 'employee', employee_id: 'alice', enterprise_id: ent.id, department_id: dept.id });
+    repo.createOrgUser({ username: 'bob', password: 'Password1!', display_name: 'Bob', role: 'employee', employee_id: 'bob', enterprise_id: ent.id, department_id: dept.id });
+    repo.createOrgUser({ username: 'legal', password: 'Password1!', display_name: 'Legal', role: 'employee', employee_id: 'legal', enterprise_id: ent.id, department_id: dept.id });
+    repo.createOrgUser({ username: 'qa', password: 'Password1!', display_name: 'QA', role: 'employee', employee_id: 'qa', enterprise_id: ent.id, department_id: dept.id });
+
+    const now = new Date().toISOString();
+    repo.ingestEvents([
+      {
+        event_uid: 'evt-br-1',
+        agent_type: 'claude-code',
+        hook_event: 'Stop',
+        session_id: 'sess-br-1',
+        timestamp: now,
+        enterprise_id: ent.id,
+        department_id: dept.id,
+        employee_id: 'alice',
+        employee_name: 'Alice',
+        project_key: 'branchsec/app',
+        project_name: 'App',
+        prompt: 'Root session',
+        response_summary: 'Root done'
+      },
+      {
+        event_uid: 'evt-br-2',
+        agent_type: 'codex',
+        hook_event: 'Stop',
+        session_id: 'sess-br-2',
+        timestamp: now,
+        enterprise_id: ent.id,
+        department_id: dept.id,
+        employee_id: 'bob',
+        employee_name: 'Bob',
+        project_key: 'branchsec/app',
+        project_name: 'App',
+        prompt: 'Dev branch',
+        response_summary: 'Dev done'
+      }
+    ], { enterpriseId: ent.id });
+
+    const alice = await loginAs(instance.url, 'alice', 'Password1!');
+    const bob = await loginAs(instance.url, 'bob', 'Password1!');
+    const legal = await loginAs(instance.url, 'legal', 'Password1!');
+    const qa = await loginAs(instance.url, 'qa', 'Password1!');
+
+    // Round 1: Alice -> Bob
+    const r1Res = await apiJson(instance.url, '/api/v1/shares', {
+      method: 'POST',
+      token: alice.pat,
+      body: { session_id: 'sess-br-1', stage: 'product', title: 'Round1 Public Spec', handoff_note: 'Public root note', user_ids: [bob.user.id] }
+    });
+    assert.equal(r1Res.status, 201);
+    const r1 = r1Res.body.share;
+
+    // Upload Round 1 artifact (should be visible to downstream ancestor QA)
+    const r1ArtRes = await fetch(`${instance.url}/api/v1/shares/${encodeURIComponent(r1.id)}/artifacts?filename=public-prd.md`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${alice.pat}`,
+        'Content-Type': 'text/markdown'
+      },
+      body: '# Public PRD\nShared root spec.'
+    });
+    assert.equal(r1ArtRes.status, 201);
+    const r1Art = (await r1ArtRes.json()).artifact;
+
+    // Branch 2A: Alice -> Legal ONLY (confidential sibling branch)
+    const b2aRes = await apiJson(instance.url, '/api/v1/shares', {
+      method: 'POST',
+      token: alice.pat,
+      body: {
+        session_id: 'sess-br-1',
+        parent_share_id: r1.id,
+        stage: 'review',
+        title: 'TOP_SECRET_M_AND_A_TITLE',
+        handoff_note: 'CONFIDENTIAL_LEGAL_CLAUSE',
+        user_ids: [legal.user.id]
+      }
+    });
+    assert.equal(b2aRes.status, 201);
+    const b2a = b2aRes.body.share;
+
+    // Legal records an absorption note on Branch 2A
+    await apiJson(instance.url, `/api/v1/shares/${encodeURIComponent(b2a.id)}/ack`, {
+      method: 'POST',
+      token: legal.pat,
+      body: { status: 'acknowledged', memory_note: 'SECRET_LEGAL_MEMORY_NOTE' }
+    });
+
+    // Alice uploads confidential artifact on Branch 2A
+    const legalArtRes = await fetch(`${instance.url}/api/v1/shares/${encodeURIComponent(b2a.id)}/artifacts?filename=legal-secret.md`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${alice.pat}`,
+        'Content-Type': 'text/markdown'
+      },
+      body: 'CONFIDENTIAL_LEGAL_BODY'
+    });
+    assert.equal(legalArtRes.status, 201);
+    const legalArt = (await legalArtRes.json()).artifact;
+
+    // Branch 2B: Bob -> QA
+    const b2bRes = await apiJson(instance.url, '/api/v1/shares', {
+      method: 'POST',
+      token: bob.pat,
+      body: {
+        session_id: 'sess-br-2',
+        parent_share_id: r1.id,
+        stage: 'dev',
+        title: 'QA Handoff Branch',
+        handoff_note: 'Please test build',
+        user_ids: [qa.user.id]
+      }
+    });
+    assert.equal(b2bRes.status, 201);
+    const b2b = b2bRes.body.share;
+
+    // QA reads Branch 2B detail
+    const qaDetail = await apiJson(instance.url, `/api/v1/shares/${encodeURIComponent(b2b.id)}`, {
+      token: qa.pat
+    });
+    assert.equal(qaDetail.status, 200);
+
+    // Round 1 ancestor is readable, including public-prd.md
+    const rootNode = qaDetail.body.relay_chain.find((n) => n.id === r1.id);
+    assert.ok(rootNode);
+    assert.equal(rootNode.is_restricted, false);
+    assert.equal(rootNode.title, 'Round1 Public Spec');
+    assert.equal(qaDetail.body.chain_artifacts.some((a) => a.id === r1Art.id), true);
+
+    // Branch 2A sibling is REDACTED
+    const sibNode = qaDetail.body.relay_chain.find((n) => n.id === b2a.id);
+    assert.ok(sibNode);
+    assert.equal(sibNode.is_restricted, true);
+    assert.equal(sibNode.can_view_detail, false);
+    assert.notEqual(sibNode.title, 'TOP_SECRET_M_AND_A_TITLE');
+    assert.equal(sibNode.handoff_note, '');
+    assert.equal(sibNode.shared_by_name, '');
+    assert.deepEqual(sibNode.targets, []);
+    assert.deepEqual(sibNode.absorption_notes, []);
+    assert.equal(sibNode.latest_memory_note, '');
+    assert.deepEqual(sibNode.artifacts, []);
+    assert.equal(sibNode.artifact_count, 0);
+
+    // Confidential sibling artifact MUST NOT appear in chain_artifacts, memory_brief, mcp_prompt, or share list count
+    assert.equal(qaDetail.body.chain_artifacts.some((a) => a.id === legalArt.id), false);
+    assert.equal(qaDetail.body.share.chain_artifact_count, 1);
+    const serialized = JSON.stringify(qaDetail.body);
+    assert.equal(serialized.includes('TOP_SECRET_M_AND_A_TITLE'), false);
+    assert.equal(serialized.includes('CONFIDENTIAL_LEGAL_CLAUSE'), false);
+    assert.equal(serialized.includes('SECRET_LEGAL_MEMORY_NOTE'), false);
+    assert.equal(serialized.includes('CONFIDENTIAL_LEGAL_BODY'), false);
+    assert.equal(serialized.includes('legal-secret.md'), false);
+
+    // QA direct download attempt against sibling artifact via Branch 2B returns 403
+    const dlDenied = await fetch(
+      `${instance.url}/api/v1/shares/${encodeURIComponent(b2b.id)}/artifacts/${encodeURIComponent(legalArt.id)}/download`,
+      { headers: { Authorization: `Bearer ${qa.pat}` } }
+    );
+    assert.equal(dlDenied.status, 403);
+
+    // QA inbox list also excludes sibling artifact count and filename from mcp_prompt
+    const qaList = await apiJson(instance.url, '/api/v1/shares?box=received', { token: qa.pat });
+    assert.equal(qaList.status, 200);
+    const qaCard = qaList.body.shares.find((s) => s.id === b2b.id);
+    assert.ok(qaCard);
+    assert.equal(qaCard.chain_artifact_count, 1);
+    assert.equal(String(qaCard.mcp_prompt || '').includes('legal-secret.md'), false);
   } finally {
     await instance.stop();
     fs.rmSync(dir, { recursive: true, force: true });
